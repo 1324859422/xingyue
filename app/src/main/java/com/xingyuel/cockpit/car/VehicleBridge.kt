@@ -215,6 +215,14 @@ class VehicleBridge(private val context: Context) {
         }
     }
 
+    /** 直接发送后备箱指定指令（打开 / 暂停 / 关闭） */
+    fun setTrunkDirect(cmd: Int): Boolean {
+        val car = glyCar ?: return false
+        return runCatching {
+            car.setIntProperty(CarProperties.TRUNK_COMMAND, CarProperties.AREA_TRUNK, cmd)
+        }.getOrDefault(false)
+    }
+
     /** 独立后备箱暂停指令，随时一键急停 */
     fun pauseTrunk(): Boolean {
         val car = glyCar ?: return false
