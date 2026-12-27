@@ -207,6 +207,8 @@ object CarProperties {
      * если 0/недоступна — запасная [FUEL_TANK_CAPACITY_L].
      */
     fun fuelLiters(litersSensor: Float, percent: Float, tankCapacityL: Float = FUEL_TANK_CAPACITY_L): Float {
+        // 星越L 2021款部分固件返回毫升（如 24000.0 = 24.0L），大于 500 自动换算为升
+        if (litersSensor > 500f) return litersSensor / 1000f
         if (litersSensor > 1f) return litersSensor
         if (percent <= 0f) return 0f
         val capacity = if (tankCapacityL > 0f) tankCapacityL else FUEL_TANK_CAPACITY_L

@@ -7,12 +7,17 @@ import com.geely.os.car.IGlyCar
 data class VehicleSnapshot(
     val ecarxAvailable: Boolean = false,
     val statusMessage: String = "模拟模式（未检测到原厂 ECARX 服务）",
-    val speedKmh: Int = 0,
-    val rpm: Int = 820,
-    val voltage: Float = 12.6f,
-    val coolantC: Int = 86,
-    val fuelPercent: Float = 68f,
-    val fuelLiters: Float = 42.2f,
+    val speedKmh: Int? = null,
+    val rpm: Int? = null,
+    val voltage: Float? = null,
+    val coolantC: Int? = null,
+    val indoorTempC: Float? = null,
+    val ambientTempC: Float? = null,
+    val brakePercent: Float? = null,
+    val accelPercent: Float? = null,
+    val rangeKm: Int? = null,
+    val fuelPercent: Float = 0f,
+    val fuelLiters: Float = 0f,
     val gear: String = "P",
     val driverSeatHeat: Int = 0,
     val passengerSeatHeat: Int = 0,
@@ -25,18 +30,46 @@ data class VehicleSnapshot(
     val rearDefrostOn: Boolean = false,
     val hdcOn: Boolean = false,
     val wiperServiceOn: Boolean = false,
+    val trunkState: Int = CarProperties.TRUNK_STATE_UNKNOWN,
     val trunkOpen: Boolean = false
 )
 
 /**
- * 车控桥接层：优先尝试连接亿咖通 GlyCar API，连不上（如手机/模拟器/无系统权限）时自动降级为模拟数据，绝不闪退。
+ * 车控与实车传感器桥接层：
+ * 1. 优先读取吉利 ECARX ISensor 实车数据（油量、续航、车速、室内/室外温度、刹车/油门深度、水温等）
+ * 2. 尝试通过 AAOS CarPropertyManager 反射读取发动机转速与冷却液温度
+ * 3. 支持原厂后备箱状态读取与「打开 / 中途暂停 / 关闭」完整控制
  */
 class VehicleBridge(private val context: Context) {
     private var glyCar: IGlyCar? = null
+    private var aaosPropManager: Any? = null
+    private var pausedWhileClosing: Boolean = false
     var isConnected: Boolean = false
         private set
 
+    companion object {
+        // 已在星越L 开源项目验证的 ECARX ISensor ID
+        private const val SENSOR_CAR_SPEED = 0x100100
+        private const val SENSOR_RPM = 0x100200
+        private const val SENSOR_FUEL_LEVEL = 0x100600         // 1050112 (部分固件返回毫升)
+        private const val SENSOR_RANGE = 0x100800              // 1050624 总续航 km
+        private const val SENSOR_COOLANT_TEMP = 0x100A00       // 冷却液水温
+        private const val SENSOR_AMBIENT_TEMP = 0x100B00       // 室外温度
+        private const val SENSOR_INDOOR_TEMP = 0x100C00        // 1051648 室内温度
+        private const val SENSOR_BRAKE_DEPTH = 0x101300        // 1053440 刹车踏板深度
+        private const val SENSOR_ACCEL_DEPTH = 0x101400        // 1053696 油门踏板深度
+        private const val SENSOR_RANGE_FUEL = 0x101800         // 1054720 燃油续航 km
+        private const val SENSOR_GEAR = 0x200200               // 挡位事件
+        private const val SENSOR_FUEL_PERCENT = 0x404500       // 4211968 油量 %
+
+        // AAOS VehiclePropertyIds 兜底
+        private const val AAOS_ENGINE_RPM = 291504897
+        private const val AAOS_PERF_VEHICLE_SPEED = 291504647
+        private const val AAOS_COOLANT_TEMP = 291504901
+    }
+
     fun tryConnect(): Boolean {
+        initAaosPropertyManager()
         return try {
             val car = GlyCar.get(context.applicationContext)
             glyCar = car
@@ -49,18 +82,140 @@ class VehicleBridge(private val context: Context) {
         }
     }
 
-    fun readFuel(fallbackPercent: Float = 68f): Pair<Float, Float> {
+    private fun initAaosPropertyManager() {
+        runCatching {
+            val carCls = Class.forName("android.car.Car")
+            val createCar = carCls.getMethod("createCar", Context::class.java)
+            val carObj = createCar.invoke(null, context.applicationContext) ?: return
+            val getMgr = carCls.getMethod("getCarManager", String::class.java)
+            aaosPropManager = getMgr.invoke(carObj, "property")
+        }
+    }
+
+    private fun readAaosFloat(propId: Int): Float? {
+        val mgr = aaosPropManager ?: return null
+        return runCatching {
+            val m = mgr.javaClass.getMethod("getFloatProperty", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
+            for (area in intArrayOf(0, 0x10000000)) {
+                val v = runCatching { m.invoke(mgr, propId, area) as? Float }.getOrNull()
+                if (v != null && !v.isNaN() && v > -900f) return v
+            }
+            null
+        }.getOrNull()
+    }
+
+    private fun safeSensor(car: IGlyCar, id: Int, minVal: Float, maxVal: Float): Float? {
+        val v = runCatching { car.getSensorValue(id) }.getOrNull() ?: return null
+        if (v.isNaN() || v.isInfinite()) return null
+        if (v < minVal || v > maxVal) return null
+        return v
+    }
+
+    fun readLiveTelemetry(prev: VehicleSnapshot): VehicleSnapshot {
+        val car = glyCar
+        if (car == null || !car.isConnected) return prev
+
+        val (pct, liters) = readFuel(prev.fuelPercent)
+
+        // 车速：ECARX 优先，AAOS 兜底（AAOS 单位 m/s -> km/h）
+        val speedRaw = safeSensor(car, SENSOR_CAR_SPEED, 0f, 300f)
+            ?: readAaosFloat(AAOS_PERF_VEHICLE_SPEED)?.let { (it * 3.6f).coerceIn(0f, 300f) }
+
+        // 转速：AAOS ENGINE_RPM 优先，ECARX 兜底
+        val rpmRaw = readAaosFloat(AAOS_ENGINE_RPM)?.takeIf { it in 0f..9000f }
+            ?: safeSensor(car, SENSOR_RPM, 0f, 9000f)
+
+        // 水温
+        val coolantRaw = safeSensor(car, SENSOR_COOLANT_TEMP, -30f, 150f)
+            ?: readAaosFloat(AAOS_COOLANT_TEMP)?.takeIf { it in -30f..150f }
+
+        // 室内 / 室外温度
+        val indoorRaw = safeSensor(car, SENSOR_INDOOR_TEMP, -30f, 70f)
+        val ambientRaw = safeSensor(car, SENSOR_AMBIENT_TEMP, -40f, 70f)
+
+        // 刹车 / 油门踏板深度
+        val brakeRaw = safeSensor(car, SENSOR_BRAKE_DEPTH, 0f, 100f)
+        val accelRaw = safeSensor(car, SENSOR_ACCEL_DEPTH, 0f, 100f)
+
+        // 续航里程
+        val rangeRaw = safeSensor(car, SENSOR_RANGE_FUEL, 1f, 1800f)
+            ?: safeSensor(car, SENSOR_RANGE, 1f, 1800f)
+
+        // 后备箱实时状态
+        val tState = runCatching { car.getIntProperty(CarProperties.TRUNK_STATE, CarProperties.AREA_TRUNK) }
+            .getOrDefault(prev.trunkState)
+        if (tState == CarProperties.TRUNK_STATE_STOP_DURING_CLOSE) pausedWhileClosing = true
+        else if (tState == CarProperties.TRUNK_STATE_STOP_DURING_OPEN || tState == CarProperties.TRUNK_STATE_FULL_OPEN) pausedWhileClosing = false
+
+        // 挡位解码（如果有值）
+        val gearEvent = runCatching { car.getSensorEvent(SENSOR_GEAR) }.getOrDefault(0)
+        val gearStr = when (gearEvent and 0xFF) {
+            1 -> "P"
+            2 -> "R"
+            3 -> "N"
+            4 -> "D"
+            else -> prev.gear
+        }
+
+        return prev.copy(
+            ecarxAvailable = true,
+            statusMessage = "ECARX 实车已连",
+            speedKmh = speedRaw?.toInt() ?: prev.speedKmh,
+            rpm = rpmRaw?.toInt() ?: prev.rpm,
+            coolantC = coolantRaw?.toInt() ?: prev.coolantC,
+            indoorTempC = indoorRaw ?: prev.indoorTempC,
+            ambientTempC = ambientRaw ?: prev.ambientTempC,
+            brakePercent = brakeRaw ?: prev.brakePercent,
+            accelPercent = accelRaw ?: prev.accelPercent,
+            rangeKm = rangeRaw?.toInt() ?: prev.rangeKm,
+            fuelPercent = pct,
+            fuelLiters = liters,
+            gear = gearStr,
+            trunkState = tState,
+            trunkOpen = CarProperties.isTrunkOpen(tState)
+        )
+    }
+
+    fun readFuel(fallbackPercent: Float = 0f): Pair<Float, Float> {
         val car = glyCar ?: return fallbackPercent to CarProperties.fuelLiters(0f, fallbackPercent)
         return try {
-            val pct = car.getSensorValue(CarProperties.SENSOR_FUEL_PERCENTAGE)
-            val litersRaw = car.getSensorValue(CarProperties.SENSOR_FUEL_LEVEL)
+            val pct = car.getSensorValue(SENSOR_FUEL_PERCENT)
+            val litersRaw = car.getSensorValue(SENSOR_FUEL_LEVEL)
             val tankCap = car.getFuelTankCapacityLiters()
-            val safePct = if (pct > 0f) pct else fallbackPercent
+            val safePct = if (pct > 0f && pct <= 100f) pct else fallbackPercent
             val liters = CarProperties.fuelLiters(litersRaw, safePct, tankCap)
             safePct to liters
         } catch (_: Throwable) {
             fallbackPercent to CarProperties.fuelLiters(0f, fallbackPercent)
         }
+    }
+
+    /** 智能后备箱控制：正在开关途中再点自动发送暂停指令 TRUNK_PAUSE */
+    fun toggleTrunkSmart(): String {
+        val car = glyCar ?: return "模拟：后备箱切换"
+        return try {
+            val state = car.getIntProperty(CarProperties.TRUNK_STATE, CarProperties.AREA_TRUNK)
+            val cmd = CarProperties.trunkCommand(state, pausedWhileClosing)
+            if (cmd == CarProperties.TRUNK_PAUSE) {
+                pausedWhileClosing = (state == CarProperties.TRUNK_STATE_MOVE_DOWN || state == CarProperties.TRUNK_STATE_MOVE_DOWN_BREAK)
+            }
+            car.setIntProperty(CarProperties.TRUNK_COMMAND, CarProperties.AREA_TRUNK, cmd)
+            when (cmd) {
+                CarProperties.TRUNK_OPEN -> "后备箱：正在打开"
+                CarProperties.TRUNK_PAUSE -> "后备箱：已中途暂停"
+                else -> "后备箱：正在关闭"
+            }
+        } catch (_: Throwable) {
+            "后备箱指令发送失败"
+        }
+    }
+
+    /** 独立后备箱暂停指令，随时一键急停 */
+    fun pauseTrunk(): Boolean {
+        val car = glyCar ?: return false
+        return runCatching {
+            car.setIntProperty(CarProperties.TRUNK_COMMAND, CarProperties.AREA_TRUNK, CarProperties.TRUNK_PAUSE)
+        }.getOrDefault(false)
     }
 
     fun setSeatLevel(propertyBase: Int, areaId: Int, level: Int): Boolean {
@@ -95,6 +250,7 @@ class VehicleBridge(private val context: Context) {
 
     fun release() {
         glyCar = null
+        aaosPropManager = null
         isConnected = false
     }
 }

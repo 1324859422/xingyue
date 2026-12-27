@@ -44,12 +44,12 @@ fun ClusterDashboardView(
     showSafeZones: Boolean = false
 ) {
     val animSpeed by animateFloatAsState(
-        targetValue = snapshot.speedKmh.toFloat(),
+        targetValue = (snapshot.speedKmh ?: 0).toFloat(),
         animationSpec = tween(durationMillis = 220),
         label = "speed"
     )
     val animRpm by animateFloatAsState(
-        targetValue = snapshot.rpm.toFloat(),
+        targetValue = (snapshot.rpm ?: 0).toFloat(),
         animationSpec = tween(durationMillis = 220),
         label = "rpm"
     )
@@ -130,8 +130,8 @@ fun ClusterDashboardView(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text("油量 ${String.format("%.0f", snapshot.fuelPercent)}% · ${String.format("%.1f", snapshot.fuelLiters)}L", color = skin.textPrimary, fontSize = if (compact) 7.sp else 11.sp, fontWeight = FontWeight.Medium)
-                Text("电压 ${String.format("%.1f", snapshot.voltage)}V", color = skin.textPrimary, fontSize = if (compact) 7.sp else 11.sp, fontWeight = FontWeight.Medium)
-                Text("水温 ${snapshot.coolantC}°C", color = skin.textPrimary, fontSize = if (compact) 7.sp else 11.sp, fontWeight = FontWeight.Medium)
+                Text("电压 ${snapshot.voltage?.let { String.format("%.1f", it) + "V" } ?: "--"}", color = skin.textPrimary, fontSize = if (compact) 7.sp else 11.sp, fontWeight = FontWeight.Medium)
+                Text("水温 ${snapshot.coolantC?.let { "${it}°C" } ?: "--"}", color = skin.textPrimary, fontSize = if (compact) 7.sp else 11.sp, fontWeight = FontWeight.Medium)
                 Text("${snapshot.gear} 挡", color = if (customBitmap != null) Color(0xFF38BDF8) else skin.accent, fontSize = if (compact) 7.sp else 12.sp, fontWeight = FontWeight.Bold)
             }
 
@@ -160,7 +160,7 @@ private fun AppleCleanLayout(skin: ClusterSkin, speed: Float, rpm: Float, s: Veh
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceEvenly
     ) {
-        ArcGauge((speed / 220f).coerceIn(0f, 1f), "${s.speedKmh}", "km/h", skin.accent, Color(0xFFCBD5E1).copy(alpha = 0.55f), skin.textPrimary, compact, false)
+        ArcGauge((speed / 220f).coerceIn(0f, 1f), (s.speedKmh?.toString() ?: "--"), "km/h", skin.accent, Color(0xFFCBD5E1).copy(alpha = 0.55f), skin.textPrimary, compact, false)
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(if (compact) 2.dp else 8.dp)) {
             Box(
                 modifier = Modifier
@@ -173,7 +173,7 @@ private fun AppleCleanLayout(skin: ClusterSkin, speed: Float, rpm: Float, s: Veh
             }
             if (!compact) Text(if (s.ecarxAvailable) "ECARX 已连接" else "模拟 / OBD", color = skin.textSecondary, fontSize = 11.sp)
         }
-        ArcGauge((rpm / 6500f).coerceIn(0f, 1f), "${s.rpm}", "RPM", skin.secondary, Color(0xFFCBD5E1).copy(alpha = 0.55f), skin.textPrimary, compact, false)
+        ArcGauge((rpm / 6500f).coerceIn(0f, 1f), (s.rpm?.toString() ?: "--"), "RPM", skin.secondary, Color(0xFFCBD5E1).copy(alpha = 0.55f), skin.textPrimary, compact, false)
     }
 }
 
@@ -184,12 +184,12 @@ private fun PointerDialLayout(skin: ClusterSkin, speed: Float, rpm: Float, s: Ve
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceEvenly
     ) {
-        ArcGauge((rpm / 6500f).coerceIn(0f, 1f), "${s.rpm}", "×1000 r/min", skin.accent, Color(0xFFCBD5E1).copy(alpha = 0.7f), skin.textPrimary, compact, true)
+        ArcGauge((rpm / 6500f).coerceIn(0f, 1f), (s.rpm?.toString() ?: "--"), "×1000 r/min", skin.accent, Color(0xFFCBD5E1).copy(alpha = 0.7f), skin.textPrimary, compact, true)
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text("${s.speedKmh}", color = skin.textPrimary, fontSize = if (compact) 22.sp else 56.sp, fontWeight = FontWeight.Bold)
+            Text((s.speedKmh?.toString() ?: "--"), color = skin.textPrimary, fontSize = if (compact) 22.sp else 56.sp, fontWeight = FontWeight.Bold)
             Text("km/h", color = skin.textSecondary, fontSize = if (compact) 7.sp else 12.sp, fontWeight = FontWeight.Medium)
         }
-        ArcGauge((speed / 220f).coerceIn(0f, 1f), "${s.speedKmh}", "km/h", skin.secondary, Color(0xFFCBD5E1).copy(alpha = 0.7f), skin.textPrimary, compact, true)
+        ArcGauge((speed / 220f).coerceIn(0f, 1f), (s.speedKmh?.toString() ?: "--"), "km/h", skin.secondary, Color(0xFFCBD5E1).copy(alpha = 0.7f), skin.textPrimary, compact, true)
     }
 }
 
@@ -205,10 +205,10 @@ private fun MechaBarLayout(skin: ClusterSkin, speed: Float, rpm: Float, s: Vehic
             Box(modifier = Modifier.fillMaxWidth().height(if (compact) 6.dp else 12.dp).clip(RoundedCornerShape(50)).background(Color.White)) {
                 Box(modifier = Modifier.fillMaxHeight().fillMaxWidth((rpm / 6500f).coerceIn(0.05f, 1f)).clip(RoundedCornerShape(50)).background(skin.secondary))
             }
-            Text("${s.rpm}", color = skin.textPrimary, fontSize = if (compact) 10.sp else 18.sp, fontWeight = FontWeight.Bold)
+            Text((s.rpm?.toString() ?: "--"), color = skin.textPrimary, fontSize = if (compact) 10.sp else 18.sp, fontWeight = FontWeight.Bold)
         }
         Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) {
-            Text("${s.speedKmh}", color = skin.textPrimary, fontSize = if (compact) 26.sp else 64.sp, fontWeight = FontWeight.Bold)
+            Text((s.speedKmh?.toString() ?: "--"), color = skin.textPrimary, fontSize = if (compact) 26.sp else 64.sp, fontWeight = FontWeight.Bold)
             Text("km/h · ${s.gear}", color = skin.accent, fontSize = if (compact) 8.sp else 13.sp, fontWeight = FontWeight.SemiBold)
         }
         Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 8.dp)) {
@@ -216,7 +216,7 @@ private fun MechaBarLayout(skin: ClusterSkin, speed: Float, rpm: Float, s: Vehic
             Box(modifier = Modifier.fillMaxWidth().height(if (compact) 6.dp else 12.dp).clip(RoundedCornerShape(50)).background(Color.White)) {
                 Box(modifier = Modifier.fillMaxHeight().fillMaxWidth((speed / 200f).coerceIn(0.04f, 1f)).clip(RoundedCornerShape(50)).background(skin.accent))
             }
-            Text("${String.format("%.1f", s.voltage)}V", color = skin.textPrimary, fontSize = if (compact) 10.sp else 18.sp, fontWeight = FontWeight.Bold)
+            Text((s.voltage?.let { String.format("%.1f", it) + "V" } ?: "--"), color = skin.textPrimary, fontSize = if (compact) 10.sp else 18.sp, fontWeight = FontWeight.Bold)
         }
     }
 }
@@ -224,8 +224,8 @@ private fun MechaBarLayout(skin: ClusterSkin, speed: Float, rpm: Float, s: Vehic
 @Composable
 private fun SunnyMinimalLayout(skin: ClusterSkin, s: VehicleSnapshot, compact: Boolean) {
     Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-        Text("${s.speedKmh}", color = skin.textPrimary, fontSize = if (compact) 28.sp else 72.sp, fontWeight = FontWeight.Bold)
-        Text("km/h  ·  轻盈巡航  ·  ${s.rpm} RPM", color = skin.textSecondary, fontSize = if (compact) 7.sp else 13.sp, fontWeight = FontWeight.Medium)
+        Text((s.speedKmh?.toString() ?: "--"), color = skin.textPrimary, fontSize = if (compact) 28.sp else 72.sp, fontWeight = FontWeight.Bold)
+        Text("km/h  ·  轻盈巡航  ·  ${s.rpm?.toString() ?: "--"} RPM", color = skin.textSecondary, fontSize = if (compact) 7.sp else 13.sp, fontWeight = FontWeight.Medium)
     }
 }
 
@@ -233,7 +233,7 @@ private fun SunnyMinimalLayout(skin: ClusterSkin, s: VehicleSnapshot, compact: B
 private fun SplitPlayfulLayout(skin: ClusterSkin, s: VehicleSnapshot, compact: Boolean) {
     Row(modifier = Modifier.fillMaxSize().padding(vertical = if (compact) 12.dp else 20.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceEvenly) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text("${s.rpm}", color = skin.accent, fontSize = if (compact) 14.sp else 36.sp, fontWeight = FontWeight.Bold)
+            Text((s.rpm?.toString() ?: "--"), color = skin.accent, fontSize = if (compact) 14.sp else 36.sp, fontWeight = FontWeight.Bold)
             Text("RPM", color = skin.textSecondary, fontSize = if (compact) 7.sp else 12.sp)
         }
         Box(
@@ -243,12 +243,12 @@ private fun SplitPlayfulLayout(skin: ClusterSkin, s: VehicleSnapshot, compact: B
                 .padding(horizontal = if (compact) 12.dp else 28.dp, vertical = if (compact) 4.dp else 10.dp)
         ) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("${s.speedKmh}", color = Color(0xFF1C1917), fontSize = if (compact) 22.sp else 56.sp, fontWeight = FontWeight.Bold)
+                Text((s.speedKmh?.toString() ?: "--"), color = Color(0xFF1C1917), fontSize = if (compact) 22.sp else 56.sp, fontWeight = FontWeight.Bold)
                 Text("km/h · ${s.gear}", color = skin.secondary, fontSize = if (compact) 7.sp else 12.sp, fontWeight = FontWeight.SemiBold)
             }
         }
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text("${String.format("%.1f", s.voltage)}V", color = skin.secondary, fontSize = if (compact) 14.sp else 36.sp, fontWeight = FontWeight.Bold)
+            Text((s.voltage?.let { String.format("%.1f", it) + "V" } ?: "--"), color = skin.secondary, fontSize = if (compact) 14.sp else 36.sp, fontWeight = FontWeight.Bold)
             Text("电瓶电压", color = skin.textSecondary, fontSize = if (compact) 7.sp else 12.sp)
         }
     }

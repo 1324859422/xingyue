@@ -1,171 +1,175 @@
 package com.xingyuel.cockpit.telemetry
 
 import android.content.Context
-import androidx.compose.ui.graphics.Color
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
 enum class CurveMetric(
-    val title: String,
+    val id: String,
+    val label: String,
     val unit: String,
-    val color: Color,
     val minVal: Float,
-    val maxVal: Float
+    val maxVal: Float,
+    val colorHex: Long,
+    val defaultEnabled: Boolean
 ) {
-    SPEED("车速曲线", "km/h", Color(0xFF007AFF), 0f, 180f),
-    TRAFFIC("网络流量", "KB/s", Color(0xFF5856D6), 0f, 500f),
-    COOLANT("水温曲线", "°C", Color(0xFFFF9500), 40f, 120f),
-    BRAKE("刹车强度", "%", Color(0xFFFF3B30), 0f, 100f),
-    CABIN_TEMP("室内温度", "°C", Color(0xFF34C759), 10f, 40f),
-    VOLTAGE("电瓶电压", "V", Color(0xFF00C7BE), 10f, 16f),
-    RPM("发动机转速", "RPM", Color(0xFFAF52DE), 0f, 6500f)
+    SPEED("speed", "车速", "km/h", 0f, 180f, 0xFF007AFF, true),
+    TRAFFIC("traffic", "网络流量", "KB/s", 0f, 1500f, 0xFF5856D6, true),
+    COOLANT("coolant", "水温", "°C", 40f, 120f, 0xFFFF9500, true),
+    BRAKE("brake", "刹车强度", "%", 0f, 100f, 0xFFFF3B30, true),
+    CABIN_TEMP("cabin", "室内温度", "°C", 0f, 45f, 0xFF34C759, true),
+    VOLTAGE("voltage", "电瓶电压", "V", 10f, 16f, 0xFF00B4D8, false),
+    RPM("rpm", "发动机转速", "RPM", 0f, 6500f, 0xFFAF52DE, false)
 }
 
 data class TelemetrySample(
-    val timestampMs: Long,
+    val ts: Long,
     val speedKmh: Float,
     val trafficKbps: Float,
     val coolantC: Float,
-    val brakePct: Float,
+    val brakePercent: Float,
     val cabinTempC: Float,
-    val voltage: Float,
+    val voltageV: Float,
     val rpm: Float
 ) {
     fun valueOf(metric: CurveMetric): Float = when (metric) {
         CurveMetric.SPEED -> speedKmh
         CurveMetric.TRAFFIC -> trafficKbps
         CurveMetric.COOLANT -> coolantC
-        CurveMetric.BRAKE -> brakePct
+        CurveMetric.BRAKE -> brakePercent
         CurveMetric.CABIN_TEMP -> cabinTempC
-        CurveMetric.VOLTAGE -> voltage
+        CurveMetric.VOLTAGE -> voltageV
         CurveMetric.RPM -> rpm
-    }
-
-    fun toJson(): JSONObject = JSONObject().apply {
-        put("t", timestampMs)
-        put("s", speedKmh.toDouble())
-        put("f", trafficKbps.toDouble())
-        put("c", coolantC.toDouble())
-        put("b", brakePct.toDouble())
-        put("i", cabinTempC.toDouble())
-        put("v", voltage.toDouble())
-        put("r", rpm.toDouble())
-    }
-
-    companion object {
-        fun fromJson(o: JSONObject): TelemetrySample = TelemetrySample(
-            timestampMs = o.optLong("t", 0L),
-            speedKmh = o.optDouble("s", 0.0).toFloat(),
-            trafficKbps = o.optDouble("f", 0.0).toFloat(),
-            coolantC = o.optDouble("c", 86.0).toFloat(),
-            brakePct = o.optDouble("b", 0.0).toFloat(),
-            cabinTempC = o.optDouble("i", 22.0).toFloat(),
-            voltage = o.optDouble("v", 12.6).toFloat(),
-            rpm = o.optDouble("r", 820.0).toFloat()
-        )
     }
 }
 
-/**
- * 轻量级曲线历史存储器：
- * - 支持按天数自动清理（默认保留 3 天，可在 1/3/7 天间切换）
- * - 内存与磁盘双重上限（最多 1200 条记录，文件体积稳定控制在 ~120 KB 以内，不占车机内存）
- */
-class TelemetryHistoryStore(private val context: Context) {
-
-    companion object {
-        private const val FILE_NAME = "telemetry_history.json"
-        private const val PREF_RETENTION_DAYS = "curve_retention_days"
-        private const val MAX_SAMPLES = 1200
-        private const val DAY_MS = 24L * 60L * 60L * 1000L
-    }
-
-    private val prefs = context.getSharedPreferences("xyl_prefs", Context.MODE_PRIVATE)
-    private val file = File(context.filesDir, FILE_NAME)
-    private val records = ArrayList<TelemetrySample>()
-    private var writesSinceFlush = 0
+class TelemetryHistoryStore(context: Context) {
+    private val appCtx = context.applicationContext
+    private val prefs = appCtx.getSharedPreferences("xyl_telemetry_prefs", Context.MODE_PRIVATE)
+    private val file = File(appCtx.filesDir, "telemetry_history.json")
+    private val lock = Any()
+    private val samples = ArrayList<TelemetrySample>(MAX_SAMPLES)
+    private var lastSaveMs: Long = 0L
 
     var retentionDays: Int
-        get() = prefs.getInt(PREF_RETENTION_DAYS, 3).coerceIn(1, 7)
+        get() = prefs.getInt(KEY_RETENTION_DAYS, 3).coerceIn(1, 7)
         set(value) {
-            prefs.edit().putInt(PREF_RETENTION_DAYS, value.coerceIn(1, 7)).apply()
-            pruneAndSave()
+            val safe = value.coerceIn(1, 7)
+            prefs.edit().putInt(KEY_RETENTION_DAYS, safe).apply()
+            synchronized(lock) {
+                pruneExpiredLocked(System.currentTimeMillis())
+                saveToDiskLocked()
+            }
         }
+
+    /** 持久化保存用户勾选的曲线，切页面或重启车机不重置 */
+    fun loadSelectedCurves(): Set<CurveMetric> {
+        val saved = prefs.getStringSet(KEY_SELECTED_CURVES, null)
+            ?: return CurveMetric.values().filter { it.defaultEnabled }.toSet()
+        val mapped = CurveMetric.values().filter { it.id in saved }.toSet()
+        return if (mapped.isEmpty()) setOf(CurveMetric.SPEED) else mapped
+    }
+
+    fun saveSelectedCurves(curves: Set<CurveMetric>) {
+        prefs.edit().putStringSet(KEY_SELECTED_CURVES, curves.map { it.id }.toSet()).apply()
+    }
 
     init {
-        loadFromDisk()
-    }
-
-    @Synchronized
-    fun addSample(sample: TelemetrySample) {
-        records.add(sample)
-        pruneInMemory()
-        writesSinceFlush++
-        if (writesSinceFlush >= 6) {
-            writesSinceFlush = 0
-            saveToDisk()
+        synchronized(lock) {
+            loadFromDiskLocked()
+            pruneExpiredLocked(System.currentTimeMillis())
         }
     }
 
-    @Synchronized
-    fun getSamples(windowMs: Long): List<TelemetrySample> {
-        pruneInMemory()
-        if (windowMs <= 0L) return records.toList()
-        val cutoff = System.currentTimeMillis() - windowMs
-        return records.filter { it.timestampMs >= cutoff }
-    }
-
-    @Synchronized
-    fun totalCount(): Int = records.size
-
-    @Synchronized
-    fun fileSizeKb(): Int = if (file.exists()) ((file.length() + 1023) / 1024).toInt() else 0
-
-    @Synchronized
-    fun clearAll() {
-        records.clear()
-        runCatching { if (file.exists()) file.delete() }
-    }
-
-    @Synchronized
-    fun flush() {
-        pruneInMemory()
-        saveToDisk()
-    }
-
-    @Synchronized
-    private fun pruneAndSave() {
-        pruneInMemory()
-        saveToDisk()
-    }
-
-    private fun pruneInMemory() {
-        val cutoff = System.currentTimeMillis() - retentionDays * DAY_MS
-        if (records.isNotEmpty() && records.first().timestampMs < cutoff) {
-            records.removeAll { it.timestampMs < cutoff }
-        }
-        while (records.size > MAX_SAMPLES) {
-            records.removeAt(0)
-        }
-    }
-
-    private fun loadFromDisk() {
-        runCatching {
-            if (!file.exists()) return
-            val arr = JSONArray(file.readText(Charsets.UTF_8))
-            for (i in 0 until arr.length()) {
-                records.add(TelemetrySample.fromJson(arr.getJSONObject(i)))
+    fun append(sample: TelemetrySample) {
+        synchronized(lock) {
+            samples.add(sample)
+            pruneExpiredLocked(sample.ts)
+            if (sample.ts - lastSaveMs >= SAVE_INTERVAL_MS) {
+                saveToDiskLocked()
+                lastSaveMs = sample.ts
             }
-            pruneInMemory()
         }
     }
 
-    private fun saveToDisk() {
+    fun getSamples(windowMs: Long): List<TelemetrySample> = synchronized(lock) {
+        val now = System.currentTimeMillis()
+        pruneExpiredLocked(now)
+        if (windowMs <= 0L) return ArrayList(samples)
+        val cutoff = now - windowMs
+        samples.filter { it.ts >= cutoff }
+    }
+
+    fun count(): Int = synchronized(lock) { samples.size }
+    fun storageKb(): Int = if (file.exists()) ((file.length() + 1023L) / 1024L).toInt() else 0
+
+    fun clearAll() {
+        synchronized(lock) {
+            samples.clear()
+            runCatching { if (file.exists()) file.delete() }
+        }
+    }
+
+    fun flush() {
+        synchronized(lock) { saveToDiskLocked() }
+    }
+
+    private fun pruneExpiredLocked(nowMs: Long) {
+        val cutoff = nowMs - retentionDays * 86_400_000L
+        var dropCount = 0
+        while (dropCount < samples.size && samples[dropCount].ts < cutoff) dropCount++
+        if (dropCount > 0) samples.subList(0, dropCount).clear()
+        if (samples.size > MAX_SAMPLES) samples.subList(0, samples.size - MAX_SAMPLES).clear()
+    }
+
+    private fun loadFromDiskLocked() {
+        if (!file.exists()) return
+        runCatching {
+            val arr = JSONArray(file.readText())
+            samples.clear()
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                samples.add(
+                    TelemetrySample(
+                        ts = o.optLong("t", 0L),
+                        speedKmh = o.optDouble("s", 0.0).toFloat(),
+                        trafficKbps = o.optDouble("n", 0.0).toFloat(),
+                        coolantC = o.optDouble("c", 0.0).toFloat(),
+                        brakePercent = o.optDouble("b", 0.0).toFloat(),
+                        cabinTempC = o.optDouble("i", 0.0).toFloat(),
+                        voltageV = o.optDouble("v", 0.0).toFloat(),
+                        rpm = o.optDouble("r", 0.0).toFloat()
+                    )
+                )
+            }
+        }
+    }
+
+    private fun saveToDiskLocked() {
         runCatching {
             val arr = JSONArray()
-            for (r in records) arr.put(r.toJson())
-            file.writeText(arr.toString(), Charsets.UTF_8)
+            for (s in samples) {
+                arr.put(
+                    JSONObject()
+                        .put("t", s.ts)
+                        .put("s", s.speedKmh.toDouble())
+                        .put("n", s.trafficKbps.toDouble())
+                        .put("c", s.coolantC.toDouble())
+                        .put("b", s.brakePercent.toDouble())
+                        .put("i", s.cabinTempC.toDouble())
+                        .put("v", s.voltageV.toDouble())
+                        .put("r", s.rpm.toDouble())
+                )
+            }
+            file.writeText(arr.toString())
         }
+    }
+
+    companion object {
+        private const val KEY_RETENTION_DAYS = "retention_days"
+        private const val KEY_SELECTED_CURVES = "selected_curves"
+        private const val MAX_SAMPLES = 1200
+        private const val SAVE_INTERVAL_MS = 15_000L
     }
 }

@@ -2,20 +2,23 @@ package com.xingyuel.cockpit.cluster
 
 import android.app.Presentation
 import android.content.Context
-import android.graphics.Color
-import android.graphics.Typeface
+import android.graphics.*
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.view.Display
-import android.view.Gravity
-import android.widget.LinearLayout
-import android.widget.TextView
+import android.view.View
+import android.view.WindowManager
 import androidx.compose.ui.graphics.toArgb
 import com.xingyuel.cockpit.car.VehicleSnapshot
+import java.io.File
+import kotlin.math.cos
+import kotlin.math.min
+import kotlin.math.sin
 
 /**
- * 仪表盘副屏投射界面（基于 Android 标准 Presentation）
- * 星越L KX11 实测 Display 2 为 1920x1080，上半 1920x720 为仪表盘区域。
- * 实际测试请务必在驻车 P 挡下进行，避免遮挡原车故障灯与转向灯。
+ * 主驾仪表盘全屏图形化投射界面（支持双指针、机甲HUD、极简和自定义图片皮肤）。
+ * 自动兼容星越L Display #2（1920x1080 时仅渲染上半 1920x720 仪表区，不侵入下半 HUD）。
  */
 class ClusterPresentation(
     context: Context,
@@ -23,74 +26,241 @@ class ClusterPresentation(
     private var skin: ClusterSkin = ClusterSkinCatalog.builtInSkins.first()
 ) : Presentation(context, display) {
 
-    private lateinit var rootLayout: LinearLayout
-    private lateinit var titleText: TextView
-    private lateinit var speedText: TextView
-    private lateinit var metaText: TextView
-    private lateinit var subText: TextView
+    private var canvasView: ClusterNativeView? = null
+    private var latestSnapshot: VehicleSnapshot = VehicleSnapshot()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
-        rootLayout = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setBackgroundColor(skin.bgStart.toArgb())
-            setPadding(48, 28, 48, 28)
+        window?.apply {
+            addFlags(
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                    WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+            )
+            clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            setBackgroundDrawableResource(android.R.color.transparent)
         }
-
-        titleText = TextView(context).apply {
-            text = skin.title
-            textSize = 16f
-            setTextColor(skin.textSecondary.toArgb())
-            gravity = Gravity.CENTER
+        val view = ClusterNativeView(context).apply {
+            update(skin, latestSnapshot)
         }
-
-        speedText = TextView(context).apply {
-            text = "0"
-            textSize = 98f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(skin.accent.toArgb())
-            gravity = Gravity.CENTER
-        }
-
-        metaText = TextView(context).apply {
-            text = "KM/H · P 挡"
-            textSize = 20f
-            setTextColor(skin.textSecondary.toArgb())
-            gravity = Gravity.CENTER
-        }
-
-        subText = TextView(context).apply {
-            text = "RPM 820  |  12.6 V  |  水温 86 °C"
-            textSize = 22f
-            setTextColor(skin.textPrimary.toArgb())
-            gravity = Gravity.CENTER
-            setPadding(0, 20, 0, 0)
-        }
-
-        rootLayout.addView(titleText)
-        rootLayout.addView(speedText)
-        rootLayout.addView(metaText)
-        rootLayout.addView(subText)
-        setContentView(rootLayout)
+        canvasView = view
+        setContentView(view)
     }
 
     fun updateSkin(newSkin: ClusterSkin) {
         skin = newSkin
-        if (!::rootLayout.isInitialized) return
-        rootLayout.setBackgroundColor(skin.bgStart.toArgb())
-        titleText.text = skin.title
-        titleText.setTextColor(skin.textSecondary.toArgb())
-        speedText.setTextColor(skin.accent.toArgb())
-        metaText.setTextColor(skin.textSecondary.toArgb())
-        subText.setTextColor(skin.textPrimary.toArgb())
+        canvasView?.update(skin, latestSnapshot)
     }
 
     fun updateSnapshot(s: VehicleSnapshot) {
-        if (!::speedText.isInitialized) return
-        speedText.text = s.speedKmh.toString()
-        metaText.text = "KM/H · ${s.gear} 挡"
-        subText.text = "RPM ${s.rpm}  |  ${String.format("%.1f", s.voltage)} V  |  水温 ${s.coolantC} °C"
+        latestSnapshot = s
+        canvasView?.update(skin, latestSnapshot)
+    }
+
+    companion object {
+        fun createAndShow(
+            hostContext: Context,
+            display: Display,
+            skin: ClusterSkin,
+            snapshot: VehicleSnapshot
+        ): ClusterPresentation? {
+            val appCtx = hostContext.applicationContext
+            val displayCtx = runCatching { appCtx.createDisplayContext(display) }.getOrDefault(hostContext)
+
+            // 1. 优先尝试悬浮层模式（Android 9 在多屏常驻最稳，切走主界面不消失）
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && Settings.canDrawOverlays(appCtx)) {
+                runCatching {
+                    val p = ClusterPresentation(displayCtx, display, skin)
+                    p.window?.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
+                    p.show()
+                    p.updateSnapshot(snapshot)
+                    return p
+                }
+            }
+
+            // 2. 兜底标准 Presentation 模式
+            return runCatching {
+                val p = ClusterPresentation(hostContext, display, skin)
+                p.show()
+                p.updateSnapshot(snapshot)
+                p
+            }.getOrNull()
+        }
+    }
+}
+
+private class ClusterNativeView(context: Context) : View(context) {
+    private var skin: ClusterSkin = ClusterSkinCatalog.builtInSkins.first()
+    private var snapshot: VehicleSnapshot = VehicleSnapshot()
+    private var cachedImagePath: String? = null
+    private var cachedBitmap: Bitmap? = null
+
+    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val ringBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val ringFgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val needlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.CENTER
+    }
+    private val scrimPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    fun update(newSkin: ClusterSkin, newSnapshot: VehicleSnapshot) {
+        skin = newSkin
+        snapshot = newSnapshot
+        if (cachedImagePath != newSkin.customImagePath) {
+            cachedImagePath = newSkin.customImagePath
+            cachedBitmap = newSkin.customImagePath?.let { path ->
+                val f = File(path)
+                if (f.exists()) runCatching { BitmapFactory.decodeFile(path) }.getOrNull() else null
+            }
+        }
+        postInvalidate()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val fullW = width.toFloat()
+        val fullH = height.toFloat()
+        if (fullW <= 10f || fullH <= 10f) return
+
+        // 如果屏幕是 1920x1080（KX11 仪表+HUD合屏），仪表区只画上半 720px，下半留黑
+        val drawH = if (fullW >= 1800f && fullH >= 1000f) 720f else fullH
+        if (drawH < fullH) {
+            bgPaint.shader = null
+            bgPaint.color = Color.BLACK
+            canvas.drawRect(0f, drawH, fullW, fullH, bgPaint)
+        }
+
+        // 背景：自定义图片或苹果风渐变
+        val bmp = cachedBitmap
+        if (bmp != null) {
+            val src = Rect(0, 0, bmp.width, bmp.height)
+            val dst = RectF(0f, 0f, fullW, drawH)
+            canvas.drawBitmap(bmp, src, dst, null)
+            scrimPaint.color = Color.argb(65, 0, 0, 0)
+            canvas.drawRect(dst, scrimPaint)
+        } else {
+            bgPaint.shader = LinearGradient(
+                0f, 0f, fullW, drawH,
+                skin.bgStart.toArgb(), skin.bgEnd.toArgb(),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawRect(0f, 0f, fullW, drawH, bgPaint)
+        }
+
+        val accent = skin.accent.toArgb()
+        val accent2 = skin.secondary.toArgb()
+        val primary = skin.textPrimary.toArgb()
+        val secondary = skin.textSecondary.toArgb()
+
+        val radius = min(fullW * 0.16f, drawH * 0.34f)
+        val cy = drawH * 0.50f
+        val leftCx = fullW * 0.22f
+        val rightCx = fullW * 0.78f
+
+        // 左侧：转速表圆环 + 指针
+        val rpmVal = snapshot.rpm ?: 0
+        drawDial(
+            canvas, leftCx, cy, radius,
+            progress = (rpmVal / 7000f).coerceIn(0f, 1f),
+            ringColor = accent,
+            trackColor = Color.argb(45, Color.red(primary), Color.green(primary), Color.blue(primary)),
+            bigText = if (snapshot.rpm != null) String.format("%.1f", rpmVal / 1000f) else "--",
+            subText = "x1000 RPM",
+            textPrimary = primary,
+            textSecondary = secondary
+        )
+
+        // 右侧：车速表圆环 + 指针
+        val spdVal = snapshot.speedKmh ?: 0
+        drawDial(
+            canvas, rightCx, cy, radius,
+            progress = (spdVal / 240f).coerceIn(0f, 1f),
+            ringColor = accent2,
+            trackColor = Color.argb(45, Color.red(primary), Color.green(primary), Color.blue(primary)),
+            bigText = if (snapshot.speedKmh != null) "$spdVal" else "--",
+            subText = "KM/H",
+            textPrimary = primary,
+            textSecondary = secondary
+        )
+
+        // 中央大数字车速 + 挡位
+        textPaint.color = primary
+        textPaint.typeface = Typeface.DEFAULT_BOLD
+        textPaint.textSize = drawH * 0.24f
+        canvas.drawText(if (snapshot.speedKmh != null) "$spdVal" else "--", fullW * 0.5f, drawH * 0.48f, textPaint)
+
+        textPaint.color = accent
+        textPaint.typeface = Typeface.DEFAULT_BOLD
+        textPaint.textSize = drawH * 0.065f
+        canvas.drawText("KM/H  ·  ${snapshot.gear} 挡", fullW * 0.5f, drawH * 0.58f, textPaint)
+
+        // 底部状态条（油量、续航、水温、室内温度）
+        val fuelStr = "油量 ${snapshot.fuelPercent.toInt()}% (${String.format("%.1f", snapshot.fuelLiters)}L)"
+        val rangeStr = snapshot.rangeKm?.let { "续航 ${it}km" } ?: ""
+        val coolStr = snapshot.coolantC?.let { "水温 ${it}°C" } ?: "水温 --"
+        val inTempStr = snapshot.indoorTempC?.let { "车内 ${String.format("%.1f", it)}°C" } ?: ""
+        val bottomLine = listOf(fuelStr, rangeStr, coolStr, inTempStr).filter { it.isNotEmpty() }.joinToString("   |   ")
+
+        textPaint.color = secondary
+        textPaint.typeface = Typeface.DEFAULT
+        textPaint.textSize = drawH * 0.044f
+        canvas.drawText(bottomLine, fullW * 0.5f, drawH * 0.88f, textPaint)
+    }
+
+    private fun drawDial(
+        canvas: Canvas,
+        cx: Float,
+        cy: Float,
+        radius: Float,
+        progress: Float,
+        ringColor: Int,
+        trackColor: Int,
+        bigText: String,
+        subText: String,
+        textPrimary: Int,
+        textSecondary: Int
+    ) {
+        val rect = RectF(cx - radius, cy - radius, cx + radius, cy + radius)
+        ringBgPaint.strokeWidth = radius * 0.13f
+        ringBgPaint.color = trackColor
+        canvas.drawArc(rect, 135f, 270f, false, ringBgPaint)
+
+        ringFgPaint.strokeWidth = radius * 0.13f
+        ringFgPaint.color = ringColor
+        canvas.drawArc(rect, 135f, 270f * progress, false, ringFgPaint)
+
+        // 指针
+        val rad = Math.toRadians((135f + 270f * progress).toDouble())
+        needlePaint.strokeWidth = radius * 0.045f
+        needlePaint.color = ringColor
+        canvas.drawLine(
+            cx + (radius * 0.25f * cos(rad)).toFloat(),
+            cy + (radius * 0.25f * sin(rad)).toFloat(),
+            cx + (radius * 0.84f * cos(rad)).toFloat(),
+            cy + (radius * 0.84f * sin(rad)).toFloat(),
+            needlePaint
+        )
+
+        textPaint.color = textPrimary
+        textPaint.typeface = Typeface.DEFAULT_BOLD
+        textPaint.textSize = radius * 0.42f
+        canvas.drawText(bigText, cx, cy + radius * 0.14f, textPaint)
+
+        textPaint.color = textSecondary
+        textPaint.typeface = Typeface.DEFAULT
+        textPaint.textSize = radius * 0.16f
+        canvas.drawText(subText, cx, cy + radius * 0.42f, textPaint)
     }
 }
