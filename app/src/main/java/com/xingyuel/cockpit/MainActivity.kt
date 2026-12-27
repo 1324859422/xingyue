@@ -508,6 +508,7 @@ private fun CockpitApp(
     )
     var showApiCenter by remember { mutableStateOf(false) }
     var showPermissionCenter by remember { mutableStateOf(false) }
+    var showServiceStatusDialog by remember { mutableStateOf(false) }
     var permTick by remember { mutableStateOf(0) }
     var sensorProbeText by remember { mutableStateOf<String?>(null) }
     var cachedSensorScan by remember { mutableStateOf("") }
@@ -787,8 +788,13 @@ private fun CockpitApp(
                 wheelVersion = SteeringWheelKeyBridge.versionCounter
             }
 
-            if (!simDriving && onBridge.isConnected) {
-                snapshot = onBridge.readLiveTelemetry(snapshot)
+            if (!simDriving) {
+                if (!onBridge.isConnected) {
+                    runCatching { onBridge.tryConnect() }
+                }
+                if (onBridge.isConnected) {
+                    snapshot = onBridge.readLiveTelemetry(snapshot)
+                }
             }
 
             // 换挡自动提示音
@@ -962,6 +968,33 @@ private fun CockpitApp(
                         Text(
                             text = "接口中心 $activeChannelsCount/8",
                             color = v8Palette.accent,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    // 后台服务 & 权限状态快捷检测胶囊（紧邻接口中心）
+                    val quickSvcOk = onBridge.isConnected &&
+                        MediaNotificationStore.isAccessibilityEnabled(context) &&
+                        MediaNotificationStore.isNotificationAccessEnabled(context) &&
+                        (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(context))
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(if (quickSvcOk) Color(0x1A28A745) else Color(0x1A007AFF))
+                            .bubbleClickable { showServiceStatusDialog = true }
+                            .padding(horizontal = 9.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(if (quickSvcOk) Color(0xFF28A745) else v8Palette.accent)
+                        )
+                        Text(
+                            text = "服务状态",
+                            color = if (quickSvcOk) Color(0xFF28A745) else v8Palette.accent,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -1630,7 +1663,199 @@ private fun CockpitApp(
     }
 
 
-    if (showPermissionCenter) {
+    if (showServiceStatusDialog) {
+        var activeTab by remember { mutableStateOf(0) } // 0 = 后台服务状态, 1 = 权限状态
+        val tick = permTick
+        val svcA11y = tick >= 0 && MediaNotificationStore.isAccessibilityEnabled(context)
+        val svcNotify = tick >= 0 && MediaNotificationStore.isNotificationAccessEnabled(context)
+        val svcOverlay = tick >= 0 && (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(context))
+        val svcWrite = tick >= 0 && (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.System.canWrite(context))
+        val svcStorage = tick >= 0 && (
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R ||
+                context.checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        )
+        val serviceCards = listOf(
+            Triple("ECARX 硬件信号监听", "读取转速、油量、续航、里程、保养、机油等实车属性", onBridge.isConnected),
+            Triple("无障碍按键服务", "接收方向盘自定义按键事件与抓码学习", svcA11y),
+            Triple("吉利仪表投射 (DIM)", "与原车仪表副屏投射通道通信", GeelyDimProjection.isAvailable()),
+            Triple("多媒体 / 歌词通知", "实时同步网易云 / QQ 音乐歌名歌词与播控", svcNotify),
+            Triple("高德导航 / 红绿灯", "监听实时导航与路口红绿灯倒计时", autoNaviSnap.active),
+            Triple("局域网传音服务", "手机扫码无线上传自定义提示音", lanRunning)
+        )
+        val permCards = listOf(
+            Triple("无障碍服务", "拦截方向盘按键与自动化辅助", svcA11y),
+            Triple("通知使用权（歌词）", "读取播放器通知同步歌词显示", svcNotify),
+            Triple("悬浮窗权限", "仪表投射退出钮与小白点常驻显示", svcOverlay),
+            Triple("修改系统设置", "配合 ADB 调节车机亮度与自动开关", svcWrite),
+            Triple("存储权限", "读写提示音素材与传感器扫描日志", svcStorage),
+            Triple("本机无线 ADB", "解锁一键静默授权与免root控制", adbConnected)
+        )
+        val missingCount = permCards.count { !it.third }
+        Dialog(
+            onDismissRequest = { showServiceStatusDialog = false },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth(0.78f)
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(v8Palette.modalBg)
+                    .border(1.dp, v8Palette.border, RoundedCornerShape(22.dp))
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        listOf("后台服务状态", "权限状态").forEachIndexed { idx, label ->
+                            val selected = activeTab == idx
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(if (selected) v8Palette.accent else v8Palette.bgCard)
+                                    .bubbleClickable { activeTab = idx }
+                                    .padding(horizontal = 14.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = label,
+                                    color = if (selected) Color.White else v8Palette.modalTextPrimary,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(v8Palette.bgCard)
+                                .bubbleClickable {
+                                    permTick++
+                                    onToast("已刷新服务与权限状态")
+                                }
+                                .padding(horizontal = 12.dp, vertical = 5.dp)
+                        ) {
+                            Text("刷新", color = v8Palette.modalTextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(Color(0xFFEF4444))
+                                .bubbleClickable { showServiceStatusDialog = false }
+                                .padding(horizontal = 12.dp, vertical = 5.dp)
+                        ) {
+                            Text("关闭 ✕", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+
+                val cards = if (activeTab == 0) serviceCards else permCards
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    cards.chunked(2).forEach { rowItems ->
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            rowItems.forEach { (title, desc, ok) ->
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(v8Palette.bgCard)
+                                        .border(
+                                            1.dp,
+                                            if (ok) Color(0x4428A745) else Color(0x44EF4444),
+                                            RoundedCornerShape(14.dp)
+                                        )
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(30.dp)
+                                            .clip(CircleShape)
+                                            .background(if (ok) Color(0x26007AFF) else Color(0x22EF4444)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = if (ok) "●" else "!",
+                                            color = if (ok) v8Palette.accent else Color(0xFFEF4444),
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = title,
+                                            color = v8Palette.modalTextPrimary,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = desc,
+                                            color = v8Palette.modalTextSecondary,
+                                            fontSize = 10.5.sp,
+                                            lineHeight = 13.sp,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Text(
+                                        text = if (ok) "✓" else "✗",
+                                        color = if (ok) Color(0xFF28A745) else Color(0xFFEF4444),
+                                        fontSize = 17.sp,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
+                                }
+                            }
+                            if (rowItems.size == 1) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
+
+                if (activeTab == 1) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (adbConnected) v8Palette.accent else Color(0xFFFF9500))
+                            .bubbleClickable {
+                                if (!adbConnected) {
+                                    connectLocalAdb(silent = false)
+                                } else {
+                                    scope.launch {
+                                        adbClient.grantAccessibilityService(context.packageName, "com.xingyuel.cockpit.bridge.CockpitAccessibilityService")
+                                        adbClient.grantNotificationListener(context.packageName, "com.xingyuel.cockpit.bridge.CockpitNotificationListener")
+                                        adbClient.grantOverlayPermission(context.packageName)
+                                        adbClient.grantWriteSettings(context.packageName)
+                                        delay(300)
+                                        permTick++
+                                        onToast("已完成 ADB 一键修复！")
+                                    }
+                                }
+                            }
+                            .padding(vertical = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (!adbConnected) "请先点击连接本机无线 ADB" else if (missingCount == 0) "全部权限已就绪（点击重新校准）" else "一键修复（当前缺少 $missingCount 项）",
+                            color = Color.White,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showPermissionCenter) {"
         val dummyTick = permTick
         val a11yOk = dummyTick >= 0 && MediaNotificationStore.isAccessibilityEnabled(context)
         val notifyOk = dummyTick >= 0 && MediaNotificationStore.isNotificationAccessEnabled(context)
@@ -1987,7 +2212,10 @@ private fun HomeScreenV9(
                             ?: "星越L 2021"
                         Text(tempStr, color = ui.accent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                         val rangeStr = snapshot.rangeKm?.let { "续航 ${it}km" } ?: "剩余 ${String.format("%.1f", snapshot.fuelLiters)}L"
+                        val rpmStr = snapshot.rpm?.let { "转速 ${it}rpm" } ?: "待机"
                         Text("油量 ${snapshot.fuelPercent.toInt()}% · $rangeStr", color = ui.textSecondary, fontSize = 11.sp)
+                        val maintStr = snapshot.maintKm?.let { " · 保养 ${it}km/${snapshot.maintDays ?: "--"}天" } ?: ""
+                        Text("$rpmStr$maintStr", color = ui.textSecondary, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
                 Box(

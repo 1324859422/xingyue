@@ -18,6 +18,10 @@ data class VehicleSnapshot(
     val accelPercent: Float? = null,
     val rangeKm: Int? = null,
     val odoKm: Int? = null,
+    val avgFuelL100: Float? = null,
+    val maintKm: Int? = null,
+    val maintDays: Int? = null,
+    val oilLevelPct: Int? = null,
     val fuelPercent: Float = 0f,
     val fuelLiters: Float = 0f,
     val gear: String = "P",
@@ -47,8 +51,8 @@ class VehicleBridge(private val context: Context) {
     private var glyCar: IGlyCar? = null
     private var aaosPropManager: Any? = null
     private var pausedWhileClosing: Boolean = false
-    var isConnected: Boolean = false
-        private set
+    val isConnected: Boolean
+        get() = runCatching { glyCar?.isConnected == true }.getOrDefault(false)
 
     companion object {
         // 已在星越L 开源项目验证的 ECARX ISensor ID
@@ -56,6 +60,11 @@ class VehicleBridge(private val context: Context) {
         private const val SENSOR_RPM_KX11 = 0x100900           // 2021款星越L实车验证发动机转速 (816 -> 750 rpm)
         private const val SENSOR_RPM = 0x100200                // 旧版兼容兜底
         private const val SENSOR_ODO = 0x100700                // 2021款星越L实车验证总里程 km (24401)
+        private const val SENSOR_AVG_FUEL = 0x102400           // 2021款星越L实车验证平均油耗 L/100km (10.6->10.7)
+        private const val SENSOR_OIL_LEVEL = 0x102700          // 2021款星越L实车验证机油液位 % (100)
+        private const val SENSOR_MAINT_KM = 0x403000           // 2021款星越L实车验证保养剩余里程 km (5967)
+        private const val SENSOR_MAINT_HOURS = 0x403100        // 2021款星越L实车验证保养剩余小时 (1488h = 62天)
+        private const val SENSOR_MAINT_HOURS_ALT = 0x405200    // 备用保养剩余小时 (1488h = 62天)
         private const val SENSOR_FUEL_LEVEL = 0x100600         // 1050112 (部分固件返回毫升)
         private const val SENSOR_RANGE = 0x100800              // 1050624 总续航 km
         private const val SENSOR_COOLANT_TEMP = 0x100A00       // 冷却液水温
@@ -79,11 +88,9 @@ class VehicleBridge(private val context: Context) {
         return try {
             val car = GlyCar.get(context.applicationContext)
             glyCar = car
-            isConnected = car != null && car.isConnected
-            isConnected
+            car != null && car.isConnected
         } catch (_: Throwable) {
             glyCar = null
-            isConnected = false
             false
         }
     }
@@ -138,6 +145,11 @@ class VehicleBridge(private val context: Context) {
             ?: readAaosFloat(AAOS_ENGINE_RPM)?.takeIf { it in 0f..9000f }
             ?: safeSensor(car, SENSOR_RPM, 0f, 9000f)
         val odoRaw = safeSensor(car, SENSOR_ODO, 1f, 999999f)
+        val avgFuelRaw = safeSensor(car, SENSOR_AVG_FUEL, 0.5f, 40f)
+        val oilLevelRaw = safeSensor(car, SENSOR_OIL_LEVEL, 0f, 100f)
+        val maintKmRaw = safeSensor(car, SENSOR_MAINT_KM, 0f, 50000f)
+        val maintHoursRaw = safeSensor(car, SENSOR_MAINT_HOURS, 1f, 20000f)
+            ?: safeSensor(car, SENSOR_MAINT_HOURS_ALT, 1f, 20000f)
 
         // 水温
         val coolantRaw = safeSensor(car, SENSOR_COOLANT_TEMP, -30f, 150f)
@@ -186,6 +198,10 @@ class VehicleBridge(private val context: Context) {
             accelPercent = accelRaw ?: prev.accelPercent,
             rangeKm = rangeRaw?.toInt() ?: prev.rangeKm,
             odoKm = odoRaw?.toInt() ?: prev.odoKm,
+            avgFuelL100 = avgFuelRaw ?: prev.avgFuelL100,
+            maintKm = maintKmRaw?.toInt() ?: prev.maintKm,
+            maintDays = maintHoursRaw?.let { (it / 24f).toInt() } ?: prev.maintDays,
+            oilLevelPct = oilLevelRaw?.toInt() ?: prev.oilLevelPct,
             fuelPercent = pct,
             fuelLiters = liters,
             gear = gearStr,
@@ -420,6 +436,5 @@ class VehicleBridge(private val context: Context) {
     fun release() {
         glyCar = null
         aaosPropManager = null
-        isConnected = false
     }
 }
