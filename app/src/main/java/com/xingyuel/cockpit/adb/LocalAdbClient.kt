@@ -178,7 +178,14 @@ class LocalAdbClient(context: Context) {
 
     suspend fun setSystemBrightness(level0to255: Int): Boolean {
         val v = level0to255.coerceIn(10, 255)
-        val r = execShell("settings put system screen_brightness_mode 0 && settings put system screen_brightness $v")
+        val cmd = listOf(
+            "settings put system screen_brightness_mode 0",
+            "settings put system screen_brightness $v",
+            "settings put system screen_brightness_for_vr $v 2>/dev/null || true",
+            "settings put global screen_brightness $v 2>/dev/null || true",
+            "settings put system dim_brightness $v 2>/dev/null || true"
+        ).joinToString(" && ")
+        val r = execShell(cmd)
         return r.ok
     }
 
@@ -201,9 +208,69 @@ class LocalAdbClient(context: Context) {
     }
 
     suspend fun openEngineeringMode(): Boolean {
-        // 兼容吉利星越L 工程模式入口与系统拨号盘
-        val r = execShell("am start -n com.ecarx.engineer/.MainActivity || am start -a android.settings.SETTINGS")
-        return r.ok
+        val candidates = listOf(
+            "com.ecarx.engineer/.MainActivity",
+            "com.geely.engineer/.MainActivity",
+            "com.ecarx.debug/.MainActivity",
+            "com.ecarx.engmode/.MainActivity",
+            "com.geely.engineeringmode/.MainActivity",
+            "com.ecarx.settings/.MainActivity",
+            "com.android.settings/.DevelopmentSettings"
+        )
+        for (comp in candidates) {
+            val r = execShell("am start -n $comp 2>&1")
+            if (r.ok && !r.output.contains("Error", ignoreCase = true) && !r.output.contains("does not exist", ignoreCase = true) && !r.output.contains("Exception", ignoreCase = true)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    suspend fun grantOverlayPermission(pkg: String): Boolean {
+        return execShell("appops set $pkg SYSTEM_ALERT_WINDOW allow").ok
+    }
+
+    suspend fun grantWriteSettings(pkg: String): Boolean {
+        return execShell("appops set $pkg WRITE_SETTINGS allow").ok
+    }
+
+    suspend fun grantAccessibilityService(pkg: String, serviceClass: String): Boolean {
+        val full = "$pkg/$serviceClass"
+        val cur = execShell("settings get secure enabled_accessibility_services").output.trim()
+        val next = when {
+            cur.isBlank() || cur == "null" -> full
+            cur.contains(full) -> cur
+            else -> "$cur:$full"
+        }
+        return execShell("settings put secure enabled_accessibility_services "$next" && settings put secure accessibility_enabled 1").ok
+    }
+
+    suspend fun grantNotificationListener(pkg: String, serviceClass: String): Boolean {
+        val full = "$pkg/$serviceClass"
+        execShell("cmd notification allow_listener $full 2>/dev/null || true")
+        val cur = execShell("settings get secure enabled_notification_listeners").output.trim()
+        val next = when {
+            cur.isBlank() || cur == "null" -> full
+            cur.contains(full) -> cur
+            else -> "$cur:$full"
+        }
+        return execShell("settings put secure enabled_notification_listeners "$next"").ok
+    }
+
+    suspend fun setDefaultHomeActivity(pkg: String, activityClass: String): Boolean {
+        val r = execShell("cmd package set-home-activity $pkg/$activityClass 2>&1")
+        return r.ok && !r.output.contains("Error", ignoreCase = true) && !r.output.contains("Exception", ignoreCase = true)
+    }
+
+    suspend fun launchAppInBackground(pkg: String, returnPkg: String): Boolean {
+        // 先后台启动目标播放器，再立刻把 Binz小助手 切回前台避免打扰驾驶
+        val ok = execShell("monkey -p $pkg -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 && sleep 0.6 && am start -n $returnPkg/.MainActivity >/dev/null 2>&1").ok
+        return ok
+    }
+
+    suspend fun forceShowToastOrCheckEng(): String {
+        val r = execShell("pm list packages | grep -iE 'engineer|engmode|debug|ecarx.*set|geely.*set'")
+        return if (r.ok && r.output.isNotBlank()) r.output else "未发现可匹配的工程模式包名"
     }
 
     suspend fun setOtaEnabled(enabled: Boolean): Boolean {

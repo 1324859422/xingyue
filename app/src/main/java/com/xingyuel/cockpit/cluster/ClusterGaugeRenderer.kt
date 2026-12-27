@@ -382,22 +382,30 @@ private fun ArcGauge(
             }
         }
 
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = if (pointerMode) Modifier.align(Alignment.BottomCenter).padding(bottom = (8f * scale).coerceIn(3f, 14f).dp) else Modifier
+        ) {
             if (!pointerMode) {
                 Text(
                     text = valueText,
                     color = textColor,
-                    fontSize = (24f * scale).coerceIn(11f, 34f).sp,
+                    fontSize = (24f * scale).coerceIn(12f, 34f).sp,
                     fontWeight = FontWeight.Bold
                 )
             } else {
-                Spacer(modifier = Modifier.height((22f * scale).coerceIn(10f, 34f).dp))
+                Text(
+                    text = valueText,
+                    color = textColor,
+                    fontSize = (15f * scale).coerceIn(9f, 22f).sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
             }
             Text(
                 text = unitText,
-                color = textColor.copy(alpha = 0.65f),
-                fontSize = (9f * scale).coerceIn(6.5f, 12f).sp,
-                fontWeight = FontWeight.Medium
+                color = textColor.copy(alpha = 0.85f),
+                fontSize = (9.5f * scale).coerceIn(7.5f, 12f).sp,
+                fontWeight = FontWeight.SemiBold
             )
         }
     }

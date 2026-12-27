@@ -11,11 +11,23 @@ android {
         applicationId = "com.xingyuel.cockpit"
         minSdk = 28
         targetSdk = 36
-        versionCode = 12
-        versionName = "9.3.0"
+        versionCode = 13
+        versionName = "10.0.0"
+    }
+
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("binz-debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
     }
 
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("debug")
+        }
         release {
             isMinifyEnabled = false
         }

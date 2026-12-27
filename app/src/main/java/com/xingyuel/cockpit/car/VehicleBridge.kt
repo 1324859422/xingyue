@@ -62,7 +62,7 @@ class VehicleBridge(private val context: Context) {
         private const val SENSOR_ACCEL_DEPTH = 0x101400        // 1053696 油门踏板深度
         private const val SENSOR_RANGE_FUEL = 0x101800         // 1054720 燃油续航 km
         private const val SENSOR_GEAR = 0x200200               // 挡位事件
-        private const val SENSOR_DOOR_OPEN = 0x200100          // 车门开关事件
+        private const val SENSOR_DOOR_OPEN = 0x200400          // 车门开关事件（避开 0x200100 点火状态冲突）
         private const val SENSOR_FUEL_PERCENT = 0x404500       // 4211968 油量 %
 
         // AAOS VehiclePropertyIds 兜底
@@ -142,8 +142,11 @@ class VehicleBridge(private val context: Context) {
         val indoorRaw = safeSensor(car, SENSOR_INDOOR_TEMP, -30f, 70f)
         val ambientRaw = safeSensor(car, SENSOR_AMBIENT_TEMP, -40f, 70f)
 
-        // 刹车 / 油门踏板深度
-        val brakeRaw = safeSensor(car, SENSOR_BRAKE_DEPTH, 0f, 100f)
+        // 刹车 / 油门踏板深度（2021款星越L实车校准：松脚自然余量约 1%，踩到底约 47~50%）
+        val brakeRawUnscaled = safeSensor(car, SENSOR_BRAKE_DEPTH, 0f, 100f)
+        val brakeRaw = brakeRawUnscaled?.let { raw ->
+            if (raw <= 1.5f) 0f else ((raw - 1.5f) / (48f - 1.5f) * 100f).coerceIn(0f, 100f)
+        }
         val accelRaw = safeSensor(car, SENSOR_ACCEL_DEPTH, 0f, 100f)
 
         // 续航里程
@@ -258,8 +261,14 @@ class VehicleBridge(private val context: Context) {
 
     fun setSeatMemory(areaId: Int, index: Int): Boolean {
         val car = glyCar ?: return false
+        val profileVal = CarProperties.seatProfileValue(index)
         return try {
-            car.setIntProperty(CarProperties.SEAT_POSITION_RESTORE, areaId, CarProperties.seatProfileValue(index))
+            val ok1 = runCatching { car.setIntProperty(CarProperties.SEAT_POSITION_RESTORE, areaId, profileVal) }.getOrDefault(false)
+            if (ok1) return true
+            // 兼容部分 2021 款固件使用无 areaId 或 global 区域
+            val ok2 = runCatching { car.setIntProperty(CarProperties.SEAT_POSITION_RESTORE, profileVal) }.getOrDefault(false)
+            if (ok2) return true
+            runCatching { car.setIntProperty(CarProperties.SEAT_POSITION_RESTORE, 0x10000000, profileVal) }.getOrDefault(false)
         } catch (_: Throwable) {
             false
         }
@@ -269,11 +278,58 @@ class VehicleBridge(private val context: Context) {
         if (propertyId == CarProperties.WIPER_SERVICE_POSITION) ApiCallTracker.markCalled("ecarx_wiper")
         val car = glyCar ?: return false
         return try {
-            if (areaId == 0) car.setIntProperty(propertyId, value)
-            else car.setIntProperty(propertyId, areaId, value)
+            val ok1 = runCatching {
+                if (areaId == 0) car.setIntProperty(propertyId, value)
+                else car.setIntProperty(propertyId, areaId, value)
+            }.getOrDefault(false)
+            if (ok1) return true
+            // 兼容部分固件对内外循环/除霜使用不同 areaId
+            if (propertyId == CarProperties.AIR_CIRCULATION) {
+                val ok2 = runCatching { car.setIntProperty(propertyId, 1, value) }.getOrDefault(false)
+                if (ok2) return true
+                return runCatching { car.setIntProperty(propertyId, 0x10000000, value) }.getOrDefault(false)
+            }
+            false
         } catch (_: Throwable) {
             false
         }
+    }
+
+    /** 探测当前 2021 款星越L 实车固件支持的传感器数值，方便定位转速/车速/电压真实 ID */
+    fun probeRealCarSensors(): String {
+        val car = glyCar
+        if (car == null || !car.isConnected) return "ECARX 未连接，无法探测实车传感器"
+        val items = listOf(
+            "车速 0x100100" to 0x100100,
+            "转速 0x100200" to 0x100200,
+            "油量L 0x100600" to 0x100600,
+            "总续航 0x100800" to 0x100800,
+            "水温 0x100A00" to 0x100A00,
+            "室外温 0x100B00" to 0x100B00,
+            "车内温 0x100C00" to 0x100C00,
+            "刹车深度 0x101300" to 0x101300,
+            "油门深度 0x101400" to 0x101400,
+            "油续航 0x101800" to 0x101800,
+            "油量% 0x404500" to 0x404500
+        )
+        val sb = StringBuilder()
+        sb.appendLine("ECARX 实车传感器实时读数：")
+        for ((name, id) in items) {
+            val valStr = runCatching {
+                val f = car.getSensorValue(id)
+                if (f.isNaN() || f.isInfinite()) "无效(NaN)" else String.format("%.2f", f)
+            }.getOrElse { "读取异常" }
+            sb.appendLine("• $name = $valStr")
+        }
+        val aaosSpd = readAaosFloat(AAOS_PERF_VEHICLE_SPEED)
+        val aaosRpm = readAaosFloat(AAOS_ENGINE_RPM)
+        val aaosCool = readAaosFloat(AAOS_COOLANT_TEMP)
+        sb.appendLine("
+AAOS 兜底通道：")
+        sb.appendLine("• 车速(m/s) = ${aaosSpd ?: "无"}")
+        sb.appendLine("• 转速(RPM) = ${aaosRpm ?: "无"}")
+        sb.appendLine("• 水温(°C) = ${aaosCool ?: "无"}")
+        return sb.toString().trim()
     }
 
     fun release() {

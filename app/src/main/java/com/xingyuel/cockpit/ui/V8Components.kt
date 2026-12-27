@@ -55,7 +55,7 @@ fun UiStylePickerButton(
     palette: CockpitPalette,
     onSelectStyle: (CockpitUiStyle) -> Unit
 ) {
-    var expanded by remember { mutableStateOf(false) }
+    var dialogOpen by remember { mutableStateOf(false) }
 
     Box {
         Row(
@@ -63,77 +63,186 @@ fun UiStylePickerButton(
                 .clip(RoundedCornerShape(999.dp))
                 .background(palette.accentSoft)
                 .border(1.dp, palette.border, RoundedCornerShape(999.dp))
-                .bubbleClickable { expanded = true }
-                .padding(horizontal = 10.dp, vertical = 5.dp),
+                .bubbleClickable { dialogOpen = true }
+                .padding(horizontal = 11.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .size(11.dp)
+                    .size(12.dp)
                     .clip(CircleShape)
                     .background(Brush.linearGradient(currentStyle.swatchColors))
             )
             Text(
                 text = "${currentStyle.label} ▾",
-                fontSize = 11.sp,
+                fontSize = 11.5.sp,
                 fontWeight = FontWeight.Bold,
                 color = palette.textPrimary,
                 maxLines = 1
             )
         }
+    }
 
-        DropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { expanded = false },
-            modifier = Modifier
-                .background(palette.bgPanel)
-                .width(220.dp)
+    if (dialogOpen) {
+        Dialog(
+            onDismissRequest = { dialogOpen = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
         ) {
-            CockpitUiStyle.entries.forEach { style ->
-                val selected = style == currentStyle
-                DropdownMenuItem(
-                    text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth(0.78f)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(palette.modalBg)
+                    .border(1.dp, palette.border, RoundedCornerShape(24.dp))
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text(
+                            text = "选择整车 UI 主题风格",
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = palette.modalTextPrimary
+                        )
+                        Text(
+                            text = "居中大卡片直观预览色彩氛围，点选即刻切换并自动记忆",
+                            fontSize = 11.sp,
+                            color = palette.modalTextSecondary
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(palette.danger)
+                            .bubbleClickable { dialogOpen = false }
+                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                    ) {
+                        Text("关闭 ✕", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                    }
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    CockpitUiStyle.entries.chunked(3).forEach { rowItems ->
                         Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(22.dp)
-                                    .clip(RoundedCornerShape(7.dp))
-                                    .background(Brush.linearGradient(style.swatchColors))
-                                    .border(1.dp, palette.border, RoundedCornerShape(7.dp))
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = style.label,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = palette.textPrimary
-                                )
-                                Text(
-                                    text = style.subtitle,
-                                    fontSize = 10.sp,
-                                    color = palette.textSecondary
-                                )
+                            rowItems.forEach { style ->
+                                val selected = style == currentStyle
+                                val previewPal = remember(style, palette.isDark) { resolveCockpitPalette(style, palette.isDark) }
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(16.dp))
+                                        .background(palette.modalItemBg)
+                                        .border(
+                                            width = if (selected) 2.5.dp else 1.dp,
+                                            color = if (selected) previewPal.accent else palette.border,
+                                            shape = RoundedCornerShape(16.dp)
+                                        )
+                                        .bubbleClickable {
+                                            dialogOpen = false
+                                            onSelectStyle(style)
+                                        }
+                                        .padding(9.dp),
+                                    verticalArrangement = Arrangement.spacedBy(7.dp)
+                                ) {
+                                    // 迷你主题真实色卡预览
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(64.dp)
+                                            .clip(RoundedCornerShape(11.dp))
+                                            .background(previewPal.bgBrush)
+                                            .border(1.dp, previewPal.border, RoundedCornerShape(11.dp))
+                                            .padding(7.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxSize(),
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .width(18.dp)
+                                                    .fillMaxHeight()
+                                                    .clip(RoundedCornerShape(5.dp))
+                                                    .background(previewPal.navActiveBg)
+                                            )
+                                            Column(
+                                                modifier = Modifier.weight(1f).fillMaxHeight(),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .weight(1f)
+                                                        .clip(RoundedCornerShape(5.dp))
+                                                        .background(previewPal.mediaCardBrush)
+                                                )
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth().height(12.dp),
+                                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                                ) {
+                                                    Box(modifier = Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(3.dp)).background(previewPal.accent))
+                                                    Box(modifier = Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(3.dp)).background(previewPal.green))
+                                                    Box(modifier = Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(3.dp)).background(previewPal.orange))
+                                                }
+                                            }
+                                        }
+                                        if (selected) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.TopEnd)
+                                                    .clip(RoundedCornerShape(50))
+                                                    .background(previewPal.accent)
+                                                    .padding(horizontal = 6.dp, vertical = 1.dp)
+                                            ) {
+                                                Text("当前", color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                    }
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = style.label,
+                                                fontSize = 13.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = palette.modalTextPrimary,
+                                                maxLines = 1
+                                            )
+                                            Text(
+                                                text = style.subtitle,
+                                                fontSize = 10.sp,
+                                                color = palette.modalTextSecondary,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
                             }
-                            if (selected) {
-                                Text(
-                                    text = "✓",
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = palette.accent
-                                )
+                            repeat(3 - rowItems.size) {
+                                Spacer(modifier = Modifier.weight(1f))
                             }
                         }
-                    },
-                    onClick = {
-                        expanded = false
-                        onSelectStyle(style)
                     }
-                )
+                }
             }
         }
     }
@@ -474,7 +583,7 @@ fun RedesignedMediaCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
-                    .background(palette.mediaBtnBg.copy(alpha = 0.55f))
+                    .background(if (palette.style == CockpitUiStyle.AURORA) Color.Black.copy(alpha = 0.42f) else palette.mediaBtnBg.copy(alpha = 0.55f))
                     .padding(horizontal = 12.dp, vertical = 9.dp),
                 verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
@@ -556,7 +665,7 @@ fun RedesignedMediaCard(
                 .fillMaxHeight()
                 .heightIn(min = 152.dp)
                 .clip(RoundedCornerShape(16.dp))
-                .background(palette.mediaBtnBg.copy(alpha = 0.72f))
+                .background(if (palette.style == CockpitUiStyle.AURORA) Color.Black.copy(alpha = 0.46f) else palette.mediaBtnBg.copy(alpha = 0.72f))
                 .border(1.dp, palette.border.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
                 .padding(4.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -608,7 +717,7 @@ fun RedesignedMediaCard(
                     text = "$volumePercent%",
                     fontSize = 10.sp,
                     fontWeight = FontWeight.ExtraBold,
-                    color = if (palette.style == CockpitUiStyle.AURORA && frac > 0.35f) Color(0xFF18181B) else Color.White,
+                    color = Color.White,
                     modifier = Modifier.align(Alignment.Center)
                 )
             }
@@ -665,7 +774,7 @@ fun V8TelemetryStrip(
         Triple("油量", "${snapshot.fuelPercent.toInt()}%", String.format("%.1fL", snapshot.fuelLiters)),
         Triple("转速", snapshot.rpm?.toString() ?: "--", "RPM"),
         Triple("刹车", snapshot.brakePercent?.let { "${it.toInt()}%" } ?: "--", "踏板"),
-        Triple("电压", snapshot.voltage?.let { String.format("%.1f", it) } ?: "13.8", "V")
+        Triple("电压", snapshot.voltage?.let { String.format("%.1f", it) } ?: "--", "V")
     )
     val accentColors = listOf(palette.accent, palette.textPrimary, palette.danger, palette.green)
 
@@ -1327,6 +1436,166 @@ fun NapModeOverlay(
                         .padding(horizontal = 24.dp, vertical = 10.dp)
                 ) {
                     Text("退出小憩", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                }
+            }
+        }
+    }
+}
+
+data class PermissionCheckItem(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val granted: Boolean,
+    val adbActionLabel: String = "ADB 一键授权"
+)
+
+/**
+ * 权限自检中心：针对吉利车机 Android 9 屏蔽原生设置入口的痛点，
+ * 直观展示各项权限状态，并支持通过本机 ADB 一键静默授权！
+ */
+@Composable
+fun PermissionCheckCenterDialog(
+    palette: CockpitPalette,
+    adbConnected: Boolean,
+    items: List<PermissionCheckItem>,
+    onGrantViaAdb: (String) -> Unit,
+    onOpenFallback: (String) -> Unit,
+    onRefresh: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth(0.80f)
+                .clip(RoundedCornerShape(24.dp))
+                .background(palette.modalBg)
+                .border(1.dp, palette.border, RoundedCornerShape(24.dp))
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text(
+                        text = "权限自检与 ADB 一键授权中心",
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = palette.modalTextPrimary
+                    )
+                    Text(
+                        text = if (adbConnected) "本机 ADB 已连接 · 可直接点击右侧按钮静默授权（绕过车机阉割入口）" else "未连接本机 ADB · 请先连接 127.0.0.1:5555 或尝试原生入口",
+                        fontSize = 11.sp,
+                        color = if (adbConnected) palette.green else palette.orange
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(palette.modalItemBg)
+                            .bubbleClickable { onRefresh() }
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Text("重新检测", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = palette.modalTextPrimary)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(palette.danger)
+                            .bubbleClickable { onDismiss() }
+                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                    ) {
+                        Text("关闭 ✕", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                    }
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items.forEach { item ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(palette.modalItemBg)
+                            .border(1.dp, if (item.granted) palette.green.copy(alpha = 0.45f) else palette.border, RoundedCornerShape(14.dp))
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = if (item.granted) "✅" else "❌",
+                                    fontSize = 13.sp
+                                )
+                                Text(
+                                    text = item.title,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = palette.modalTextPrimary
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(if (item.granted) palette.greenSoft else palette.dangerSoft)
+                                        .padding(horizontal = 7.dp, vertical = 1.dp)
+                                ) {
+                                    Text(
+                                        text = if (item.granted) "已授权" else "未授权",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (item.granted) palette.green else palette.danger
+                                    )
+                                }
+                            }
+                            Text(
+                                text = item.subtitle,
+                                fontSize = 11.sp,
+                                color = palette.modalTextSecondary
+                            )
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (adbConnected && !item.granted && item.id != "adb") {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(palette.accent)
+                                        .bubbleClickable { onGrantViaAdb(item.id) }
+                                        .padding(horizontal = 11.dp, vertical = 6.dp)
+                                ) {
+                                    Text(item.adbActionLabel, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                }
+                            }
+                            if (!item.granted) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(palette.bgCard)
+                                        .border(1.dp, palette.border, RoundedCornerShape(999.dp))
+                                        .bubbleClickable { onOpenFallback(item.id) }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                                ) {
+                                    Text(
+                                        text = if (item.id == "adb") "重连 ADB" else "系统入口",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.modalTextPrimary
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
