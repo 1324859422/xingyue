@@ -17,16 +17,19 @@ data class VehicleSnapshot(
     val driverSeatHeat: Int = 0,
     val passengerSeatHeat: Int = 0,
     val driverSeatVent: Int = 0,
+    val passengerSeatVent: Int = 0,
+    val driverSeatMemory: Int = 0,
+    val passengerSeatMemory: Int = 0,
     val steeringHeat: Int = 0,
     val recirculationOn: Boolean = false,
     val rearDefrostOn: Boolean = false,
     val hdcOn: Boolean = false,
-    val wiperServiceOn: Boolean = false
+    val wiperServiceOn: Boolean = false,
+    val trunkOpen: Boolean = false
 )
 
 /**
  * 车控桥接层：优先尝试连接亿咖通 GlyCar API，连不上（如手机/模拟器/无系统权限）时自动降级为模拟数据，绝不闪退。
- * 方法签名已严格对齐 Schum-io/Geely_Monjaro_Widgets 中的 IGlyCar / GlyCar。
  */
 class VehicleBridge(private val context: Context) {
     private var glyCar: IGlyCar? = null
@@ -71,6 +74,15 @@ class VehicleBridge(private val context: Context) {
         }
     }
 
+    fun setSeatMemory(areaId: Int, index: Int): Boolean {
+        val car = glyCar ?: return false
+        return try {
+            car.setIntProperty(CarProperties.SEAT_POSITION_RESTORE, areaId, CarProperties.seatProfileValue(index))
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     fun setToggle(propertyId: Int, areaId: Int, value: Int): Boolean {
         val car = glyCar ?: return false
         return try {
@@ -82,7 +94,6 @@ class VehicleBridge(private val context: Context) {
     }
 
     fun release() {
-        // GlyCar 为进程级单例，无需强行断开
         glyCar = null
         isConnected = false
     }
