@@ -674,8 +674,8 @@ private fun ImportSkinDialog(ui: UiPalette, onDismiss: () -> Unit, onConfirm: (S
                 modifier = Modifier.fillMaxWidth()
             )
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                FilterChip(selected = usePointer, onClick = { usePointer = true }, label = { Text("双指针叠加") })
-                FilterChip(selected = !usePointer, onClick = { usePointer = false }, label = { Text("极简数字叠加") })
+                SmallToggle("双指针叠加", usePointer, ui, Modifier.weight(1f)) { usePointer = true }
+                SmallToggle("极简数字叠加", !usePointer, ui, Modifier.weight(1f)) { usePointer = false }
             }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 TextButton(onClick = onDismiss) { Text("取消") }

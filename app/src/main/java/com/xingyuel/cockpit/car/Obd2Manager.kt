@@ -76,7 +76,6 @@ class Obd2Manager(private val context: Context) {
             val out = s.outputStream
             val input = s.inputStream
 
-            // 初始化 ELM327
             sendAt(out, input, "ATZ")
             delay(300)
             sendAt(out, input, "ATE0")
@@ -108,7 +107,7 @@ class Obd2Manager(private val context: Context) {
     }
 
     private fun sendAt(out: OutputStream, input: InputStream, cmd: String): String {
-        out.write("$cmd".toByteArray())
+        out.write("$cmd\r".toByteArray())
         out.flush()
         val sb = StringBuilder()
         val buf = ByteArray(128)
@@ -129,7 +128,7 @@ class Obd2Manager(private val context: Context) {
     }
 
     private fun parseHexBytes(raw: String, prefix: String): List<Int>? {
-        val clean = raw.replace("\s+".toRegex(), "").uppercase()
+        val clean = raw.replace("\\s+".toRegex(), "").uppercase()
         val idx = clean.indexOf(prefix)
         if (idx < 0) return null
         val tail = clean.substring(idx + prefix.length)
@@ -153,7 +152,7 @@ class Obd2Manager(private val context: Context) {
     private fun parseCoolant(raw: String): Int? = parseHexBytes(raw, "4105")?.firstOrNull()?.minus(40)
 
     private fun parseVoltage(raw: String): Float? {
-        val m = Regex("(\d+\.\d+)").find(raw) ?: return null
+        val m = Regex("(\\d+\\.\\d+)").find(raw) ?: return null
         return m.groupValues[1].toFloatOrNull()
     }
 
