@@ -647,7 +647,28 @@ class LanUploadServer(
         return "127.0.0.1"
     }
 
-    fun serverUrl(): String = "http://${getLocalIpAddress()}:8899"
+    @Volatile
+    private var cachedIp: String = ""
+    @Volatile
+    private var cachedIpAtMs: Long = 0L
+    private val ipRefreshing = AtomicBoolean(false)
+
+    fun serverUrl(): String {
+        val now = System.currentTimeMillis()
+        if (cachedIp.isEmpty() || now - cachedIpAtMs > 15_000L) {
+            if (ipRefreshing.compareAndSet(false, true)) {
+                Thread {
+                    runCatching {
+                        cachedIp = getLocalIpAddress()
+                        cachedIpAtMs = System.currentTimeMillis()
+                    }
+                    ipRefreshing.set(false)
+                }.apply { isDaemon = true; start() }
+            }
+        }
+        val ip = cachedIp.ifBlank { "获取中..." }
+        return "http://$ip:8899"
+    }
 
     fun start(): Boolean {
         if (running.get()) return true

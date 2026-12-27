@@ -1130,7 +1130,7 @@ private fun CockpitApp(
                         }
                     }
                     Text("长按菜单可拖动排序", color = ui.textSecondary.copy(alpha = 0.7f), fontSize = 9.sp, modifier = Modifier.padding(top = 2.dp, start = 6.dp))
-                    Text("2021款 · V10.0", color = ui.textSecondary, fontSize = 10.sp, modifier = Modifier.padding(top = 2.dp, start = 10.dp))
+                    Text("2021款 · V${remember { runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrDefault("10.7.0") }}", color = ui.textSecondary, fontSize = 10.sp, modifier = Modifier.padding(top = 2.dp, start = 10.dp))
                 }
 
                 Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
