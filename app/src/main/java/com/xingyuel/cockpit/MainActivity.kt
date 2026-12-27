@@ -103,6 +103,8 @@ import com.xingyuel.cockpit.telemetry.TelemetryHistoryStore
 import com.xingyuel.cockpit.telemetry.TelemetrySample
 import com.xingyuel.cockpit.ui.AppMiniIcon
 import com.xingyuel.cockpit.ui.CarProfileScreen
+import com.xingyuel.cockpit.ui.HomeTpmsCard
+import com.xingyuel.cockpit.ui.HomeSteeringCard
 import com.xingyuel.cockpit.ui.CockpitPalette
 import com.xingyuel.cockpit.ui.CockpitUiStyle
 import com.xingyuel.cockpit.ui.InterfaceStatusCenterDialog
@@ -553,7 +555,7 @@ private fun CockpitApp(
 
     // 首页全部 8 张卡片支持长按跨行/跨列自由拖放互换并持久化
     val defaultHomeOrder = remember {
-        listOf("clock", "media", "telemetry", "seat_trunk", "scenes", "amap", "trip", "health")
+        listOf("clock", "media", "telemetry", "seat_trunk", "tpms", "steering", "scenes", "amap", "trip", "health")
     }
     var homeCardOrder by remember {
         val raw = prefs.getString("home_card_order", null)
@@ -2505,6 +2507,15 @@ private fun HomeScreenV9(
                 }
             }
 
+            "tpms" -> HomeTpmsCard(palette = palette)
+
+            "steering" -> HomeSteeringCard(
+                palette = palette,
+                steeringRaw = snapshot.steeringAngleRaw,
+                accelPercent = snapshot.accelPercent,
+                ambientTempC = snapshot.ambientTempC
+            )
+
             "amap" -> Column(
                 modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(palette.cardCornerDp.dp)).background(ui.bgPanel).border(1.dp, ui.border, RoundedCornerShape(palette.cardCornerDp.dp)).padding(13.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -2620,6 +2631,12 @@ private fun HomeScreenV9(
         Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             renderSlot(6, Modifier.weight(1f).fillMaxHeight())
             renderSlot(7, Modifier.weight(1f).fillMaxHeight())
+        }
+
+        // 第五行（Slot 8 & Slot 9）
+        Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            renderSlot(8, Modifier.weight(1f).fillMaxHeight())
+            renderSlot(9, Modifier.weight(1f).fillMaxHeight())
         }
     }
 }
@@ -3284,25 +3301,27 @@ private fun ToolsScreen(
                 Text("${(brightness * 100).toInt()}%", color = ui.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
             }
             Slider(value = brightness, onValueChange = onBrightnessChange, valueRange = 0.12f..1.0f)
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("亮度预设", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = ui.textSecondary)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 SmallToggle("日间 90%", brightness in 0.85f..0.95f, ui, Modifier.weight(1f)) { onBrightnessChange(0.90f) }
                 SmallToggle("夜间 35%", brightness <= 0.42f, ui, Modifier.weight(1f)) { onBrightnessChange(0.35f) }
                 SmallToggle("360 最亮", brightness >= 0.98f, ui, Modifier.weight(1f)) { onBrightnessChange(1.0f) }
             }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                SmallToggle("修WiFi感叹号", false, ui, Modifier.weight(1f)) { onRunAdbAction("修复 WiFi 联网检测") { adbClient.fixWifiCaptivePortal(true) } }
-                SmallToggle("禁用系统OTA", false, ui, Modifier.weight(1f)) { onRunAdbAction("禁用系统 OTA 更新") { adbClient.setOtaEnabled(false) } }
-                SmallToggle("恢复系统OTA", false, ui, Modifier.weight(1f)) { onRunAdbAction("恢复系统 OTA 更新") { adbClient.setOtaEnabled(true) } }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                SmallToggle("苹果小白点", floatingBallOn, ui, Modifier.weight(1f), onToggleFloatingBall)
+            Text("显示与快捷", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = ui.textSecondary)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SmallToggle("悬浮小白点", floatingBallOn, ui, Modifier.weight(1f), onToggleFloatingBall)
                 SmallToggle("夜间护眼", eyeCare, ui, Modifier.weight(1f), onToggleEyeCare)
-                SmallToggle("返回桌面", false, ui, Modifier.weight(1f)) { onRunAdbAction("返回车机桌面") { adbClient.goHome() } }
+                SmallToggle("回原车桌面", false, ui, Modifier.weight(1f)) { onRunAdbAction("返回车机桌面") { adbClient.goHome() } }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                SmallToggle("权限自检与授权", false, ui, Modifier.weight(1f)) { onOpenPermissionCenter() }
-                SmallToggle("探测实车传感器", false, ui, Modifier.weight(1f)) { onProbeSensors() }
+            Text("维护与更新", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = ui.textSecondary)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SmallToggle("修 WiFi 叹号", false, ui, Modifier.weight(1f)) { onRunAdbAction("修复 WiFi 联网检测") { adbClient.fixWifiCaptivePortal(true) } }
+                SmallToggle("关系统更新", false, ui, Modifier.weight(1f)) { onRunAdbAction("禁用系统 OTA 更新") { adbClient.setOtaEnabled(false) } }
+                SmallToggle("开系统更新", false, ui, Modifier.weight(1f)) { onRunAdbAction("恢复系统 OTA 更新") { adbClient.setOtaEnabled(true) } }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SmallToggle("权限授权", false, ui, Modifier.weight(1f)) { onOpenPermissionCenter() }
+                SmallToggle("扫传感器", false, ui, Modifier.weight(1f)) { onProbeSensors() }
                 SmallToggle("检查更新", false, ui, Modifier.weight(1f)) { onCheckUpdate() }
             }
         }
