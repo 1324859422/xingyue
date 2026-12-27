@@ -49,7 +49,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -329,7 +333,7 @@ class MainActivity : ComponentActivity() {
         val pm = packageManager
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         return runCatching {
-            pm.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)
+            pm.queryIntentActivities(intent, 0)
                 .map { ri ->
                     val label = ri.loadLabel(pm).toString()
                     val pkg = ri.activityInfo.packageName
@@ -339,7 +343,6 @@ class MainActivity : ComponentActivity() {
                 .filter { it.packageName != packageName }
                 .distinctBy { it.packageName }
                 .sortedBy { it.label }
-                .take(40)
         }.getOrDefault(emptyList())
     }
 
@@ -507,9 +510,35 @@ private fun CockpitApp(
     var prevDoorOpen by remember { mutableStateOf(false) }
     var doorOpenTicks by remember { mutableStateOf(0) }
 
-    // 首页 2×2 卡片长按互换位置持久化
-    var homeTopSwapped by remember { mutableStateOf(prefs.getBoolean("home_top_swapped", false)) }
-    var homeBottomSwapped by remember { mutableStateOf(prefs.getBoolean("home_bottom_swapped", false)) }
+    // 左侧菜单栏也支持长按上下拖动排序并持久化
+    val defaultNavOrder = remember { CockpitTab.values().toList() }
+    var navTabOrder by remember {
+        val raw = prefs.getString("nav_tab_order", null)
+        val parsed = raw?.split(",")?.mapNotNull { name ->
+            CockpitTab.values().firstOrNull { it.name == name }
+        }.orEmpty()
+        val finalTabs = if (parsed.size == defaultNavOrder.size && parsed.toSet().size == defaultNavOrder.size) {
+            parsed
+        } else {
+            defaultNavOrder
+        }
+        mutableStateOf(finalTabs)
+    }
+
+    // 首页全部 8 张卡片支持长按跨行/跨列自由拖放互换并持久化
+    val defaultHomeOrder = remember {
+        listOf("clock", "media", "telemetry", "seat_trunk", "scenes", "amap", "trip", "health")
+    }
+    var homeCardOrder by remember {
+        val raw = prefs.getString("home_card_order", null)
+        val parsed = raw?.split(",")?.filter { it in defaultHomeOrder }.orEmpty()
+        val finalOrder = if (parsed.size == defaultHomeOrder.size && parsed.toSet().size == defaultHomeOrder.size) {
+            parsed
+        } else {
+            defaultHomeOrder
+        }
+        mutableStateOf(finalOrder)
+    }
 
     // 本机 ADB 状态
     var adbConnected by remember { mutableStateOf(adbClient.isConnected) }
@@ -950,13 +979,80 @@ private fun CockpitApp(
                         .padding(7.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    CockpitTab.values().forEach { tab ->
+                    val navBounds = remember { mutableStateMapOf<Int, Rect>() }
+                    var dragNavIdx by remember { mutableStateOf(-1) }
+                    var hoverNavIdx by remember { mutableStateOf(-1) }
+
+                    navTabOrder.forEachIndexed { idx, tab ->
                         val selected = tab == activeTab
+                        val isDragging = dragNavIdx == idx
+                        val isHovered = hoverNavIdx == idx && dragNavIdx != idx
+                        var dragOffsetY by remember(tab.name) { mutableStateOf(0f) }
+                        var myCenter by remember(tab.name) { mutableStateOf(Offset.Zero) }
+                        val navScale by animateFloatAsState(
+                            targetValue = if (isDragging) 1.05f else if (isHovered) 0.96f else 1f,
+                            animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+                            label = "nav_drag_scale"
+                        )
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .zIndex(if (isDragging) 10f else 0f)
+                                .onGloballyPositioned { coords ->
+                                    val pos = coords.positionInRoot()
+                                    val rect = Rect(pos.x, pos.y, pos.x + coords.size.width, pos.y + coords.size.height)
+                                    myCenter = rect.center
+                                    navBounds[idx] = rect
+                                }
+                                .graphicsLayer {
+                                    translationY = if (isDragging) dragOffsetY else 0f
+                                    scaleX = navScale
+                                    scaleY = navScale
+                                }
                                 .clip(RoundedCornerShape(11.dp))
                                 .background(if (selected) v8Palette.navActiveBg else Color.Transparent)
+                                .then(
+                                    when {
+                                        isDragging -> Modifier.border(1.5.dp, v8Palette.accent, RoundedCornerShape(11.dp))
+                                        isHovered -> Modifier.border(1.5.dp, v8Palette.accent.copy(alpha = 0.7f), RoundedCornerShape(11.dp))
+                                        else -> Modifier
+                                    }
+                                )
+                                .pointerInput(idx, navTabOrder) {
+                                    detectDragGesturesAfterLongPress(
+                                        onDragStart = {
+                                            dragNavIdx = idx
+                                            hoverNavIdx = -1
+                                            dragOffsetY = 0f
+                                        },
+                                        onDrag = { change, dragAmount ->
+                                            change.consume()
+                                            dragOffsetY += dragAmount.y
+                                            val curCenter = Offset(myCenter.x, myCenter.y + dragOffsetY)
+                                            hoverNavIdx = navBounds.entries.firstOrNull { (otherIdx, rect) ->
+                                                otherIdx != idx && rect.contains(curCenter)
+                                            }?.key ?: -1
+                                        },
+                                        onDragEnd = {
+                                            if (hoverNavIdx in navTabOrder.indices && hoverNavIdx != idx) {
+                                                val next = navTabOrder.toMutableList()
+                                                val tmp = next[idx]
+                                                next[idx] = next[hoverNavIdx]
+                                                next[hoverNavIdx] = tmp
+                                                navTabOrder = next
+                                                prefs.edit().putString("nav_tab_order", next.joinToString(",") { it.name }).apply()
+                                            }
+                                            dragNavIdx = -1
+                                            hoverNavIdx = -1
+                                            dragOffsetY = 0f
+                                        },
+                                        onDragCancel = {
+                                            dragNavIdx = -1
+                                            hoverNavIdx = -1
+                                            dragOffsetY = 0f
+                                        }
+                                    )
+                                }
                                 .bubbleClickable { activeTab = tab }
                                 .padding(horizontal = 10.dp, vertical = 9.dp)
                         ) {
@@ -968,7 +1064,8 @@ private fun CockpitApp(
                             )
                         }
                     }
-                    Text("2021款 · V9", color = ui.textSecondary, fontSize = 10.sp, modifier = Modifier.padding(top = 4.dp, start = 10.dp))
+                    Text("长按菜单可拖动排序", color = ui.textSecondary.copy(alpha = 0.7f), fontSize = 9.sp, modifier = Modifier.padding(top = 2.dp, start = 6.dp))
+                    Text("2021款 · V9.3", color = ui.textSecondary, fontSize = 10.sp, modifier = Modifier.padding(top = 2.dp, start = 10.dp))
                 }
 
                 Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
@@ -989,15 +1086,16 @@ private fun CockpitApp(
                                 selectedSource = selectedMusicSource,
                                 installedApps = installedApps,
                                 tripSummary = tripSummary,
-                                topSwapped = homeTopSwapped,
-                                bottomSwapped = homeBottomSwapped,
-                                onSwapTop = {
-                                    homeTopSwapped = !homeTopSwapped
-                                    prefs.edit().putBoolean("home_top_swapped", homeTopSwapped).apply()
-                                },
-                                onSwapBottom = {
-                                    homeBottomSwapped = !homeBottomSwapped
-                                    prefs.edit().putBoolean("home_bottom_swapped", homeBottomSwapped).apply()
+                                cardOrder = homeCardOrder,
+                                onSwapCards = { fromIdx, toIdx ->
+                                    if (fromIdx in homeCardOrder.indices && toIdx in homeCardOrder.indices && fromIdx != toIdx) {
+                                        val next = homeCardOrder.toMutableList()
+                                        val tmp = next[fromIdx]
+                                        next[fromIdx] = next[toIdx]
+                                        next[toIdx] = tmp
+                                        homeCardOrder = next
+                                        prefs.edit().putString("home_card_order", next.joinToString(",")).apply()
+                                    }
                                 },
                                 palette = v8Palette,
                                 ui = ui,
@@ -1282,10 +1380,10 @@ private fun CockpitApp(
                                     }
                                 },
                                 onResetHomeLayout = {
-                                    homeTopSwapped = false
-                                    homeBottomSwapped = false
-                                    prefs.edit().putBoolean("home_top_swapped", false).putBoolean("home_bottom_swapped", false).apply()
-                                    onToast("已恢复首页 2×2 默认卡片顺序")
+                                    homeCardOrder = defaultHomeOrder
+                                    navTabOrder = defaultNavOrder
+                                    prefs.edit().remove("home_card_order").remove("nav_tab_order").apply()
+                                    onToast("已恢复左侧菜单和首页卡片默认顺序")
                                 },
                                 wheelVersion = wheelVersion,
                                 a11yEnabled = MediaNotificationStore.isAccessibilityEnabled(context),
@@ -1501,56 +1599,77 @@ private fun CockpitApp(
 }
 
 /**
- * 支持长按抬起并左右拖动互换位置的卡片容器
+ * 支持长按抬起并跨行/跨列自由拖放互换位置的卡片容器
  */
 @Composable
-private fun DraggableSwapCard(
+private fun FreeSwapCard(
+    slotIndex: Int,
+    isHoveredTarget: Boolean,
     accentColor: Color,
     cornerDp: Int,
-    onSwap: () -> Unit,
+    onBoundsChanged: (Int, Rect) -> Unit,
+    onDragStart: (Int) -> Unit,
+    onDragMove: (Int, Offset) -> Unit,
+    onDragFinish: (Int) -> Unit,
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit
 ) {
     var dragging by remember { mutableStateOf(false) }
-    var dragOffsetX by remember { mutableStateOf(0f) }
+    var dragOffset by remember { mutableStateOf(Offset.Zero) }
+    var myCenter by remember { mutableStateOf(Offset.Zero) }
     val scale by animateFloatAsState(
-        targetValue = if (dragging) 1.03f else 1f,
+        targetValue = when {
+            dragging -> 1.04f
+            isHoveredTarget -> 0.97f
+            else -> 1f
+        },
         animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
-        label = "drag_scale"
+        label = "free_drag_scale"
     )
 
     Box(
         modifier = modifier
-            .zIndex(if (dragging) 10f else 0f)
+            .zIndex(if (dragging) 20f else if (isHoveredTarget) 5f else 0f)
+            .onGloballyPositioned { coords ->
+                val pos = coords.positionInRoot()
+                val rect = Rect(pos.x, pos.y, pos.x + coords.size.width, pos.y + coords.size.height)
+                myCenter = rect.center
+                onBoundsChanged(slotIndex, rect)
+            }
             .graphicsLayer {
-                translationX = dragOffsetX
+                translationX = dragOffset.x
+                translationY = dragOffset.y
                 scaleX = scale
                 scaleY = scale
             }
             .then(
-                if (dragging) Modifier.border(2.dp, accentColor, RoundedCornerShape(cornerDp.dp))
-                else Modifier
+                when {
+                    dragging -> Modifier.border(2.dp, accentColor, RoundedCornerShape(cornerDp.dp))
+                    isHoveredTarget -> Modifier.border(2.dp, accentColor.copy(alpha = 0.85f), RoundedCornerShape(cornerDp.dp))
+                    else -> Modifier
+                }
             )
-            .pointerInput(Unit) {
+            .pointerInput(slotIndex) {
                 detectDragGesturesAfterLongPress(
                     onDragStart = {
                         dragging = true
-                        dragOffsetX = 0f
+                        dragOffset = Offset.Zero
+                        onDragStart(slotIndex)
                     },
                     onDrag = { change, dragAmount ->
                         change.consume()
-                        dragOffsetX += dragAmount.x
+                        dragOffset += dragAmount
+                        onDragMove(slotIndex, myCenter + dragOffset)
                     },
                     onDragEnd = {
-                        if (abs(dragOffsetX) >= 70f) {
-                            onSwap()
-                        }
+                        onDragFinish(slotIndex)
                         dragging = false
-                        dragOffsetX = 0f
+                        dragOffset = Offset.Zero
                     },
                     onDragCancel = {
+                        onDragFinish(-1)
                         dragging = false
-                        dragOffsetX = 0f
+                        dragOffset = Offset.Zero
                     }
                 )
             },
@@ -1570,10 +1689,8 @@ private fun HomeScreenV9(
     selectedSource: String,
     installedApps: List<InstalledAppItem>,
     tripSummary: TripSummaryState,
-    topSwapped: Boolean,
-    bottomSwapped: Boolean,
-    onSwapTop: () -> Unit,
-    onSwapBottom: () -> Unit,
+    cardOrder: List<String>,
+    onSwapCards: (Int, Int) -> Unit,
     palette: CockpitPalette,
     ui: UiPalette,
     onSelectMusicSource: (String, String) -> Unit,
@@ -1606,13 +1723,250 @@ private fun HomeScreenV9(
             val lbl = app.label.lowercase(Locale.ROOT)
             pkg in knownMediaPkgs ||
                 pkg.contains("music") || pkg.contains("radio") || pkg.contains("audio") ||
-                pkg.contains("kuwo") || pkg.contains("kugou") || pkg.contains("ximalaya") ||
-                lbl.contains("音乐") || lbl.contains("电台") || lbl.contains("收音") ||
-                lbl.contains("听书") || lbl.contains("喜马拉雅") || lbl.contains("fm")
+                pkg.contains("player") || pkg.contains("mediacenter") || pkg.contains("kugou") ||
+                pkg.contains("kuwo") || pkg.contains("ximalaya") || pkg.contains("qishui") ||
+                pkg.contains("spotify") || pkg.contains("podcast") ||
+                lbl.contains("音乐") || lbl.contains("汽水") || lbl.contains("网易云") ||
+                lbl.contains("酷狗") || lbl.contains("酷我") || lbl.contains("电台") ||
+                lbl.contains("收音") || lbl.contains("听书") || lbl.contains("喜马拉雅") ||
+                lbl.contains("广播") || lbl.contains("fm")
         }.map { MusicAppEntry(it.label, it.packageName, it.icon) }
 
         val fallback = MusicAppEntry("原车蓝牙音乐", "", null)
         if (detected.any { it.label == fallback.label }) detected else detected + fallback
+    }
+
+    // 记录 8 个卡槽的屏幕坐标，用于跨行/跨列自由拖放互换
+    val slotBounds = remember { mutableStateMapOf<Int, Rect>() }
+    var draggingSlotIdx by remember { mutableStateOf(-1) }
+    var hoveredTargetIdx by remember { mutableStateOf(-1) }
+
+    val renderCardById: @Composable (String) -> Unit = { cardId ->
+        when (cardId) {
+            "clock" -> Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(palette.cardCornerDp.dp))
+                    .background(ui.bgPanel)
+                    .border(1.dp, ui.border, RoundedCornerShape(palette.cardCornerDp.dp))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Top) {
+                    Column {
+                        Text(clock.take(5), color = ui.textPrimary, fontSize = 38.sp, fontWeight = FontWeight.ExtraBold)
+                        Text(dateText, color = ui.textSecondary, fontSize = 11.sp)
+                    }
+                    Column(horizontalAlignment = Alignment.End) {
+                        val tempStr = snapshot.indoorTempC?.let { "车内 ${String.format("%.1f", it)}°C" }
+                            ?: snapshot.ambientTempC?.let { "车外 ${String.format("%.1f", it)}°C" }
+                            ?: "星越L 2021"
+                        Text(tempStr, color = ui.accent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                        val rangeStr = snapshot.rangeKm?.let { "续航 ${it}km" } ?: "剩余 ${String.format("%.1f", snapshot.fuelLiters)}L"
+                        Text("油量 ${snapshot.fuelPercent.toInt()}% · $rangeStr", color = ui.textSecondary, fontSize = 11.sp)
+                    }
+                }
+                Box(
+                    modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(999.dp)).background(ui.bgCard)
+                ) {
+                    Box(
+                        modifier = Modifier.fillMaxWidth((snapshot.fuelPercent / 100f).coerceIn(0.04f, 1f)).fillMaxHeight().clip(RoundedCornerShape(999.dp)).background(palette.green)
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(palette.accentSoft).padding(horizontal = 10.dp, vertical = 7.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = autoNavi.bannerText(),
+                        color = ui.textPrimary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (autoNavi.trafficCountdownSec > 0) {
+                        Box(modifier = Modifier.clip(RoundedCornerShape(999.dp)).background(palette.green).padding(horizontal = 7.dp, vertical = 2.dp)) {
+                            Text("绿灯 ${autoNavi.trafficCountdownSec}s", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    MiniBadge("车速 ${snapshot.speedKmh?.let { "${it}km/h" } ?: "--"}", ui.accentSoft, ui.accent, Modifier.weight(1f))
+                    MiniBadge("水温 ${snapshot.coolantC?.let { "${it}°C" } ?: "--"}", ui.bgCard, ui.textPrimary, Modifier.weight(1f))
+                    MiniBadge("挡位 ${snapshot.gear}", ui.bgCard, ui.textPrimary, Modifier.weight(0.75f))
+                }
+            }
+
+            "media" -> RedesignedMediaCard(
+                palette = palette,
+                nowPlaying = nowPlaying,
+                isPlaying = isPlaying,
+                volumePercent = volumePercent,
+                selectedSource = selectedSource,
+                musicApps = musicApps,
+                onSelectSource = onSelectMusicSource,
+                onPrev = onMediaPrev,
+                onPlayPause = onMediaPlayPause,
+                onNext = onMediaNext,
+                onVolumeStep = onVolumeStep,
+                onVolumeSet = onVolumeSet,
+                modifier = Modifier.fillMaxSize()
+            )
+
+            "telemetry" -> V8TelemetryStrip(palette = palette, snapshot = snapshot, modifier = Modifier.fillMaxSize())
+
+            "seat_trunk" -> Row(
+                modifier = Modifier.fillMaxSize(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Column(
+                    modifier = Modifier.weight(1.15f).fillMaxHeight().clip(RoundedCornerShape(palette.cardCornerDp.dp)).background(ui.bgPanel).border(1.dp, ui.border, RoundedCornerShape(palette.cardCornerDp.dp)).padding(10.dp),
+                    verticalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("主驾加热", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = ui.textPrimary)
+                        Text(
+                            if (snapshot.driverSeatHeat == 0) "已关" else "${snapshot.driverSeatHeat}档",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (snapshot.driverSeatHeat > 0) heatLevelColor(snapshot.driverSeatHeat) else ui.textSecondary
+                        )
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        listOf("关", "1档", "2档", "3档").forEachIndexed { lv, txt ->
+                            val active = snapshot.driverSeatHeat == lv
+                            val bg = when {
+                                active && lv > 0 -> heatLevelColor(lv)
+                                active && lv == 0 -> Color(0xFF475569)
+                                else -> ui.bgCard
+                            }
+                            Box(
+                                modifier = Modifier.weight(1f).height(32.dp).clip(RoundedCornerShape(9.dp)).background(bg).border(1.dp, if (active) Color.Transparent else ui.border, RoundedCornerShape(9.dp)).bubbleClickable { onSetDriverHeat(lv) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(txt, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = if (active) Color.White else ui.textPrimary)
+                            }
+                        }
+                    }
+                }
+                Column(
+                    modifier = Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(palette.cardCornerDp.dp)).background(ui.bgPanel).border(1.dp, ui.border, RoundedCornerShape(palette.cardCornerDp.dp)).padding(10.dp),
+                    verticalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("电动后备箱", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = ui.textPrimary)
+                        Text(if (snapshot.trunkOpen) "已开" else "已关", fontSize = 11.sp, color = ui.textSecondary)
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Box(modifier = Modifier.weight(1f).height(32.dp).clip(RoundedCornerShape(9.dp)).background(palette.accentSoft).bubbleClickable { onTrunkDirect(CarProperties.TRUNK_OPEN) }, contentAlignment = Alignment.Center) {
+                            Text("打开", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = palette.accent)
+                        }
+                        Box(modifier = Modifier.weight(1f).height(32.dp).clip(RoundedCornerShape(9.dp)).background(palette.dangerSoft).bubbleClickable { onTrunkDirect(CarProperties.TRUNK_PAUSE) }, contentAlignment = Alignment.Center) {
+                            Text("急停", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = palette.danger)
+                        }
+                        Box(modifier = Modifier.weight(1f).height(32.dp).clip(RoundedCornerShape(9.dp)).background(ui.bgCard).bubbleClickable { onTrunkDirect(CarProperties.TRUNK_CLOSE) }, contentAlignment = Alignment.Center) {
+                            Text("关闭", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = ui.textPrimary)
+                        }
+                    }
+                }
+            }
+
+            "scenes" -> Column(
+                modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(palette.cardCornerDp.dp)).background(ui.bgPanel).border(1.dp, ui.border, RoundedCornerShape(palette.cardCornerDp.dp)).padding(13.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("一键用车场景（组合联动）", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = ui.textPrimary)
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    V8SceneTile("❄️ 冬季暖车", "主驾/方向盘3档+除霜", ui, Modifier.weight(1f)) { onRunScene("winter") }
+                    V8SceneTile("☀️ 夏季速冷", "主副驾座椅通风3档", ui, Modifier.weight(1f)) { onRunScene("summer") }
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    V8SceneTile("🌙 午休小憩", "护眼暗屏+30分闹钟", ui, Modifier.weight(1f)) { onRunScene("nap") }
+                    V8SceneTile("🌧 雨雪/洗车", "竖起雨刮维修位", ui, Modifier.weight(1f)) { onRunScene("wash") }
+                }
+            }
+
+            "amap" -> Column(
+                modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(palette.cardCornerDp.dp)).background(ui.bgPanel).border(1.dp, ui.border, RoundedCornerShape(palette.cardCornerDp.dp)).padding(13.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("高德一键导航 & 常用应用", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = ui.textPrimary)
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    V8QuickPill("🏠 回家", ui, Modifier.weight(1f)) { onAmapAction("home") }
+                    V8QuickPill("🏢 公司", ui, Modifier.weight(1f)) { onAmapAction("company") }
+                    V8QuickPill("⛽ 加油站", ui, Modifier.weight(1f)) { onAmapAction("gas") }
+                    V8QuickPill("✕ 退导航", ui, Modifier.weight(1f)) { onAmapAction("exit") }
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    V8QuickPill("🗺 高德", ui, Modifier.weight(1f)) { onLaunchApp("com.autonavi.amapauto") }
+                    V8QuickPill("🎵 网易云", ui, Modifier.weight(1f)) { onLaunchApp("com.netease.cloudmusic") }
+                    V8QuickPill("🎧 QQ音乐", ui, Modifier.weight(1f)) { onLaunchApp("com.tencent.qqmusic") }
+                    V8QuickPill("⚙️ 系统设置", ui, Modifier.weight(1f)) { onLaunchApp("com.android.settings") }
+                }
+            }
+
+            "trip" -> Column(
+                modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(palette.cardCornerDp.dp)).background(ui.bgPanel).border(1.dp, ui.border, RoundedCornerShape(palette.cardCornerDp.dp)).padding(13.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("本次行程小计（全自动）", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = ui.textPrimary)
+                    Text("平稳度 ${tripSummary.smoothnessScore}分", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = palette.green)
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    MiniStat("已行驶", "${tripSummary.elapsedSeconds / 60}分", String.format("%.1fkm", tripSummary.distanceKm), ui.textPrimary, ui)
+                    MiniStat("最高速", "${tripSummary.maxSpeedKmh}", "km/h", ui.textPrimary, ui)
+                    MiniStat("耗油约", String.format("%.1fL", tripSummary.estimatedFuelLiters), "估算", ui.accent, ui)
+                    MiniStat("自动加油", "监测中", "≥12%触发", palette.green, ui)
+                }
+            }
+
+            else -> Column(
+                modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(palette.cardCornerDp.dp)).background(ui.bgPanel).border(1.dp, ui.border, RoundedCornerShape(palette.cardCornerDp.dp)).padding(13.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("亮度直控 & 8155 车机健康", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = ui.textPrimary)
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    V8QuickPill("日间 90%", ui, Modifier.weight(1f), primary = true) { onSetBrightness(0.90f) }
+                    V8QuickPill("夜间 35%", ui, Modifier.weight(1f)) { onSetBrightness(0.35f) }
+                    V8QuickPill("360 最亮", ui, Modifier.weight(1f)) { onSetBrightness(1.0f) }
+                    V8QuickPill("一键清内存", ui, Modifier.weight(1.1f)) { onTrimMemory() }
+                }
+            }
+        }
+    }
+
+    val renderSlot: @Composable (Int, Modifier) -> Unit = { idx, mod ->
+        val cardId = cardOrder.getOrElse(idx) { "clock" }
+        FreeSwapCard(
+            slotIndex = idx,
+            isHoveredTarget = hoveredTargetIdx == idx && draggingSlotIdx != idx,
+            accentColor = palette.accent,
+            cornerDp = palette.cardCornerDp,
+            onBoundsChanged = { sIdx, rect -> slotBounds[sIdx] = rect },
+            onDragStart = { sIdx ->
+                draggingSlotIdx = sIdx
+                hoveredTargetIdx = -1
+            },
+            onDragMove = { sIdx, centerPt ->
+                hoveredTargetIdx = slotBounds.entries.firstOrNull { (otherIdx, rect) ->
+                    otherIdx != sIdx && rect.contains(centerPt)
+                }?.key ?: -1
+            },
+            onDragFinish = { sIdx ->
+                if (sIdx >= 0 && hoveredTargetIdx >= 0 && hoveredTargetIdx != sIdx) {
+                    onSwapCards(sIdx, hoveredTargetIdx)
+                }
+                draggingSlotIdx = -1
+                hoveredTargetIdx = -1
+            },
+            modifier = mod
+        ) {
+            renderCardById(cardId)
+        }
     }
 
     Column(
@@ -1621,330 +1975,35 @@ private fun HomeScreenV9(
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // ===== 第一屏：严格对称 2×2 等高卡片布局（长按任意卡片左右拖动即可互换） =====
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(IntrinsicSize.Max),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            val clockCard: @Composable (Modifier) -> Unit = { mod ->
-                DraggableSwapCard(accentColor = palette.accent, cornerDp = palette.cardCornerDp, onSwap = onSwapTop, modifier = mod) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clip(RoundedCornerShape(palette.cardCornerDp.dp))
-                            .background(ui.bgPanel)
-                            .border(1.dp, ui.border, RoundedCornerShape(palette.cardCornerDp.dp))
-                            .padding(14.dp),
-                        verticalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Top) {
-                            Column {
-                                Text(clock.take(5), color = ui.textPrimary, fontSize = 38.sp, fontWeight = FontWeight.ExtraBold)
-                                Text(dateText, color = ui.textSecondary, fontSize = 11.sp)
-                            }
-                            Column(horizontalAlignment = Alignment.End) {
-                                val tempStr = snapshot.indoorTempC?.let { "车内 ${String.format("%.1f", it)}°C" }
-                                    ?: snapshot.ambientTempC?.let { "车外 ${String.format("%.1f", it)}°C" }
-                                    ?: "星越L 2021"
-                                Text(tempStr, color = ui.accent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                                val rangeStr = snapshot.rangeKm?.let { "续航 ${it}km" } ?: "剩余 ${String.format("%.1f", snapshot.fuelLiters)}L"
-                                Text("油量 ${snapshot.fuelPercent.toInt()}% · $rangeStr", color = ui.textSecondary, fontSize = 11.sp)
-                            }
-                        }
-
-                        // 油量渐变进度条
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(6.dp)
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(ui.bgCard)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth((snapshot.fuelPercent / 100f).coerceIn(0.04f, 1f))
-                                    .fillMaxHeight()
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(palette.green)
-                            )
-                        }
-
-                        // 高德实时广播导航条
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(palette.accentSoft)
-                                .padding(horizontal = 10.dp, vertical = 7.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = autoNavi.bannerText(),
-                                color = ui.textPrimary,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            if (autoNavi.trafficCountdownSec > 0) {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(999.dp))
-                                        .background(palette.green)
-                                        .padding(horizontal = 7.dp, vertical = 2.dp)
-                                ) {
-                                    Text("绿灯 ${autoNavi.trafficCountdownSec}s", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                                }
-                            }
-                        }
-
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                            MiniBadge("车速 ${snapshot.speedKmh?.let { "${it}km/h" } ?: "--"}", ui.accentSoft, ui.accent, Modifier.weight(1f))
-                            MiniBadge("水温 ${snapshot.coolantC?.let { "${it}°C" } ?: "--"}", ui.bgCard, ui.textPrimary, Modifier.weight(1f))
-                            MiniBadge("挡位 ${snapshot.gear}", ui.bgCard, ui.textPrimary, Modifier.weight(0.75f))
-                        }
-                    }
-                }
-            }
-
-            val mediaCard: @Composable (Modifier) -> Unit = { mod ->
-                DraggableSwapCard(accentColor = palette.accent, cornerDp = palette.cardCornerDp, onSwap = onSwapTop, modifier = mod) {
-                    RedesignedMediaCard(
-                        palette = palette,
-                        nowPlaying = nowPlaying,
-                        isPlaying = isPlaying,
-                        volumePercent = volumePercent,
-                        selectedSource = selectedSource,
-                        musicApps = musicApps,
-                        onSelectSource = onSelectMusicSource,
-                        onPrev = onMediaPrev,
-                        onPlayPause = onMediaPlayPause,
-                        onNext = onMediaNext,
-                        onVolumeStep = onVolumeStep,
-                        onVolumeSet = onVolumeSet,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-            }
-
-            if (!topSwapped) {
-                clockCard(Modifier.weight(1f).fillMaxHeight())
-                mediaCard(Modifier.weight(1f).fillMaxHeight())
-            } else {
-                mediaCard(Modifier.weight(1f).fillMaxHeight())
-                clockCard(Modifier.weight(1f).fillMaxHeight())
-            }
+        // 第一行（Slot 0 & Slot 1）
+        Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            renderSlot(0, Modifier.weight(1f).fillMaxHeight())
+            renderSlot(1, Modifier.weight(1f).fillMaxHeight())
         }
 
-        // 第一屏第二行：四格实时数据卡 ↔ 主驾加热 + 电动后备箱双控卡（等高对称 + 长按拖动互换）
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(IntrinsicSize.Max),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            val telemetryCard: @Composable (Modifier) -> Unit = { mod ->
-                DraggableSwapCard(accentColor = palette.accent, cornerDp = palette.cardCornerDp, onSwap = onSwapBottom, modifier = mod) {
-                    V8TelemetryStrip(palette = palette, snapshot = snapshot, modifier = Modifier.fillMaxSize())
-                }
-            }
-
-            val quickSeatTrunkCard: @Composable (Modifier) -> Unit = { mod ->
-                DraggableSwapCard(accentColor = palette.accent, cornerDp = palette.cardCornerDp, onSwap = onSwapBottom, modifier = mod) {
-                    Row(
-                        modifier = Modifier.fillMaxSize(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        // 主驾加热（渐进色阶 + 关位点亮 + 气泡回弹）
-                        Column(
-                            modifier = Modifier
-                                .weight(1.15f)
-                                .fillMaxHeight()
-                                .clip(RoundedCornerShape(palette.cardCornerDp.dp))
-                                .background(ui.bgPanel)
-                                .border(1.dp, ui.border, RoundedCornerShape(palette.cardCornerDp.dp))
-                                .padding(10.dp),
-                            verticalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("主驾加热", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = ui.textPrimary)
-                                Text(
-                                    if (snapshot.driverSeatHeat == 0) "已关" else "${snapshot.driverSeatHeat}档",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (snapshot.driverSeatHeat > 0) heatLevelColor(snapshot.driverSeatHeat) else ui.textSecondary
-                                )
-                            }
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                listOf("关", "1档", "2档", "3档").forEachIndexed { lv, txt ->
-                                    val active = snapshot.driverSeatHeat == lv
-                                    val bg = when {
-                                        active && lv > 0 -> heatLevelColor(lv)
-                                        active && lv == 0 -> Color(0xFF475569)
-                                        else -> ui.bgCard
-                                    }
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(32.dp)
-                                            .clip(RoundedCornerShape(9.dp))
-                                            .background(bg)
-                                            .border(1.dp, if (active) Color.Transparent else ui.border, RoundedCornerShape(9.dp))
-                                            .bubbleClickable { onSetDriverHeat(lv) },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(txt, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = if (active) Color.White else ui.textPrimary)
-                                    }
-                                }
-                            }
-                        }
-
-                        // 电动后备箱
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                                .clip(RoundedCornerShape(palette.cardCornerDp.dp))
-                                .background(ui.bgPanel)
-                                .border(1.dp, ui.border, RoundedCornerShape(palette.cardCornerDp.dp))
-                                .padding(10.dp),
-                            verticalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("电动后备箱", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = ui.textPrimary)
-                                Text(if (snapshot.trunkOpen) "已开" else "已关", fontSize = 11.sp, color = ui.textSecondary)
-                            }
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                Box(
-                                    modifier = Modifier.weight(1f).height(32.dp).clip(RoundedCornerShape(9.dp))
-                                        .background(palette.accentSoft).bubbleClickable { onTrunkDirect(CarProperties.TRUNK_OPEN) },
-                                    contentAlignment = Alignment.Center
-                                ) { Text("打开", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = palette.accent) }
-                                Box(
-                                    modifier = Modifier.weight(1f).height(32.dp).clip(RoundedCornerShape(9.dp))
-                                        .background(palette.dangerSoft).bubbleClickable { onTrunkDirect(CarProperties.TRUNK_PAUSE) },
-                                    contentAlignment = Alignment.Center
-                                ) { Text("急停", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = palette.danger) }
-                                Box(
-                                    modifier = Modifier.weight(1f).height(32.dp).clip(RoundedCornerShape(9.dp))
-                                        .background(ui.bgCard).bubbleClickable { onTrunkDirect(CarProperties.TRUNK_CLOSE) },
-                                    contentAlignment = Alignment.Center
-                                ) { Text("关闭", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = ui.textPrimary) }
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (!bottomSwapped) {
-                telemetryCard(Modifier.weight(1f).fillMaxHeight())
-                quickSeatTrunkCard(Modifier.weight(1f).fillMaxHeight())
-            } else {
-                quickSeatTrunkCard(Modifier.weight(1f).fillMaxHeight())
-                telemetryCard(Modifier.weight(1f).fillMaxHeight())
-            }
+        // 第二行（Slot 2 & Slot 3）
+        Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            renderSlot(2, Modifier.weight(1f).fillMaxHeight())
+            renderSlot(3, Modifier.weight(1f).fillMaxHeight())
         }
 
-        // ===== 第二屏提示 =====
         Text(
-            text = "提示：长按上方任意卡片左右拖动可互换位置 · 往下滑动看一键场景与高德导航 ↓",
+            text = "提示：长按任意卡片可拖到任意位置（上下左右跨行自由互换）· 系统设置可恢复默认 ↓",
             color = ui.textSecondary,
             fontSize = 11.sp,
             modifier = Modifier.align(Alignment.CenterHorizontally)
         )
 
-        // ===== 第二屏扩展卡片 =====
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(palette.cardCornerDp.dp))
-                        .background(ui.bgPanel)
-                        .border(1.dp, ui.border, RoundedCornerShape(palette.cardCornerDp.dp))
-                        .padding(13.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text("一键用车场景（组合联动）", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = ui.textPrimary)
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        V8SceneTile("❄️ 冬季暖车", "主驾/方向盘3档+除霜", ui, Modifier.weight(1f)) { onRunScene("winter") }
-                        V8SceneTile("☀️ 夏季速冷", "主副驾座椅通风3档", ui, Modifier.weight(1f)) { onRunScene("summer") }
-                    }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        V8SceneTile("🌙 午休小憩", "护眼暗屏+30分闹钟", ui, Modifier.weight(1f)) { onRunScene("nap") }
-                        V8SceneTile("🌧 雨雪/洗车", "竖起雨刮维修位", ui, Modifier.weight(1f)) { onRunScene("wash") }
-                    }
-                }
+        // 第三行（Slot 4 & Slot 5）
+        Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            renderSlot(4, Modifier.weight(1f).fillMaxHeight())
+            renderSlot(5, Modifier.weight(1f).fillMaxHeight())
+        }
 
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(palette.cardCornerDp.dp))
-                        .background(ui.bgPanel)
-                        .border(1.dp, ui.border, RoundedCornerShape(palette.cardCornerDp.dp))
-                        .padding(13.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("本次行程小计（全自动）", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = ui.textPrimary)
-                        Text("平稳度 ${tripSummary.smoothnessScore}分", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = palette.green)
-                    }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                        MiniStat("已行驶", "${tripSummary.elapsedSeconds / 60}分", String.format("%.1fkm", tripSummary.distanceKm), ui.textPrimary, ui)
-                        MiniStat("最高速", "${tripSummary.maxSpeedKmh}", "km/h", ui.textPrimary, ui)
-                        MiniStat("耗油约", String.format("%.1fL", tripSummary.estimatedFuelLiters), "估算", ui.accent, ui)
-                        MiniStat("自动加油", "监测中", "≥12%触发", palette.green, ui)
-                    }
-                }
-            }
-
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(palette.cardCornerDp.dp))
-                        .background(ui.bgPanel)
-                        .border(1.dp, ui.border, RoundedCornerShape(palette.cardCornerDp.dp))
-                        .padding(13.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text("高德一键导航 & 常用应用", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = ui.textPrimary)
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                        V8QuickPill("🏠 回家", ui, Modifier.weight(1f)) { onAmapAction("home") }
-                        V8QuickPill("🏢 公司", ui, Modifier.weight(1f)) { onAmapAction("company") }
-                        V8QuickPill("⛽ 加油站", ui, Modifier.weight(1f)) { onAmapAction("gas") }
-                        V8QuickPill("✕ 退导航", ui, Modifier.weight(1f)) { onAmapAction("exit") }
-                    }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                        V8QuickPill("🗺 高德", ui, Modifier.weight(1f)) { onLaunchApp("com.autonavi.amapauto") }
-                        V8QuickPill("🎵 网易云", ui, Modifier.weight(1f)) { onLaunchApp("com.netease.cloudmusic") }
-                        V8QuickPill("🎧 QQ音乐", ui, Modifier.weight(1f)) { onLaunchApp("com.tencent.qqmusic") }
-                        V8QuickPill("⚙️ 系统设置", ui, Modifier.weight(1f)) { onLaunchApp("com.android.settings") }
-                    }
-                }
-
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(palette.cardCornerDp.dp))
-                        .background(ui.bgPanel)
-                        .border(1.dp, ui.border, RoundedCornerShape(palette.cardCornerDp.dp))
-                        .padding(13.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text("亮度直控 & 8155 车机健康", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = ui.textPrimary)
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                        V8QuickPill("日间 90%", ui, Modifier.weight(1f), primary = true) { onSetBrightness(0.90f) }
-                        V8QuickPill("夜间 35%", ui, Modifier.weight(1f)) { onSetBrightness(0.35f) }
-                        V8QuickPill("360 最亮", ui, Modifier.weight(1f)) { onSetBrightness(1.0f) }
-                        V8QuickPill("一键清内存", ui, Modifier.weight(1.1f)) { onTrimMemory() }
-                    }
-                }
-            }
+        // 第四行（Slot 6 & Slot 7）
+        Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            renderSlot(6, Modifier.weight(1f).fillMaxHeight())
+            renderSlot(7, Modifier.weight(1f).fillMaxHeight())
         }
     }
 }

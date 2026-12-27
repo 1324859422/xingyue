@@ -11,8 +11,8 @@ android {
         applicationId = "com.xingyuel.cockpit"
         minSdk = 28
         targetSdk = 36
-        versionCode = 9
-        versionName = "9.0.0"
+        versionCode = 12
+        versionName = "9.3.0"
     }
 
     buildTypes {
