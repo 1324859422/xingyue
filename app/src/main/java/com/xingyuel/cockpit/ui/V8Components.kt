@@ -793,24 +793,25 @@ fun V8TelemetryStrip(
                     androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
                         val fillH = (size.height * animatedFill).coerceIn(2f, size.height)
                         val topY = size.height - fillH
+                        val isLightText = palette.telemetryTileLightText
+                        val fillTop = if (isLightText) Color.White.copy(alpha = 0.34f) else liquidColor.copy(alpha = 0.42f)
+                        val fillBot = if (isLightText) Color.White.copy(alpha = 0.16f) else liquidColor.copy(alpha = 0.22f)
+                        val lineCol = if (isLightText) Color.White.copy(alpha = 0.90f) else liquidColor.copy(alpha = 0.92f)
                         drawRect(
                             brush = Brush.verticalGradient(
-                                colors = listOf(
-                                    liquidColor.copy(alpha = 0.36f),
-                                    liquidColor.copy(alpha = 0.16f)
-                                ),
+                                colors = listOf(fillTop, fillBot),
                                 startY = topY,
                                 endY = size.height
                             ),
                             topLeft = androidx.compose.ui.geometry.Offset(0f, topY),
                             size = androidx.compose.ui.geometry.Size(size.width, fillH)
                         )
-                        // 顶部水面微光线条
+                        // 加粗高对比水面线，确保 7 套主题下都一眼可见
                         drawLine(
-                            color = liquidColor.copy(alpha = 0.72f),
+                            color = lineCol,
                             start = androidx.compose.ui.geometry.Offset(0f, topY),
                             end = androidx.compose.ui.geometry.Offset(size.width, topY),
-                            strokeWidth = 2.5f
+                            strokeWidth = 4f
                         )
                     }
                 }

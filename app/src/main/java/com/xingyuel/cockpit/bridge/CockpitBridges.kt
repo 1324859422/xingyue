@@ -437,6 +437,8 @@ object MediaNotificationStore {
 
     private val musicPackages = mapOf(
         "com.netease.cloudmusic" to "网易云音乐",
+        "com.netease.cloudmusic.iot" to "网易云音乐(车机)",
+        "com.flyme.auto.music" to "QQ音乐(车机)",
         "com.tencent.qqmusic" to "QQ 音乐",
         "com.tencent.qqmusiccar" to "QQ 音乐车机版",
         "com.kugou.android" to "酷狗音乐",

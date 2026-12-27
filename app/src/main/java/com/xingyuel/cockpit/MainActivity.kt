@@ -742,7 +742,7 @@ private fun CockpitApp(
                 SteeringWheelAction.NEXT_TRACK -> sendMediaKeySmart(KeyEvent.KEYCODE_MEDIA_NEXT)
                 SteeringWheelAction.PREV_TRACK -> sendMediaKeySmart(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
                 SteeringWheelAction.GO_HOME_NAVI -> autoNaviBridge.sendGoHome()
-                SteeringWheelAction.OPEN_AMAP -> onLaunchApp("com.autonavi.amapauto")
+                SteeringWheelAction.OPEN_AMAP -> onLaunchApp("com.autonavi.remap")
                 SteeringWheelAction.OPEN_BINZ -> {
                     runCatching {
                         val back = Intent(context, MainActivity::class.java).apply {
@@ -824,6 +824,7 @@ private fun CockpitApp(
                     "R" -> soundManager.play(SoundEvent.GEAR_R)
                     "N" -> soundManager.play(SoundEvent.GEAR_N)
                     "P" -> soundManager.play(SoundEvent.GEAR_P)
+                    "M" -> soundManager.play(SoundEvent.GEAR_M)
                 }
             }
 
@@ -2298,7 +2299,7 @@ private fun HomeScreenV9(
     val musicApps = remember(installedApps) {
         val knownMediaPkgs = setOf(
             "com.netease.cloudmusic", "com.netease.cloudmusic.iot",
-            "com.tencent.qqmusic", "com.tencent.qqmusiccar", "com.tencent.qqmusicpad",
+            "com.flyme.auto.music", "com.tencent.qqmusic", "com.tencent.qqmusiccar", "com.tencent.qqmusicpad",
             "com.kugou.android", "com.kugou.android.auto",
             "com.luna.music", "cn.kuwo.player", "cn.kuwo.kwmusiccar",
             "com.ximalaya.ting.android", "com.ximalaya.ting.android.car",
@@ -2528,9 +2529,9 @@ private fun HomeScreenV9(
                     V8QuickPill("✕ 退导航", ui, Modifier.weight(1f)) { onAmapAction("exit") }
                 }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                    V8QuickPill("🗺 高德", ui, Modifier.weight(1f)) { onLaunchApp("com.autonavi.amapauto") }
-                    V8QuickPill("🎵 网易云", ui, Modifier.weight(1f)) { onLaunchApp("com.netease.cloudmusic") }
-                    V8QuickPill("🎧 QQ音乐", ui, Modifier.weight(1f)) { onLaunchApp("com.tencent.qqmusic") }
+                    V8QuickPill("🗺 高德", ui, Modifier.weight(1f)) { onLaunchApp("com.autonavi.remap") }
+                    V8QuickPill("🎵 网易云", ui, Modifier.weight(1f)) { onLaunchApp("com.netease.cloudmusic.iot") }
+                    V8QuickPill("🎧 QQ音乐", ui, Modifier.weight(1f)) { onLaunchApp("com.flyme.auto.music") }
                     V8QuickPill("⚙️ 系统设置", ui, Modifier.weight(1f)) { onLaunchApp("com.android.settings") }
                 }
             }
@@ -3028,63 +3029,147 @@ private fun SoundSettingsScreen(
         fileCacheTick++
     }
     val _cacheTick = fileCacheTick
+    var selectedCategory by remember { mutableStateOf(SoundEvent.CATEGORIES.first()) }
+    val filteredEvents = remember(selectedCategory) {
+        SoundEvent.values().filter { it.category == selectedCategory }
+    }
     Row(modifier = Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Column(
             modifier = Modifier
-                .weight(1.3f)
+                .weight(1.38f)
                 .fillMaxHeight()
                 .clip(RoundedCornerShape(18.dp))
                 .background(ui.bgPanel)
                 .border(1.dp, ui.border, RoundedCornerShape(18.dp))
                 .verticalScroll(rememberScrollState())
                 .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("换挡与启动提示音（#$refreshKey）".replace("（#$refreshKey）", ""), color = ui.textPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                SmallToggle(if (masterOn) "总开关：开" else "总开关：关", masterOn, ui, Modifier.width(104.dp), onToggleMaster)
-            }
-            SoundEvent.values().forEach { ev ->
-                val enabled = soundManager.isEventEnabled(ev)
-                val custom = remember(ev, _cacheTick) { soundManager.findCustomFile(ev) }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("自定义提示音", color = ui.textPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    SmallToggle(if (masterOn) "总开" else "总关", masterOn, ui, Modifier.width(64.dp), onToggleMaster)
+                }
                 Row(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(50))
                         .background(ui.bgCard)
-                        .border(1.dp, if (enabled && masterOn) ui.accent.copy(alpha = 0.35f) else ui.border, RoundedCornerShape(12.dp))
-                        .padding(horizontal = 12.dp, vertical = 9.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                        .border(1.dp, ui.border, RoundedCornerShape(50))
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
-                        Text(ev.label, color = ui.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                        Text(
-                            if (custom != null) "自定义文件：${custom.name}" else "内置清脆提示音（可放 ${ev.fileBase}.mp3 替换）",
-                            color = ui.textSecondary,
-                            fontSize = 10.sp
-                        )
+                    SoundEvent.CATEGORIES.forEach { cat ->
+                        val active = selectedCategory == cat
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(if (active) ui.accent else Color.Transparent)
+                                .bubbleClickable { selectedCategory = cat }
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                cat,
+                                color = if (active) Color.White else ui.textSecondary,
+                                fontSize = 11.sp,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
+                            )
+                        }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(
+                }
+            }
+
+            filteredEvents.chunked(2).forEach { pair ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    pair.forEach { ev ->
+                        val enabled = soundManager.isEventEnabled(ev)
+                        val custom = remember(ev, _cacheTick) { soundManager.findCustomFile(ev) }
+                        val active = enabled && masterOn
+                        Row(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(ui.accentSoft)
-                                .bubbleClickable { onPreviewEvent(ev) }
-                                .padding(horizontal = 11.dp, vertical = 5.dp)
+                                .weight(1f)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(if (active) ui.bgCard else ui.bgCard.copy(alpha = 0.55f))
+                                .border(1.dp, if (active) ui.accent.copy(alpha = 0.5f) else ui.border, RoundedCornerShape(14.dp))
+                                .padding(horizontal = 10.dp, vertical = 9.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("试听 ▶", color = ui.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                horizontalArrangement = Arrangement.spacedBy(9.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .clip(CircleShape)
+                                        .background(if (active) ui.accent else ui.border),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        ev.badge,
+                                        color = if (active) Color.White else ui.textSecondary,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                    Text(
+                                        ev.label,
+                                        color = if (active) ui.textPrimary else ui.textSecondary,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1
+                                    )
+                                    Text(
+                                        if (custom != null) "自定义" else "内置语音",
+                                        color = if (custom != null) ui.accent else ui.textSecondary,
+                                        fontSize = 10.sp,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .background(ui.accentSoft)
+                                        .bubbleClickable { onPreviewEvent(ev) },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text("▶", color = ui.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .background(if (enabled) ui.accent else ui.bgPanel)
+                                        .border(1.dp, if (enabled) ui.accent else ui.border, CircleShape)
+                                        .bubbleClickable { onToggleEvent(ev) },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        if (enabled) "开" else "关",
+                                        color = if (enabled) Color.White else ui.textSecondary,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
                         }
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(if (enabled) ui.accent else ui.bgPanel)
-                                .border(1.dp, if (enabled) ui.accent else ui.border, RoundedCornerShape(50))
-                                .bubbleClickable { onToggleEvent(ev) }
-                                .padding(horizontal = 11.dp, vertical = 5.dp)
-                        ) {
-                            Text(if (enabled) "开启" else "关闭", color = if (enabled) Color.White else ui.textSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                        }
+                    }
+                    if (pair.size == 1) {
+                        Spacer(modifier = Modifier.weight(1f))
                     }
                 }
             }
@@ -3115,10 +3200,10 @@ private fun SoundSettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 Text("自定义音效说明", color = ui.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                Text("软件已内置清脆提示音，直接点左侧「试听」即可体验。", color = ui.textSecondary, fontSize = 11.sp)
-                Text("如果想换自己的语音或跑车音效，把 mp3 / wav 文件放进车机：", color = ui.textSecondary, fontSize = 11.sp)
+                Text("已内置全部 26 条分类语音，点击顶部标签切换分类，点「▶」即可试听。", color = ui.textSecondary, fontSize = 11.sp)
+                Text("如需替换为自己的语音，把同名 mp3 / wav 放进车机：", color = ui.textSecondary, fontSize = 11.sp)
                 Text(soundManager.soundDirDisplay(), color = ui.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                Text("文件名对应：D / R / N / P / door_open / door_close / door_alert / start.mp3", color = ui.textSecondary, fontSize = 10.sp)
+                Text("换挡：D / N / R / P / M / start；门控：door_open / door_close / door_alert 等", color = ui.textSecondary, fontSize = 10.sp)
             }
             Column(
                 modifier = Modifier

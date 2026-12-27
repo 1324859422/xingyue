@@ -2,6 +2,7 @@ package com.xingyuel.cockpit.update
 
 import android.content.Context
 import android.content.Intent
+import android.util.Base64
 import androidx.core.content.FileProvider
 import com.xingyuel.cockpit.adb.LocalAdbClient
 import kotlinx.coroutines.Dispatchers
@@ -21,6 +22,7 @@ data class RemoteUpdateInfo(
 
 object AutoUpdater {
     const val VERSION_JSON_URL = "https://gitee.com/byteing/bin/raw/master/version.json"
+    private const val VERSION_API_URL = "https://gitee.com/api/v5/repos/byteing/bin/contents/version.json"
 
     fun localVersionCode(context: Context): Int {
         return runCatching {
@@ -40,35 +42,48 @@ object AutoUpdater {
         }.getOrDefault("unknown")
     }
 
+    private fun fetchText(urlStr: String): String {
+        val url = URL("$urlStr?t=${System.currentTimeMillis()}")
+        val conn = (url.openConnection() as HttpURLConnection).apply {
+            connectTimeout = 10000
+            readTimeout = 10000
+            requestMethod = "GET"
+            instanceFollowRedirects = true
+            useCaches = false
+            setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 9) AppleWebKit/537.36")
+            setRequestProperty("Connection", "close")
+            setRequestProperty("Accept", "application/json,text/plain,*/*")
+        }
+        try {
+            val code = conn.responseCode
+            if (code !in 200..299) throw IllegalStateException("HTTP $code")
+            return conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
     suspend fun checkForUpdate(context: Context): Result<RemoteUpdateInfo?> = withContext(Dispatchers.IO) {
         runCatching {
-            val url = URL("$VERSION_JSON_URL?t=${System.currentTimeMillis()}")
-            val conn = (url.openConnection() as HttpURLConnection).apply {
-                connectTimeout = 8000
-                readTimeout = 8000
-                requestMethod = "GET"
-                setRequestProperty("User-Agent", "BinzCockpit/Android")
-                useCaches = false
+            val body = runCatching {
+                fetchText(VERSION_JSON_URL)
+            }.getOrElse {
+                val apiRaw = fetchText(VERSION_API_URL)
+                val apiJson = JSONObject(apiRaw)
+                val b64 = apiJson.optString("content", "").replace("\n", "").replace("\r", "")
+                if (b64.isBlank()) throw IllegalStateException("Gitee 尚未上传 version.json")
+                String(Base64.decode(b64, Base64.DEFAULT), Charsets.UTF_8)
             }
-            try {
-                val code = conn.responseCode
-                if (code !in 200..299) {
-                    throw IllegalStateException("HTTP $code")
-                }
-                val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                val json = JSONObject(body)
-                val remoteCode = json.optInt("versionCode", 0)
-                val remoteName = json.optString("versionName", "")
-                val apkUrl = json.optString("apkUrl", "https://gitee.com/byteing/bin/raw/master/Binz-latest.apk")
-                val changelog = json.optString("changelog", "发现新版本，支持 ADB 静默覆盖安装")
-                val curCode = localVersionCode(context)
-                if (remoteCode > curCode && remoteName.isNotBlank() && apkUrl.isNotBlank()) {
-                    RemoteUpdateInfo(remoteCode, remoteName, apkUrl, changelog)
-                } else {
-                    null
-                }
-            } finally {
-                conn.disconnect()
+            val json = JSONObject(body)
+            val remoteCode = json.optInt("versionCode", 0)
+            val remoteName = json.optString("versionName", "")
+            val apkUrl = json.optString("apkUrl", "https://gitee.com/byteing/bin/raw/master/Binz-latest.apk")
+            val changelog = json.optString("changelog", "发现新版本，支持自动更新安装")
+            val curCode = localVersionCode(context)
+            if (remoteCode > curCode && remoteName.isNotBlank() && apkUrl.isNotBlank()) {
+                RemoteUpdateInfo(remoteCode, remoteName, apkUrl, changelog)
+            } else {
+                null
             }
         }
     }
@@ -85,11 +100,12 @@ object AutoUpdater {
 
             val url = URL("$apkUrl?t=${System.currentTimeMillis()}")
             val conn = (url.openConnection() as HttpURLConnection).apply {
-                connectTimeout = 12000
+                connectTimeout = 15000
                 readTimeout = 60000
                 instanceFollowRedirects = true
                 requestMethod = "GET"
-                setRequestProperty("User-Agent", "BinzCockpit/Android")
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 9) AppleWebKit/537.36")
+                setRequestProperty("Connection", "close")
             }
             try {
                 val code = conn.responseCode
@@ -126,7 +142,6 @@ object AutoUpdater {
 
     suspend fun installViaAdb(adbClient: LocalAdbClient, apkFile: File): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         val path = apkFile.absolutePath
-        // 复制一份到 /data/local/tmp 确保 pm install 无权限问题
         val cmd = "cp '$path' /data/local/tmp/binz_upd.apk && pm install -r -d /data/local/tmp/binz_upd.apk && rm -f /data/local/tmp/binz_upd.apk && am start -n com.xingyuel.cockpit/.MainActivity"
         val res = adbClient.execShell(cmd)
         val ok = res.ok && res.output.contains("Success", ignoreCase = true)
