@@ -26,7 +26,7 @@ jobs:
         run: chmod +x ./gradlew
 
       - name: 编译调试版 APK
-        run: ./gradlew :app:assembleDebug --stacktrace
+        run: ./gradlew :app:assembleDebug --console=plain --stacktrace
 
       - name: 上传 APK 供手机下载
         uses: actions/upload-artifact@v4

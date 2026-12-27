@@ -673,26 +673,22 @@ private fun CockpitApp(
                                 },
                                 onConnectObd = { mac, name ->
                                     obdJob?.cancel()
+                                    simDriving = false
                                     obdStatus = "正在连接 $name..."
                                     obdJob = scope.launch {
-                                        val ok = obd2.connect(mac)
-                                        if (!ok) {
-                                            obdStatus = "连接失败，请确认车辆通电且为 ELM327"
-                                            return@launch
-                                        }
-                                        obdStatus = "已连接 OBD2：$name"
-                                        while (obd2.isConnected) {
-                                            val data = obd2.pollOnce()
-                                            if (data != null) {
+                                        obd2.connectAndPoll(
+                                            address = mac,
+                                            onStatus = { st -> obdStatus = st },
+                                            onData = { data ->
                                                 snapshot = snapshot.copy(
                                                     speedKmh = data.speedKmh ?: snapshot.speedKmh,
                                                     rpm = data.rpm ?: snapshot.rpm,
                                                     coolantC = data.coolantC ?: snapshot.coolantC,
                                                     voltage = data.voltage ?: snapshot.voltage
                                                 )
+                                                if (casting) onUpdateCast(snapshot, activeSkin)
                                             }
-                                            delay(800)
-                                        }
+                                        )
                                     }
                                 },
                                 onDisconnectObd = {
@@ -744,7 +740,7 @@ private fun CockpitApp(
             ui = ui,
             onDismiss = { pendingImportUri = null },
             onConfirm = { name, style ->
-                val created = ClusterSkinCatalog.importCustomImage(context, uri, name, style)
+                val created = ClusterSkinCatalog.saveImportedSkin(context, uri, name, style)
                 pendingImportUri = null
                 if (created != null) {
                     skins = ClusterSkinCatalog.loadAllSkins(context)
