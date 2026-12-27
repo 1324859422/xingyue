@@ -1,6 +1,7 @@
 package com.xingyuel.cockpit.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -13,6 +14,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -20,7 +22,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -31,11 +35,19 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.xingyuel.cockpit.bridge.ApiCallTracker
 import com.xingyuel.cockpit.bridge.MediaNowPlaying
+import com.xingyuel.cockpit.bridge.SteeringKeySlot
+import com.xingyuel.cockpit.bridge.SteeringWheelAction
 import com.xingyuel.cockpit.car.CarProfileState
 import com.xingyuel.cockpit.car.VehicleSnapshot
 
+data class MusicAppEntry(
+    val label: String,
+    val packageName: String,
+    val icon: ImageBitmap? = null
+)
+
 /**
- * 顶栏一键切换 5 套整车 UI 设计风格（保留全部功能，仅切换视觉风格）
+ * 顶栏一键切换 7 套整车 UI 设计风格（保留全部功能，仅切换视觉风格）
  */
 @Composable
 fun UiStylePickerButton(
@@ -51,7 +63,7 @@ fun UiStylePickerButton(
                 .clip(RoundedCornerShape(999.dp))
                 .background(palette.accentSoft)
                 .border(1.dp, palette.border, RoundedCornerShape(999.dp))
-                .clickable { expanded = true }
+                .bubbleClickable { expanded = true }
                 .padding(horizontal = 10.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp)
@@ -76,7 +88,7 @@ fun UiStylePickerButton(
             onDismissRequest = { expanded = false },
             modifier = Modifier
                 .background(palette.bgPanel)
-                .width(210.dp)
+                .width(220.dp)
         ) {
             CockpitUiStyle.entries.forEach { style ->
                 val selected = style == currentStyle
@@ -179,7 +191,7 @@ fun InterfaceStatusCenterDialog(
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
                             .background(palette.modalItemBg)
-                            .clickable { refreshTick++ }
+                            .bubbleClickable { refreshTick++ }
                             .padding(horizontal = 12.dp, vertical = 6.dp)
                     ) {
                         Text("刷新状态", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = palette.modalTextPrimary)
@@ -188,7 +200,7 @@ fun InterfaceStatusCenterDialog(
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
                             .background(palette.danger)
-                            .clickable { onDismiss() }
+                            .bubbleClickable { onDismiss() }
                             .padding(horizontal = 14.dp, vertical = 6.dp)
                     ) {
                         Text("关闭 ✕", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White)
@@ -196,7 +208,6 @@ fun InterfaceStatusCenterDialog(
                 }
             }
 
-            // 触发重绘以同步最新 ApiCallTracker 状态
             val currentTick = refreshTick
             Column(
                 modifier = Modifier
@@ -258,7 +269,7 @@ fun InterfaceStatusCenterDialog(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(999.dp))
                                         .background(if (isActive) palette.greenSoft else palette.accentSoft)
-                                        .clickable {
+                                        .bubbleClickable {
                                             onChannelAction(channel.id)
                                             refreshTick++
                                         }
@@ -344,10 +355,10 @@ fun InterfaceStatusCenterDialog(
 }
 
 /**
- * 苹果控制中心风媒体播放大卡：
- * - 左上蓝色下拉菜单选择/启动音乐 App（网易云/QQ/酷狗/汽水/酷我/蓝牙）
+ * 苹果控制中心风媒体播放大卡（V9 升级）：
+ * - 左上蓝色下拉菜单仅显示车机已安装的音乐/电台 App + 原车蓝牙保底，并附带真实小图标
  * - 中间歌名 + 实时双行滚动歌词
- * - 底部 上一首 / 播放暂停 / 下一首
+ * - 底部 上一首 / 播放暂停 / 下一首（气泡弹性点击）
  * - 最右侧竖向音量控制柱（顶部点 + / 中间上下滑动调音量 / 底部点 −）
  */
 @Composable
@@ -357,7 +368,7 @@ fun RedesignedMediaCard(
     isPlaying: Boolean,
     volumePercent: Int,
     selectedSource: String,
-    musicApps: List<Pair<String, String>>,
+    musicApps: List<MusicAppEntry>,
     onSelectSource: (name: String, pkg: String) -> Unit,
     onPrev: () -> Unit,
     onPlayPause: () -> Unit,
@@ -368,6 +379,7 @@ fun RedesignedMediaCard(
 ) {
     var sourceMenuOpen by remember { mutableStateOf(false) }
     var trackHeightPx by remember { mutableIntStateOf(120) }
+    val currentAppEntry = musicApps.firstOrNull { it.label == selectedSource } ?: musicApps.firstOrNull()
 
     Row(
         modifier = modifier
@@ -379,7 +391,7 @@ fun RedesignedMediaCard(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // 左侧主体：蓝色下拉菜单 + 歌词区 + 播放控制
+        // 左侧主体：带真实图标的蓝色下拉菜单 + 歌词区 + 播放控制
         Column(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -394,46 +406,56 @@ fun RedesignedMediaCard(
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
                             .background(Color(0xFF007AFF))
-                            .clickable { sourceMenuOpen = true }
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                            .bubbleClickable { sourceMenuOpen = true }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
+                        AppMiniIcon(icon = currentAppEntry?.icon, sizeDp = 18)
                         Text(
-                            text = "$selectedSource ▾",
+                            text = "${currentAppEntry?.label ?: selectedSource} ▾",
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
                             color = Color.White,
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
 
                     DropdownMenu(
                         expanded = sourceMenuOpen,
                         onDismissRequest = { sourceMenuOpen = false },
-                        modifier = Modifier.background(palette.bgPanel)
+                        modifier = Modifier
+                            .background(palette.bgPanel)
+                            .width(210.dp)
                     ) {
-                        musicApps.forEach { (appLabel, pkg) ->
+                        musicApps.forEach { app ->
+                            val isSel = app.label == selectedSource
                             DropdownMenuItem(
                                 text = {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
+                                        AppMiniIcon(icon = app.icon, sizeDp = 22)
                                         Text(
-                                            text = appLabel,
+                                            text = app.label,
                                             fontSize = 13.sp,
-                                            fontWeight = if (appLabel == selectedSource) FontWeight.Bold else FontWeight.Normal,
-                                            color = palette.textPrimary
+                                            fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal,
+                                            color = palette.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
                                         )
-                                        if (appLabel == selectedSource) {
+                                        if (isSel) {
                                             Text("✓", color = palette.accent, fontWeight = FontWeight.Bold)
                                         }
                                     }
                                 },
                                 onClick = {
                                     sourceMenuOpen = false
-                                    onSelectSource(appLabel, pkg)
+                                    onSelectSource(app.label, app.packageName)
                                 }
                             )
                         }
@@ -441,7 +463,7 @@ fun RedesignedMediaCard(
                 }
 
                 Text(
-                    text = if (nowPlaying.fromNotification) "歌词实时同步中" else if (isPlaying) "播放中" else "已暂停",
+                    text = if (nowPlaying.fromNotification) "歌词同步中" else if (isPlaying) "播放中" else "已暂停",
                     fontSize = 11.sp,
                     color = palette.mediaTextSecondary
                 )
@@ -481,7 +503,7 @@ fun RedesignedMediaCard(
                 )
             }
 
-            // 底部三个媒体按钮
+            // 底部三个媒体按钮（气泡弹性反馈）
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -489,10 +511,10 @@ fun RedesignedMediaCard(
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .height(40.dp)
+                        .height(38.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(palette.mediaBtnBg)
-                        .clickable { onPrev() },
+                        .bubbleClickable { onPrev() },
                     contentAlignment = Alignment.Center
                 ) {
                     Text("上一首", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = palette.mediaTextPrimary)
@@ -500,10 +522,10 @@ fun RedesignedMediaCard(
                 Box(
                     modifier = Modifier
                         .weight(1.25f)
-                        .height(40.dp)
+                        .height(38.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(palette.mediaPrimaryBtnBg)
-                        .clickable { onPlayPause() },
+                        .bubbleClickable { onPlayPause() },
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
@@ -516,10 +538,10 @@ fun RedesignedMediaCard(
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .height(40.dp)
+                        .height(38.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(palette.mediaBtnBg)
-                        .clickable { onNext() },
+                        .bubbleClickable { onNext() },
                     contentAlignment = Alignment.Center
                 ) {
                     Text("下一首", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = palette.mediaTextPrimary)
@@ -531,7 +553,8 @@ fun RedesignedMediaCard(
         Column(
             modifier = Modifier
                 .width(46.dp)
-                .height(166.dp)
+                .fillMaxHeight()
+                .heightIn(min = 152.dp)
                 .clip(RoundedCornerShape(16.dp))
                 .background(palette.mediaBtnBg.copy(alpha = 0.72f))
                 .border(1.dp, palette.border.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
@@ -545,7 +568,7 @@ fun RedesignedMediaCard(
                     .height(28.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(palette.mediaBtnBg)
-                    .clickable { onVolumeStep(+7) },
+                    .bubbleClickable { onVolumeStep(+7) },
                 contentAlignment = Alignment.Center
             ) {
                 Text("+", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = palette.mediaTextPrimary)
@@ -596,7 +619,7 @@ fun RedesignedMediaCard(
                     .height(28.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(palette.mediaBtnBg)
-                    .clickable { onVolumeStep(-7) },
+                    .bubbleClickable { onVolumeStep(-7) },
                 contentAlignment = Alignment.Center
             ) {
                 Text("−", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = palette.mediaTextPrimary)
@@ -605,13 +628,38 @@ fun RedesignedMediaCard(
     }
 }
 
+@Composable
+fun AppMiniIcon(icon: ImageBitmap?, sizeDp: Int = 20) {
+    if (icon != null) {
+        Image(
+            bitmap = icon,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .size(sizeDp.dp)
+                .clip(RoundedCornerShape(5.dp))
+        )
+    } else {
+        Box(
+            modifier = Modifier
+                .size(sizeDp.dp)
+                .clip(RoundedCornerShape(5.dp))
+                .background(Color.White.copy(alpha = 0.22f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Text("♪", fontSize = (sizeDp * 0.58f).sp, fontWeight = FontWeight.Bold, color = Color.White)
+        }
+    }
+}
+
 /**
- * 随 5 套 UI 皮肤自动切换质感的四格实时数据卡（油量 / 转速 / 刹车 / 电压）
+ * 随 7 套 UI 皮肤自动切换质感的四格实时数据卡（油量 / 转速 / 刹车 / 电压）
  */
 @Composable
 fun V8TelemetryStrip(
     palette: CockpitPalette,
-    snapshot: VehicleSnapshot
+    snapshot: VehicleSnapshot,
+    modifier: Modifier = Modifier
 ) {
     val items = listOf(
         Triple("油量", "${snapshot.fuelPercent.toInt()}%", String.format("%.1fL", snapshot.fuelLiters)),
@@ -622,7 +670,7 @@ fun V8TelemetryStrip(
     val accentColors = listOf(palette.accent, palette.textPrimary, palette.danger, palette.green)
 
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         items.forEachIndexed { idx, (label, value, unit) ->
@@ -633,23 +681,450 @@ fun V8TelemetryStrip(
             Column(
                 modifier = Modifier
                     .weight(1f)
+                    .fillMaxHeight()
                     .clip(RoundedCornerShape(palette.cardCornerDp.dp))
                     .background(tileBrush)
                     .border(1.dp, palette.border, RoundedCornerShape(palette.cardCornerDp.dp))
-                    .padding(vertical = 11.dp, horizontal = 6.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
+                    .padding(vertical = 10.dp, horizontal = 6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
             ) {
                 Text(label, fontSize = 11.sp, color = labelCol)
                 Text(
                     text = value,
                     fontSize = 20.sp,
                     fontWeight = FontWeight.ExtraBold,
-                    fontFamily = if (palette.style == CockpitUiStyle.AURORA) FontFamily.Monospace else FontFamily.Default,
+                    fontFamily = if (palette.style == CockpitUiStyle.AURORA || palette.style == CockpitUiStyle.DARK_KNIGHT) FontFamily.Monospace else FontFamily.Default,
                     color = valCol
                 )
                 Text(unit, fontSize = 10.sp, color = labelCol)
             }
         }
+    }
+}
+
+/**
+ * 方向盘物理按键功能区（内置实车抓码器 + 单击/双击/长按自定义映射 + 第三方播放器方控）
+ */
+@Composable
+fun SteeringWheelSection(
+    palette: CockpitPalette,
+    a11yEnabled: Boolean,
+    thirdPartyMediaEnabled: Boolean,
+    learningActive: Boolean,
+    capturedKeyCode: Int,
+    capturedKeyName: String,
+    lastLog: String,
+    slots: List<SteeringKeySlot>,
+    onOpenA11ySettings: () -> Unit,
+    onToggleThirdPartyMedia: (Boolean) -> Unit,
+    onStartLearning: () -> Unit,
+    onStopLearning: () -> Unit,
+    onBindCapturedCode: (slotId: String, keyCode: Int) -> Unit,
+    onClearSlotCode: (slotId: String) -> Unit,
+    onSelectSlotAction: (slotId: String, pressType: String, action: SteeringWheelAction) -> Unit
+) {
+    var selectedLearnSlotId by remember { mutableStateOf("wechat") }
+    var expandedSlotId by remember { mutableStateOf<String?>("wechat") }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(palette.bgCard)
+            .border(1.dp, palette.border, RoundedCornerShape(16.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("方向盘按键功能（实车抓码自定义）", fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, color = palette.textPrimary)
+                Text(
+                    if (a11yEnabled) "无障碍按键拦截已就绪" else "请先开启「Binz小助手」无障碍权限",
+                    fontSize = 10.sp,
+                    color = if (a11yEnabled) palette.green else palette.orange
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(if (a11yEnabled) palette.greenSoft else palette.accent)
+                    .bubbleClickable { onOpenA11ySettings() }
+                    .padding(horizontal = 10.dp, vertical = 5.dp)
+            ) {
+                Text(
+                    if (a11yEnabled) "无障碍已开" else "去开无障碍",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (a11yEnabled) palette.green else Color.White
+                )
+            }
+        }
+
+        // 第三方播放器方控开关
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(palette.bgPanel)
+                .border(1.dp, palette.border, RoundedCornerShape(12.dp))
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("激活第三方播放器方控功能", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary)
+                Text("允许方向盘切歌/播放键控制网易云、QQ音乐等", fontSize = 10.sp, color = palette.textSecondary)
+            }
+            Switch(
+                checked = thirdPartyMediaEnabled,
+                onCheckedChange = onToggleThirdPartyMedia
+            )
+        }
+
+        // 实车抓码学习面板
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(palette.bgPanel)
+                .border(1.dp, if (learningActive) palette.accent else palette.border, RoundedCornerShape(12.dp))
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("内置实车抓码学习器", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary)
+                Text(
+                    if (capturedKeyCode > 0) "已抓到: $capturedKeyCode ($capturedKeyName)" else "未抓码",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (capturedKeyCode > 0) palette.green else palette.textSecondary
+                )
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                slots.forEach { slot ->
+                    val sel = selectedLearnSlotId == slot.slotId
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(28.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (sel) palette.accentSoft else palette.bgCard)
+                            .border(1.dp, if (sel) palette.accent else palette.border, RoundedCornerShape(8.dp))
+                            .bubbleClickable { selectedLearnSlotId = slot.slotId },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            slot.displayName,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (sel) palette.accent else palette.textPrimary,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(32.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(if (learningActive) palette.danger else palette.accent)
+                        .bubbleClickable { if (learningActive) onStopLearning() else onStartLearning() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        if (learningActive) "停止抓码" else "1. 开始抓码（按方向盘键）",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(0.85f)
+                        .height(32.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(if (capturedKeyCode > 0) palette.green else palette.bgCard)
+                        .bubbleClickable(enabled = capturedKeyCode > 0) {
+                            onBindCapturedCode(selectedLearnSlotId, capturedKeyCode)
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        "2. 确认绑定",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (capturedKeyCode > 0) Color.White else palette.textSecondary
+                    )
+                }
+            }
+            Text(lastLog, fontSize = 10.sp, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+
+        // 各物理按键槽位展开配置（单击 / 双击 / 长按）
+        slots.forEach { slot ->
+            val expanded = expandedSlotId == slot.slotId
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(palette.bgPanel)
+                    .border(1.dp, palette.border, RoundedCornerShape(12.dp))
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { expandedSlotId = if (expanded) null else slot.slotId }
+                        .padding(horizontal = 10.dp, vertical = 9.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(slot.displayName, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary)
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(if (slot.keyCode > 0) palette.greenSoft else palette.bgCard)
+                                .padding(horizontal = 7.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                if (slot.keyCode > 0) "键值 ${slot.keyCode}" else "未抓码",
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (slot.keyCode > 0) palette.green else palette.textSecondary
+                            )
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (slot.keyCode > 0) {
+                            Text(
+                                "清除",
+                                fontSize = 10.sp,
+                                color = palette.danger,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.clickable { onClearSlotCode(slot.slotId) }
+                            )
+                        }
+                        Text(if (expanded) "▴" else "▾", fontSize = 13.sp, color = palette.textSecondary)
+                    }
+                }
+
+                AnimatedVisibility(visible = expanded) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 10.dp, end = 10.dp, bottom = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        SteeringActionRow("单击", slot.singleAction, palette) { act ->
+                            onSelectSlotAction(slot.slotId, "single", act)
+                        }
+                        SteeringActionRow("双击", slot.doubleAction, palette) { act ->
+                            onSelectSlotAction(slot.slotId, "double", act)
+                        }
+                        SteeringActionRow("长按", slot.longAction, palette) { act ->
+                            onSelectSlotAction(slot.slotId, "long", act)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SteeringActionRow(
+    triggerLabel: String,
+    currentAction: SteeringWheelAction,
+    palette: CockpitPalette,
+    onSelect: (SteeringWheelAction) -> Unit
+) {
+    var menuOpen by remember { mutableStateOf(false) }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(triggerLabel, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = palette.textSecondary)
+        Box {
+            Box(
+                modifier = Modifier
+                    .width(172.dp)
+                    .height(30.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(palette.bgCard)
+                    .border(1.dp, palette.border, RoundedCornerShape(8.dp))
+                    .bubbleClickable { menuOpen = true }
+                    .padding(horizontal = 10.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                Text(
+                    currentAction.label,
+                    fontSize = 11.sp,
+                    fontWeight = if (currentAction == SteeringWheelAction.NONE) FontWeight.Normal else FontWeight.Bold,
+                    color = if (currentAction == SteeringWheelAction.NONE) palette.textSecondary else palette.accent,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            DropdownMenu(
+                expanded = menuOpen,
+                onDismissRequest = { menuOpen = false },
+                modifier = Modifier.background(palette.bgPanel)
+            ) {
+                SteeringWheelAction.values().forEach { act ->
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                act.label,
+                                fontSize = 12.sp,
+                                fontWeight = if (act == currentAction) FontWeight.Bold else FontWeight.Normal,
+                                color = if (act == currentAction) palette.accent else palette.textPrimary
+                            )
+                        },
+                        onClick = {
+                            menuOpen = false
+                            onSelect(act)
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 系统自启 & 默认桌面中心 + 新手教程 + 隐藏工程/调试入口
+ */
+@Composable
+fun SystemStartupAndDebugSection(
+    palette: CockpitPalette,
+    autoWakeEnabled: Boolean,
+    autoStartEnabled: Boolean,
+    onToggleAutoWake: () -> Unit,
+    onToggleAutoStart: () -> Unit,
+    onOpenOverlayPerm: () -> Unit,
+    onAdbWhitelist: () -> Unit,
+    onSetDefaultLauncher: () -> Unit,
+    onRestoreFactoryLauncher: () -> Unit,
+    onOpenDebugShortcut: (String) -> Unit,
+    onResetHomeLayout: () -> Unit
+) {
+    var showGuide by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(palette.bgCard)
+            .border(1.dp, palette.border, RoundedCornerShape(16.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("上车自启 & 默认桌面中心", fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, color = palette.textPrimary)
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(palette.accentSoft)
+                    .bubbleClickable { showGuide = !showGuide }
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+            ) {
+                Text(if (showGuide) "收起教程 ▴" else "新手操作教程 ▾", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = palette.accent)
+            }
+        }
+
+        AnimatedVisibility(visible = showGuide) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(palette.bgPanel)
+                    .border(1.dp, palette.accent.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text("星越L 上车自动打开 Binz小助手（1-2-3 步）：", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = palette.accent)
+                Text("第 1 步：打开下方「通电亮屏自动拉起」开关，并点「去开悬浮窗权限」允许后台弹窗。", fontSize = 10.sp, color = palette.textPrimary)
+                Text("第 2 步：连上本机 ADB 后点「ADB 防杀白名单」，防止车机浅休眠时清后台。", fontSize = 10.sp, color = palette.textPrimary)
+                Text("第 3 步（最稳）：点「设为默认桌面」并在系统弹窗选「Binz小助手 · 始终」，随时可点「恢复原厂桌面」切回！", fontSize = 10.sp, color = palette.textPrimary)
+            }
+        }
+
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            QuickChipBtn(
+                label = if (autoWakeEnabled) "亮屏自启：开" else "亮屏自启：关",
+                active = autoWakeEnabled,
+                palette = palette,
+                modifier = Modifier.weight(1f),
+                onClick = onToggleAutoWake
+            )
+            QuickChipBtn(
+                label = if (autoStartEnabled) "冷启动自启：开" else "冷启动自启：关",
+                active = autoStartEnabled,
+                palette = palette,
+                modifier = Modifier.weight(1f),
+                onClick = onToggleAutoStart
+            )
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            QuickChipBtn("去开悬浮窗权限", false, palette, Modifier.weight(1f), onOpenOverlayPerm)
+            QuickChipBtn("ADB 防杀白名单", false, palette, Modifier.weight(1f), onAdbWhitelist)
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            QuickChipBtn("设为默认桌面", false, palette, Modifier.weight(1f), onSetDefaultLauncher)
+            QuickChipBtn("恢复原厂桌面", false, palette, Modifier.weight(1f), onRestoreFactoryLauncher)
+        }
+
+        Text("隐藏工程模式 & 调试快捷入口", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary, modifier = Modifier.padding(top = 4.dp))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            QuickChipBtn("原厂工程模式", false, palette, Modifier.weight(1f)) { onOpenDebugShortcut("engineering") }
+            QuickChipBtn("开发者选项", false, palette, Modifier.weight(1f)) { onOpenDebugShortcut("developer") }
+            QuickChipBtn("原生 Wi-Fi", false, palette, Modifier.weight(1f)) { onOpenDebugShortcut("wifi") }
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            QuickChipBtn("应用管理", false, palette, Modifier.weight(1f)) { onOpenDebugShortcut("apps") }
+            QuickChipBtn("显示设置", false, palette, Modifier.weight(1f)) { onOpenDebugShortcut("display") }
+            QuickChipBtn("恢复首页默认布局", false, palette, Modifier.weight(1f), onResetHomeLayout)
+        }
+    }
+}
+
+@Composable
+private fun QuickChipBtn(
+    label: String,
+    active: Boolean,
+    palette: CockpitPalette,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = modifier
+            .height(33.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (active) palette.accent else palette.bgPanel)
+            .border(1.dp, if (active) palette.accent else palette.border, RoundedCornerShape(10.dp))
+            .bubbleClickable { onClick() },
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+            color = if (active) Color.White else palette.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -671,7 +1146,6 @@ fun CarProfileScreen(
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // 顶部车型卡片
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -691,7 +1165,6 @@ fun CarProfileScreen(
             )
         }
 
-        // 四项核心档案指标
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             ProfileMetricBox(
                 title = "当前总里程",
@@ -727,7 +1200,6 @@ fun CarProfileScreen(
             )
         }
 
-        // 快速校准按钮行（免打字）
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -784,7 +1256,7 @@ private fun ProfileActionChip(
             .height(40.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(bg)
-            .clickable { onClick() },
+            .bubbleClickable { onClick() },
         contentAlignment = Alignment.Center
     ) {
         Text(label, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = fg, maxLines = 1)
@@ -837,7 +1309,7 @@ fun NapModeOverlay(
                     modifier = Modifier
                         .clip(RoundedCornerShape(999.dp))
                         .background(Color(0xFF1E293B))
-                        .clickable { onToggleChime() }
+                        .bubbleClickable { onToggleChime() }
                         .padding(horizontal = 20.dp, vertical = 10.dp)
                 ) {
                     Text(
@@ -851,7 +1323,7 @@ fun NapModeOverlay(
                     modifier = Modifier
                         .clip(RoundedCornerShape(999.dp))
                         .background(Color(0xFFFF3B30))
-                        .clickable { onExit() }
+                        .bubbleClickable { onExit() }
                         .padding(horizontal = 24.dp, vertical = 10.dp)
                 ) {
                     Text("退出小憩", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color.White)

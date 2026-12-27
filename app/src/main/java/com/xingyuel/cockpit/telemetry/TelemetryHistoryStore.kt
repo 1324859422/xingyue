@@ -15,10 +15,10 @@ enum class CurveMetric(
     val defaultEnabled: Boolean
 ) {
     SPEED("speed", "车速", "km/h", 0f, 180f, 0xFF007AFF, true),
-    TRAFFIC("traffic", "网络流量", "KB/s", 0f, 1500f, 0xFF5856D6, true),
     COOLANT("coolant", "水温", "°C", 40f, 120f, 0xFFFF9500, true),
-    BRAKE("brake", "刹车强度", "%", 0f, 100f, 0xFFFF3B30, true),
-    CABIN_TEMP("cabin", "室内温度", "°C", 0f, 45f, 0xFF34C759, true),
+    TRAFFIC("traffic", "网络流量", "KB/s", 0f, 1500f, 0xFF5856D6, false),
+    BRAKE("brake", "刹车强度", "%", 0f, 100f, 0xFFFF3B30, false),
+    CABIN_TEMP("cabin", "室内温度", "°C", 0f, 45f, 0xFF34C759, false),
     VOLTAGE("voltage", "电瓶电压", "V", 10f, 16f, 0xFF00B4D8, false),
     RPM("rpm", "发动机转速", "RPM", 0f, 6500f, 0xFFAF52DE, false)
 }
@@ -68,7 +68,7 @@ class TelemetryHistoryStore(context: Context) {
         val saved = prefs.getStringSet(KEY_SELECTED_CURVES, null)
             ?: return CurveMetric.values().filter { it.defaultEnabled }.toSet()
         val mapped = CurveMetric.values().filter { it.id in saved }.toSet()
-        return if (mapped.isEmpty()) setOf(CurveMetric.SPEED) else mapped
+        return if (mapped.isEmpty()) setOf(CurveMetric.SPEED, CurveMetric.COOLANT) else mapped
     }
 
     fun saveSelectedCurves(curves: Set<CurveMetric>) {

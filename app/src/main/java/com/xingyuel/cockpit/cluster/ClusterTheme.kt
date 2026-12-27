@@ -27,7 +27,9 @@ data class ClusterSkin(
     val textPrimary: Color,
     val textSecondary: Color,
     val customImagePath: String? = null
-)
+) {
+    val isImported: Boolean get() = customImagePath != null
+}
 
 object ClusterSkinCatalog {
     const val CUSTOM_THEME_DIR = "/GalaxyLink/Theme"
@@ -156,5 +158,29 @@ object ClusterSkinCatalog {
 
             loadCustomSkins(context).firstOrNull { it.id == id }
         }.getOrNull()
+    }
+
+    /** 删除已导入的自定义仪表皮肤并同步清理本地图片文件 */
+    fun deleteImportedSkin(context: Context, skinId: String): Boolean {
+        return runCatching {
+            val prefs = context.getSharedPreferences("xyl_prefs", Context.MODE_PRIVATE)
+            val arr = runCatching { JSONArray(prefs.getString(PREF_KEY, "[]") ?: "[]") }.getOrDefault(JSONArray())
+            val next = JSONArray()
+            var removed = false
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                if (o.optString("id") == skinId) {
+                    val path = o.optString("path", "")
+                    if (path.isNotEmpty()) runCatching { File(path).delete() }
+                    removed = true
+                } else {
+                    next.put(o)
+                }
+            }
+            if (removed) {
+                prefs.edit().putString(PREF_KEY, next.toString()).apply()
+            }
+            removed
+        }.getOrDefault(false)
     }
 }

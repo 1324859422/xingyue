@@ -6,10 +6,14 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.media.AudioManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
@@ -49,11 +53,11 @@ data class AutoNaviSnapshot(
 }
 
 data class MediaNowPlaying(
-    val sourceName: String = "网易云音乐",
-    val packageName: String = "com.netease.cloudmusic",
-    val title: String = "晴天 · 周杰伦",
-    val lyricCurrent: String = "♪ 故事的小黄花 从出生那年就飘着",
-    val lyricNext: String = "童年的荡秋千 随记忆一直晃到现在",
+    val sourceName: String = "原车蓝牙音乐",
+    val packageName: String = "",
+    val title: String = "点击左上选音源 · 同步车机播放",
+    val lyricCurrent: String = "♪ 授权通知监听后自动同步歌名与歌词",
+    val lyricNext: String = "Binz小助手 · 媒体控制已就绪",
     val fromNotification: Boolean = false,
     val updatedAtMs: Long = 0L
 )
@@ -70,6 +74,166 @@ data class ApiChannelSpec(
     val actionLabel: String,
     val apis: List<ApiSubEntry>
 )
+
+/**
+ * 方向盘物理按键可绑定的自定义动作
+ */
+enum class SteeringWheelAction(val id: String, val label: String) {
+    NONE("none", "- - - - (不拦截)"),
+    PLAY_PAUSE("play_pause", "播放 / 暂停音乐"),
+    NEXT_TRACK("next_track", "切换下一首"),
+    PREV_TRACK("prev_track", "切换上一首"),
+    GO_HOME_NAVI("go_home_navi", "高德一键回家导航"),
+    OPEN_AMAP("open_amap", "打开高德地图"),
+    OPEN_BINZ("open_binz", "回到 Binz小助手"),
+    TOGGLE_SEAT_HEAT("toggle_seat_heat", "切换主驾座椅加热"),
+    MUTE_TOGGLE("mute_toggle", "静音 / 取消静音");
+
+    companion object {
+        fun fromId(id: String?): SteeringWheelAction =
+            values().firstOrNull { it.id == id } ?: NONE
+    }
+}
+
+data class SteeringKeySlot(
+    val slotId: String,
+    val displayName: String,
+    val keyCode: Int = 0,
+    val singleAction: SteeringWheelAction = SteeringWheelAction.NONE,
+    val doubleAction: SteeringWheelAction = SteeringWheelAction.NONE,
+    val longAction: SteeringWheelAction = SteeringWheelAction.NONE
+)
+
+/**
+ * 方向盘按键抓码学习 + 自定义映射状态中心（支持持久化）
+ */
+object SteeringWheelKeyBridge {
+    private const val PREFS_NAME = "xyl_wheel_prefs"
+
+    @Volatile
+    var thirdPartyMediaControlEnabled: Boolean = false
+
+    @Volatile
+    var learningActive: Boolean = false
+
+    @Volatile
+    var lastCapturedKeyCode: Int = 0
+
+    @Volatile
+    var lastCapturedKeyName: String = ""
+
+    @Volatile
+    var lastTriggerLog: String = "等待实车按键信号..."
+
+    @Volatile
+    var versionCounter: Int = 0
+
+    @Volatile
+    var onActionTriggered: ((SteeringWheelAction, String) -> Unit)? = null
+
+    private val defaultSlots = listOf(
+        SteeringKeySlot("wechat", "微信按键", keyCode = 0),
+        SteeringKeySlot("mode", "模式 / 音源键", keyCode = 0),
+        SteeringKeySlot("custom", "自定义按键 (*)", keyCode = 0)
+    )
+
+    @Volatile
+    var slots: List<SteeringKeySlot> = defaultSlots
+        private set
+
+    fun init(context: Context) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        thirdPartyMediaControlEnabled = prefs.getBoolean("third_party_media", false)
+        slots = defaultSlots.map { base ->
+            val id = base.slotId
+            base.copy(
+                keyCode = prefs.getInt("slot_${id}_code", base.keyCode),
+                singleAction = SteeringWheelAction.fromId(prefs.getString("slot_${id}_single", "none")),
+                doubleAction = SteeringWheelAction.fromId(prefs.getString("slot_${id}_double", "none")),
+                longAction = SteeringWheelAction.fromId(prefs.getString("slot_${id}_long", "none"))
+            )
+        }
+        versionCounter++
+    }
+
+    fun setThirdPartyMediaEnabled(context: Context, enabled: Boolean) {
+        thirdPartyMediaControlEnabled = enabled
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean("third_party_media", enabled).apply()
+        versionCounter++
+    }
+
+    fun startLearning() {
+        learningActive = true
+        lastCapturedKeyCode = 0
+        lastCapturedKeyName = ""
+        lastTriggerLog = "抓码中：请直接按一下方向盘物理键..."
+        versionCounter++
+    }
+
+    fun stopLearning() {
+        learningActive = false
+        versionCounter++
+    }
+
+    fun onKeyCapturedInLearning(keyCode: Int) {
+        lastCapturedKeyCode = keyCode
+        lastCapturedKeyName = KeyEvent.keyCodeToString(keyCode)
+        lastTriggerLog = "已抓取键值：$keyCode ($lastCapturedKeyName)，请点「确认绑定」"
+        ApiCallTracker.markCalled("a11y_wheel_key")
+        versionCounter++
+    }
+
+    fun bindCapturedCodeToSlot(context: Context, slotId: String, keyCode: Int) {
+        if (keyCode <= 0) return
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putInt("slot_${slotId}_code", keyCode).apply()
+        slots = slots.map { if (it.slotId == slotId) it.copy(keyCode = keyCode) else it }
+        learningActive = false
+        lastTriggerLog = "已将 KeyCode $keyCode 绑定到 ${slots.firstOrNull { it.slotId == slotId }?.displayName ?: slotId}"
+        versionCounter++
+    }
+
+    fun updateSlotAction(
+        context: Context,
+        slotId: String,
+        pressType: String,
+        action: SteeringWheelAction
+    ) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putString("slot_${slotId}_$pressType", action.id).apply()
+        slots = slots.map { slot ->
+            if (slot.slotId != slotId) slot
+            else when (pressType) {
+                "single" -> slot.copy(singleAction = action)
+                "double" -> slot.copy(doubleAction = action)
+                "long" -> slot.copy(longAction = action)
+                else -> slot
+            }
+        }
+        versionCounter++
+    }
+
+    fun clearSlotCode(context: Context, slotId: String) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putInt("slot_${slotId}_code", 0).apply()
+        slots = slots.map { if (it.slotId == slotId) it.copy(keyCode = 0) else it }
+        versionCounter++
+    }
+
+    fun findSlotByKeyCode(keyCode: Int): SteeringKeySlot? {
+        if (keyCode <= 0) return null
+        return slots.firstOrNull { it.keyCode == keyCode }
+    }
+
+    fun dispatchAction(action: SteeringWheelAction, sourceLabel: String) {
+        if (action == SteeringWheelAction.NONE) return
+        ApiCallTracker.markCalled("a11y_wheel_key")
+        lastTriggerLog = "触发：$sourceLabel → ${action.label}"
+        versionCounter++
+        onActionTriggered?.invoke(action, sourceLabel)
+    }
+}
 
 /**
  * 全局底层接口调用状态追踪中心：
@@ -134,9 +298,10 @@ object ApiCallTracker {
         ),
         ApiChannelSpec(
             id = "a11y",
-            name = "系统无障碍服务（可选）",
+            name = "系统无障碍服务（方向盘按键拦截）",
             actionLabel = "去授权",
             apis = listOf(
+                ApiSubEntry("a11y_wheel_key", "onKeyEvent() KeyFilter", "实时抓取并映射方向盘物理按键 单击/双击/长按"),
                 ApiSubEntry("a11y_global", "performGlobalAction()", "辅助返回桌面、分屏或消除系统弹窗"),
                 ApiSubEntry("a11y_window", "onAccessibilityEvent()", "监听车机前台应用切换事件")
             )
@@ -254,7 +419,7 @@ class AutoNaviBridge(private val context: Context) {
         return runCatching {
             val intent = Intent(ACTION_AMAP_RECV).apply {
                 putExtra("KEY_TYPE", keyType)
-                putExtra("SOURCE_APP", "XingyueLCockpit")
+                putExtra("SOURCE_APP", "BinzAssistant")
                 extraBlock()
             }
             context.sendBroadcast(intent)
@@ -279,6 +444,7 @@ object MediaNotificationStore {
         "com.luna.music" to "汽水音乐",
         "cn.kuwo.player" to "酷我音乐",
         "cn.kuwo.kwmusiccar" to "酷我音乐车机版",
+        "com.ximalaya.ting.android.car" to "喜马拉雅车机版",
         "com.ecarx.multimedia" to "原车蓝牙音乐"
     )
 
@@ -296,7 +462,11 @@ object MediaNotificationStore {
     }
 
     fun onNotificationPosted(pkg: String, title: String?, text: String?) {
-        val label = musicPackages[pkg] ?: if (pkg.contains("music", ignoreCase = true) || pkg.contains("audio", ignoreCase = true)) {
+        val label = musicPackages[pkg] ?: if (
+            pkg.contains("music", ignoreCase = true) ||
+            pkg.contains("audio", ignoreCase = true) ||
+            pkg.contains("radio", ignoreCase = true)
+        ) {
             "车载音乐"
         } else {
             return
@@ -340,9 +510,18 @@ class CockpitNotificationListener : NotificationListenerService() {
     }
 }
 
+/**
+ * 系统无障碍服务：支持方向盘物理按键实车抓码学习 + 单击/双击/长按自定义映射 + 第三方播放器方控透传
+ */
 class CockpitAccessibilityService : AccessibilityService() {
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var lastTapSlotId: String? = null
+    private var pendingSingleRunnable: Runnable? = null
+    private var keyDownTimeMs: Long = 0L
+
     override fun onServiceConnected() {
         super.onServiceConnected()
+        SteeringWheelKeyBridge.init(this)
         ApiCallTracker.markCalled("a11y_global")
     }
 
@@ -350,6 +529,86 @@ class CockpitAccessibilityService : AccessibilityService() {
         if (event != null) {
             ApiCallTracker.markCalled("a11y_window")
         }
+    }
+
+    override fun onKeyEvent(event: KeyEvent?): Boolean {
+        if (event == null) return super.onKeyEvent(event)
+        val keyCode = event.keyCode
+
+        // 1. 抓码学习模式：捕获按下的物理键值并展示在设置界面，等待车主确认绑定
+        if (SteeringWheelKeyBridge.learningActive) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                SteeringWheelKeyBridge.onKeyCapturedInLearning(keyCode)
+            }
+            return true
+        }
+
+        // 2. 第三方播放器方向盘切歌/播放控制透传
+        if (SteeringWheelKeyBridge.thirdPartyMediaControlEnabled &&
+            (keyCode == KeyEvent.KEYCODE_MEDIA_NEXT ||
+                keyCode == KeyEvent.KEYCODE_MEDIA_PREVIOUS ||
+                keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+        ) {
+            if (event.action == KeyEvent.ACTION_UP) {
+                ApiCallTracker.markCalled("a11y_wheel_key")
+                runCatching {
+                    val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                    am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
+                    am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+                }
+            }
+            return true
+        }
+
+        // 3. 已绑定槽位的单击 / 双击 / 长按拦截
+        val slot = SteeringWheelKeyBridge.findSlotByKeyCode(keyCode) ?: return super.onKeyEvent(event)
+        val hasAnyAction = slot.singleAction != SteeringWheelAction.NONE ||
+            slot.doubleAction != SteeringWheelAction.NONE ||
+            slot.longAction != SteeringWheelAction.NONE
+        if (!hasAnyAction) return super.onKeyEvent(event)
+
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            if (event.repeatCount == 0) {
+                keyDownTimeMs = System.currentTimeMillis()
+            }
+            return true
+        }
+
+        if (event.action == KeyEvent.ACTION_UP) {
+            val pressDuration = System.currentTimeMillis() - keyDownTimeMs
+            if (pressDuration >= 550L && slot.longAction != SteeringWheelAction.NONE) {
+                pendingSingleRunnable?.let { mainHandler.removeCallbacks(it) }
+                pendingSingleRunnable = null
+                lastTapSlotId = null
+                SteeringWheelKeyBridge.dispatchAction(slot.longAction, "${slot.displayName}(长按)")
+                return true
+            }
+
+            if (slot.doubleAction != SteeringWheelAction.NONE) {
+                if (lastTapSlotId == slot.slotId && pendingSingleRunnable != null) {
+                    pendingSingleRunnable?.let { mainHandler.removeCallbacks(it) }
+                    pendingSingleRunnable = null
+                    lastTapSlotId = null
+                    SteeringWheelKeyBridge.dispatchAction(slot.doubleAction, "${slot.displayName}(双击)")
+                } else {
+                    lastTapSlotId = slot.slotId
+                    val r = Runnable {
+                        lastTapSlotId = null
+                        pendingSingleRunnable = null
+                        if (slot.singleAction != SteeringWheelAction.NONE) {
+                            SteeringWheelKeyBridge.dispatchAction(slot.singleAction, "${slot.displayName}(单击)")
+                        }
+                    }
+                    pendingSingleRunnable = r
+                    mainHandler.postDelayed(r, 360L)
+                }
+            } else if (slot.singleAction != SteeringWheelAction.NONE) {
+                SteeringWheelKeyBridge.dispatchAction(slot.singleAction, "${slot.displayName}(单击)")
+            }
+            return true
+        }
+
+        return super.onKeyEvent(event)
     }
 
     override fun onInterrupt() = Unit
@@ -485,12 +744,12 @@ class LanUploadServer(
 
     private fun buildUploadPageHtml(): String = """
         <!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-        <title>星越L 音效局域网快传</title>
+        <title>Binz小助手 · 音效局域网快传</title>
         <style>body{font-family:sans-serif;background:#f4f6fa;padding:24px;color:#1d1d1f}
         .box{max-width:440px;margin:auto;background:#fff;border-radius:18px;padding:20px;box-shadow:0 8px 24px rgba(0,0,0,.08)}
         select,input,button{width:100%;padding:12px;margin-top:10px;border-radius:12px;border:1px solid #d1d5db;font-size:15px}
         button{background:#007aff;color:#fff;border:none;font-weight:700}</style></head>
-        <body><div class="box"><h3>星越L 银河小助手 · 音效快传</h3>
+        <body><div class="box"><h3>Binz小助手 · 音效快传</h3>
         <p style="font-size:13px;color:#666">选择要替换的车机提示音，上传 MP3/WAV 立即生效：</p>
         <select id="slot">
           <option value="door_open.mp3">车门开启提示音 (door_open.mp3)</option>
