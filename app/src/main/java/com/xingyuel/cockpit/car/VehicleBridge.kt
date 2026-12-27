@@ -83,25 +83,30 @@ class VehicleBridge(private val context: Context) {
     }
 
     private fun initAaosPropertyManager() {
-        runCatching {
+        try {
             val carCls = Class.forName("android.car.Car")
             val createCar = carCls.getMethod("createCar", Context::class.java)
             val carObj = createCar.invoke(null, context.applicationContext) ?: return
             val getMgr = carCls.getMethod("getCarManager", String::class.java)
             aaosPropManager = getMgr.invoke(carObj, "property")
+        } catch (_: Throwable) {
+            aaosPropManager = null
         }
     }
 
     private fun readAaosFloat(propId: Int): Float? {
         val mgr = aaosPropManager ?: return null
-        return runCatching {
-            val m = mgr.javaClass.getMethod("getFloatProperty", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
+        return try {
+            val intType = java.lang.Integer.TYPE
+            val m = mgr.javaClass.getMethod("getFloatProperty", intType, intType)
             for (area in intArrayOf(0, 0x10000000)) {
-                val v = runCatching { m.invoke(mgr, propId, area) as? Float }.getOrNull()
+                val v = try { m.invoke(mgr, propId, area) as? Float } catch (_: Throwable) { null }
                 if (v != null && !v.isNaN() && v > -900f) return v
             }
             null
-        }.getOrNull()
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     private fun safeSensor(car: IGlyCar, id: Int, minVal: Float, maxVal: Float): Float? {

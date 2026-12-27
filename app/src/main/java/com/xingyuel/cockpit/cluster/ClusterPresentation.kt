@@ -71,12 +71,14 @@ class ClusterPresentation(
 
             // 1. 优先尝试悬浮层模式（Android 9 在多屏常驻最稳，切走主界面不消失）
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && Settings.canDrawOverlays(appCtx)) {
-                runCatching {
+                try {
                     val p = ClusterPresentation(displayCtx, display, skin)
                     p.window?.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
                     p.show()
                     p.updateSnapshot(snapshot)
                     return p
+                } catch (_: Throwable) {
+                    // 回退标准 Presentation
                 }
             }
 
