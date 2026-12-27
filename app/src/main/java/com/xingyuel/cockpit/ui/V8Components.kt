@@ -22,6 +22,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -750,6 +751,18 @@ fun V8TelemetryStrip(
         Triple("刹车", snapshot.brakePercent?.let { "${it.toInt()}%" } ?: "--", "踏板"),
         Triple("油耗", snapshot.avgFuelL100?.let { String.format("%.1f", it) } ?: "--", "L/100")
     )
+    val fillRatios = listOf(
+        (snapshot.fuelPercent / 100f).coerceIn(0f, 1f),
+        ((snapshot.rpm ?: 0) / 6500f).coerceIn(0f, 1f),
+        ((snapshot.brakePercent ?: 0f) / 100f).coerceIn(0f, 1f),
+        ((snapshot.avgFuelL100 ?: 0f) / 18f).coerceIn(0f, 1f)
+    )
+    val liquidColors = listOf(
+        if (snapshot.fuelPercent in 0.1f..15f) palette.danger else palette.accent,
+        Color(0xFF8B5CF6),
+        palette.danger,
+        if ((snapshot.avgFuelL100 ?: 0f) > 12f) palette.orange else palette.green
+    )
     val accentColors = listOf(palette.accent, palette.textPrimary, palette.danger, palette.green)
 
     Row(
@@ -760,27 +773,64 @@ fun V8TelemetryStrip(
             val tileBrush = palette.telemetryTileBrushes.getOrElse(idx) { palette.telemetryTileBrushes.first() }
             val labelCol = if (palette.telemetryTileLightText) Color.White.copy(alpha = 0.84f) else palette.textSecondary
             val valCol = if (palette.telemetryTileLightText) Color.White else accentColors[idx]
+            val animatedFill by androidx.compose.animation.core.animateFloatAsState(
+                targetValue = fillRatios[idx],
+                animationSpec = androidx.compose.animation.core.tween(durationMillis = 320),
+                label = "kpi_liquid_$idx"
+            )
+            val liquidColor = liquidColors[idx]
 
-            Column(
+            Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
                     .clip(RoundedCornerShape(palette.cardCornerDp.dp))
                     .background(tileBrush)
                     .border(1.dp, palette.border, RoundedCornerShape(palette.cardCornerDp.dp))
-                    .padding(vertical = 10.dp, horizontal = 6.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
             ) {
-                Text(label, fontSize = 11.sp, color = labelCol)
-                Text(
-                    text = value,
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    fontFamily = if (palette.style == CockpitUiStyle.AURORA || palette.style == CockpitUiStyle.DARK_KNIGHT) FontFamily.Monospace else FontFamily.Default,
-                    color = valCol
-                )
-                Text(unit, fontSize = 10.sp, color = labelCol)
+                // 液位比例填充层（从底部向上填充 + 顶部水面高光线）
+                if (animatedFill > 0.005f) {
+                    androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
+                        val fillH = (size.height * animatedFill).coerceIn(2f, size.height)
+                        val topY = size.height - fillH
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                colors = listOf(
+                                    liquidColor.copy(alpha = 0.36f),
+                                    liquidColor.copy(alpha = 0.16f)
+                                ),
+                                startY = topY,
+                                endY = size.height
+                            ),
+                            topLeft = androidx.compose.ui.geometry.Offset(0f, topY),
+                            size = androidx.compose.ui.geometry.Size(size.width, fillH)
+                        )
+                        // 顶部水面微光线条
+                        drawLine(
+                            color = liquidColor.copy(alpha = 0.72f),
+                            start = androidx.compose.ui.geometry.Offset(0f, topY),
+                            end = androidx.compose.ui.geometry.Offset(size.width, topY),
+                            strokeWidth = 2.5f
+                        )
+                    }
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(vertical = 10.dp, horizontal = 6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Text(label, fontSize = 11.sp, color = labelCol)
+                    Text(
+                        text = value,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontFamily = if (palette.style == CockpitUiStyle.AURORA || palette.style == CockpitUiStyle.DARK_KNIGHT) FontFamily.Monospace else FontFamily.Default,
+                        color = valCol
+                    )
+                    Text(unit, fontSize = 10.sp, color = labelCol)
+                }
             }
         }
     }
@@ -1225,6 +1275,7 @@ fun CarProfileScreen(
     liveAvgFuel: Float? = null,
     liveAccelPct: Float? = null,
     liveAmbientC: Float? = null,
+    liveSteeringRaw: Float? = null,
     onAddOdometer: (Int) -> Unit,
     onMarkMaintenanceDone: () -> Unit,
     onResetCountdowns: () -> Unit
@@ -1324,6 +1375,147 @@ fun CarProfileScreen(
                 palette = palette,
                 modifier = Modifier.weight(1f)
             )
+        }
+
+        // 俯视四轮胎压布局 + 实时方向盘转角可视化
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .weight(1.25f)
+                    .clip(RoundedCornerShape(palette.cardCornerDp.dp))
+                    .background(palette.bgPanel)
+                    .border(1.dp, palette.border, RoundedCornerShape(palette.cardCornerDp.dp))
+                    .padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    horizontalAlignment = Alignment.End,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    TpmsCornerBadge("左前 FL", "-- kPa", "-- °C", palette)
+                    TpmsCornerBadge("左后 RL", "-- kPa", "-- °C", palette)
+                }
+                Box(
+                    modifier = Modifier
+                        .padding(horizontal = 12.dp)
+                        .width(66.dp)
+                        .height(118.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
+                        val w = size.width
+                        val h = size.height
+                        drawRoundRect(
+                            color = palette.accentSoft,
+                            topLeft = androidx.compose.ui.geometry.Offset(w * 0.14f, h * 0.04f),
+                            size = androidx.compose.ui.geometry.Size(w * 0.72f, h * 0.92f),
+                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(20f, 20f)
+                        )
+                        drawRoundRect(
+                            color = palette.accent,
+                            topLeft = androidx.compose.ui.geometry.Offset(w * 0.14f, h * 0.04f),
+                            size = androidx.compose.ui.geometry.Size(w * 0.72f, h * 0.92f),
+                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(20f, 20f),
+                            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.5f)
+                        )
+                        drawRoundRect(
+                            color = palette.accent.copy(alpha = 0.25f),
+                            topLeft = androidx.compose.ui.geometry.Offset(w * 0.22f, h * 0.22f),
+                            size = androidx.compose.ui.geometry.Size(w * 0.56f, h * 0.16f),
+                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(8f, 8f)
+                        )
+                        drawRoundRect(
+                            color = palette.accent.copy(alpha = 0.18f),
+                            topLeft = androidx.compose.ui.geometry.Offset(w * 0.24f, h * 0.68f),
+                            size = androidx.compose.ui.geometry.Size(w * 0.52f, h * 0.11f),
+                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(6f, 6f)
+                        )
+                        val tireW = w * 0.13f
+                        val tireH = h * 0.18f
+                        listOf(
+                            androidx.compose.ui.geometry.Offset(0f, h * 0.15f),
+                            androidx.compose.ui.geometry.Offset(w - tireW, h * 0.15f),
+                            androidx.compose.ui.geometry.Offset(0f, h * 0.68f),
+                            androidx.compose.ui.geometry.Offset(w - tireW, h * 0.68f)
+                        ).forEach { pos ->
+                            drawRoundRect(
+                                color = palette.textSecondary.copy(alpha = 0.65f),
+                                topLeft = pos,
+                                size = androidx.compose.ui.geometry.Size(tireW, tireH),
+                                cornerRadius = androidx.compose.ui.geometry.CornerRadius(4f, 4f)
+                            )
+                        }
+                    }
+                    Text("星越L", color = palette.accent, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                }
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    horizontalAlignment = Alignment.Start,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    TpmsCornerBadge("右前 FR", "-- kPa", "-- °C", palette)
+                    TpmsCornerBadge("右后 RR", "-- kPa", "-- °C", palette)
+                }
+            }
+
+            val steerDeg = (liveSteeringRaw ?: 0f).coerceIn(-540f, 540f)
+            val wheelVisualDeg = if (kotlin.math.abs(steerDeg) < 2f) steerDeg * 25f else steerDeg
+            Row(
+                modifier = Modifier
+                    .weight(0.95f)
+                    .clip(RoundedCornerShape(palette.cardCornerDp.dp))
+                    .background(palette.bgPanel)
+                    .border(1.dp, palette.border, RoundedCornerShape(palette.cardCornerDp.dp))
+                    .padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(96.dp)
+                        .graphicsLayer { rotationZ = wheelVisualDeg },
+                    contentAlignment = Alignment.Center
+                ) {
+                    androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
+                        val c = androidx.compose.ui.geometry.Offset(size.width / 2f, size.height / 2f)
+                        val r = size.minDimension * 0.42f
+                        drawCircle(
+                            color = palette.accent,
+                            radius = r,
+                            center = c,
+                            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 8f)
+                        )
+                        drawLine(
+                            color = Color(0xFFEF4444),
+                            start = androidx.compose.ui.geometry.Offset(c.x, c.y - r - 5f),
+                            end = androidx.compose.ui.geometry.Offset(c.x, c.y - r + 10f),
+                            strokeWidth = 6f,
+                            cap = androidx.compose.ui.graphics.StrokeCap.Round
+                        )
+                        drawLine(palette.textSecondary, c, androidx.compose.ui.geometry.Offset(c.x - r * 0.92f, c.y + r * 0.08f), strokeWidth = 7f)
+                        drawLine(palette.textSecondary, c, androidx.compose.ui.geometry.Offset(c.x + r * 0.92f, c.y + r * 0.08f), strokeWidth = 7f)
+                        drawLine(palette.textSecondary, c, androidx.compose.ui.geometry.Offset(c.x, c.y + r * 0.92f), strokeWidth = 7f)
+                        drawCircle(color = palette.bgCard, radius = r * 0.30f, center = c)
+                        drawCircle(color = palette.accent.copy(alpha = 0.7f), radius = r * 0.30f, center = c, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2f))
+                    }
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("方向盘转角", color = palette.textSecondary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        text = liveSteeringRaw?.let { String.format("%.2f°", it) } ?: "--",
+                        color = palette.accent,
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                    Text("信号 0x101000", color = palette.textSecondary, fontSize = 10.sp)
+                    Text("P挡打方向可测是否跟随旋转", color = palette.textSecondary, fontSize = 9.5.sp)
+                }
+            }
         }
 
         Column(
@@ -1616,5 +1808,26 @@ fun PermissionCheckCenterDialog(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun TpmsCornerBadge(
+    label: String,
+    pressure: String,
+    temp: String,
+    palette: CockpitPalette
+) {
+    Column(
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(palette.bgCard)
+            .border(1.dp, palette.border, RoundedCornerShape(10.dp))
+            .padding(horizontal = 8.dp, vertical = 5.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(label, color = palette.textSecondary, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold)
+        Text(pressure, color = palette.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+        Text(temp, color = palette.accent, fontSize = 9.5.sp, fontWeight = FontWeight.Medium)
     }
 }

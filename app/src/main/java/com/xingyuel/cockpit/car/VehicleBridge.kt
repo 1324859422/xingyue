@@ -22,6 +22,7 @@ data class VehicleSnapshot(
     val maintKm: Int? = null,
     val maintDays: Int? = null,
     val oilLevelPct: Int? = null,
+    val steeringAngleRaw: Float? = null,
     val fuelPercent: Float = 0f,
     val fuelLiters: Float = 0f,
     val gear: String = "P",
@@ -65,6 +66,7 @@ class VehicleBridge(private val context: Context) {
         private const val SENSOR_MAINT_KM = 0x403000           // 2021款星越L实车验证保养剩余里程 km (5967)
         private const val SENSOR_MAINT_HOURS = 0x403100        // 2021款星越L实车验证保养剩余小时 (1488h = 62天)
         private const val SENSOR_MAINT_HOURS_ALT = 0x405200    // 备用保养剩余小时 (1488h = 62天)
+        private const val SENSOR_STEERING_CAND = 0x101000      // 疑似方向盘转角 / 坡度候选 ID
         private const val SENSOR_FUEL_LEVEL = 0x100600         // 1050112 (部分固件返回毫升)
         private const val SENSOR_RANGE = 0x100800              // 1050624 总续航 km
         private const val SENSOR_COOLANT_TEMP = 0x100A00       // 冷却液水温
@@ -150,6 +152,7 @@ class VehicleBridge(private val context: Context) {
         val maintKmRaw = safeSensor(car, SENSOR_MAINT_KM, 0f, 50000f)
         val maintHoursRaw = safeSensor(car, SENSOR_MAINT_HOURS, 1f, 20000f)
             ?: safeSensor(car, SENSOR_MAINT_HOURS_ALT, 1f, 20000f)
+        val steeringRaw = safeSensor(car, SENSOR_STEERING_CAND, -900f, 900f)
 
         // 水温
         val coolantRaw = safeSensor(car, SENSOR_COOLANT_TEMP, -30f, 150f)
@@ -202,6 +205,7 @@ class VehicleBridge(private val context: Context) {
             maintKm = maintKmRaw?.toInt() ?: prev.maintKm,
             maintDays = maintHoursRaw?.let { (it / 24f).toInt() } ?: prev.maintDays,
             oilLevelPct = oilLevelRaw?.toInt() ?: prev.oilLevelPct,
+            steeringAngleRaw = steeringRaw ?: prev.steeringAngleRaw,
             fuelPercent = pct,
             fuelLiters = liters,
             gear = gearStr,

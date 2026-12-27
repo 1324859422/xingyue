@@ -85,6 +85,8 @@ import com.xingyuel.cockpit.car.PairedBtDevice
 import com.xingyuel.cockpit.car.TripAndProfileStore
 import com.xingyuel.cockpit.car.TripSummaryState
 import com.xingyuel.cockpit.car.VehicleBridge
+import com.xingyuel.cockpit.update.AutoUpdater
+import com.xingyuel.cockpit.update.RemoteUpdateInfo
 import com.xingyuel.cockpit.car.VehicleSnapshot
 import com.xingyuel.cockpit.cluster.ClusterDashboardView
 import com.xingyuel.cockpit.cluster.ClusterLayoutStyle
@@ -509,6 +511,10 @@ private fun CockpitApp(
     var showApiCenter by remember { mutableStateOf(false) }
     var showPermissionCenter by remember { mutableStateOf(false) }
     var showServiceStatusDialog by remember { mutableStateOf(false) }
+    var availableUpdate by remember { mutableStateOf<RemoteUpdateInfo?>(null) }
+    var updateBusy by remember { mutableStateOf(false) }
+    var updateProgress by remember { mutableStateOf(0) }
+    var updateStatusText by remember { mutableStateOf("") }
     var permTick by remember { mutableStateOf(0) }
     var sensorProbeText by remember { mutableStateOf<String?>(null) }
     var cachedSensorScan by remember { mutableStateOf("") }
@@ -771,6 +777,17 @@ private fun CockpitApp(
         if (onBridge.isConnected) {
             cachedSensorScan = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 onBridge.scanRealCarSensorIds()
+            }
+        }
+    }
+
+    // 启动后静默检测 Gitee 国内更新（发现新版自动弹窗提示）
+    LaunchedEffect(Unit) {
+        delay(6000)
+        AutoUpdater.checkForUpdate(context).onSuccess { info ->
+            if (info != null) {
+                availableUpdate = info
+                updateStatusText = "发现新版本 V${info.versionName}，点击即可自动下载并用 ADB 静默覆盖安装"
             }
         }
     }
@@ -1450,6 +1467,7 @@ private fun CockpitApp(
                                 liveAvgFuel = snapshot.avgFuelL100,
                                 liveAccelPct = snapshot.accelPercent,
                                 liveAmbientC = snapshot.ambientTempC,
+                                liveSteeringRaw = snapshot.steeringAngleRaw,
                                 onAddOdometer = { delta ->
                                     profileStore.saveOdometer(carProfile.odometerKm + delta)
                                     carProfile = profileStore.loadProfile()
@@ -1585,6 +1603,24 @@ private fun CockpitApp(
                                     }
                                 },
                                 onOpenPermissionCenter = { showPermissionCenter = true },
+                                onCheckUpdate = {
+                                    onToast("正在从 Gitee 检查更新...")
+                                    scope.launch {
+                                        AutoUpdater.checkForUpdate(context)
+                                            .onSuccess { info ->
+                                                if (info != null) {
+                                                    availableUpdate = info
+                                                    updateProgress = 0
+                                                    updateStatusText = "发现新版本 V${info.versionName}，点击即可自动下载安装"
+                                                } else {
+                                                    onToast("当前已是最新版本 V${AutoUpdater.localVersionName(context)}")
+                                                }
+                                            }
+                                            .onFailure { e ->
+                                                onToast("检查更新失败：${e.message ?: "请确认 Gitee 仓库已公开且有 version.json"}")
+                                            }
+                                    }
+                                },
                                 onProbeSensors = {
                                     sensorProbeText = cachedSensorScan.ifBlank { "正在扫描实车传感器 ID..." }
                                     scope.launch {
@@ -1909,6 +1945,99 @@ private fun CockpitApp(
             onRefresh = { permTick++ },
             onDismiss = { showPermissionCenter = false }
         )
+    }
+
+    availableUpdate?.let { upd ->
+        Dialog(onDismissRequest = { if (!updateBusy) availableUpdate = null }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(v8Palette.modalBg)
+                    .border(1.dp, v8Palette.border, RoundedCornerShape(20.dp))
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("发现新版本 V${upd.versionName}", color = v8Palette.modalTextPrimary, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
+                Text(
+                    "当前版本：V${AutoUpdater.localVersionName(context)}  →  最新：V${upd.versionName}",
+                    color = v8Palette.accent,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(upd.changelog, color = v8Palette.modalTextSecondary, fontSize = 12.sp)
+                if (updateStatusText.isNotBlank()) {
+                    Text(updateStatusText, color = v8Palette.modalTextPrimary, fontSize = 11.5.sp)
+                }
+                if (updateBusy || updateProgress > 0) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(8.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(v8Palette.bgCard)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth((updateProgress / 100f).coerceIn(0.02f, 1f))
+                                .fillMaxHeight()
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(v8Palette.accent)
+                        )
+                    }
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedButton(
+                        onClick = { if (!updateBusy) availableUpdate = null },
+                        enabled = !updateBusy,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("稍后", color = v8Palette.modalTextPrimary)
+                    }
+                    Button(
+                        onClick = {
+                            if (updateBusy) return@Button
+                            updateBusy = true
+                            updateProgress = 0
+                            updateStatusText = "正在从 Gitee 国内直连下载安装包..."
+                            scope.launch {
+                                AutoUpdater.downloadApk(context, upd.apkUrl) { pct ->
+                                    updateProgress = pct
+                                    updateStatusText = "正在下载安装包：$pct%"
+                                }.onSuccess { apkFile ->
+                                    if (adbConnected) {
+                                        updateStatusText = "检测到车机 ADB，正在静默覆盖安装并自动重启..."
+                                        val (ok, out) = AutoUpdater.installViaAdb(adbClient, apkFile)
+                                        updateBusy = false
+                                        if (ok) {
+                                            updateStatusText = "安装成功！正在重启新版本..."
+                                            onToast("ADB 静默更新成功！")
+                                        } else {
+                                            updateStatusText = "ADB 安装未成功：$out"
+                                            onToast("ADB 安装失败，请查看弹窗提示")
+                                        }
+                                    } else {
+                                        // 手机端 / 未连 ADB：自动拉起安卓系统安装界面
+                                        val (ok, msg) = AutoUpdater.installViaSystemUi(context, apkFile)
+                                        updateBusy = false
+                                        updateStatusText = msg
+                                        onToast(msg)
+                                    }
+                                }.onFailure { e ->
+                                    updateBusy = false
+                                    updateStatusText = "下载失败：${e.message ?: "请检查网络"}"
+                                }
+                            }
+                        },
+                        enabled = !updateBusy,
+                        modifier = Modifier.weight(1.4f),
+                        colors = ButtonDefaults.buttonColors(containerColor = v8Palette.accent)
+                    ) {
+                        Text(if (updateBusy) "更新中..." else if (adbConnected) "下载并 ADB 静默安装" else "下载并安装", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
     }
 
     sensorProbeText?.let { report ->
@@ -3060,6 +3189,7 @@ private fun ToolsScreen(
     onScanBt: () -> Unit,
     onConnectObd: (String, String) -> Unit,
     onOpenPermissionCenter: () -> Unit = {},
+    onCheckUpdate: () -> Unit = {},
     onProbeSensors: () -> Unit = {},
     onDisconnectObd: () -> Unit,
     installedApps: List<InstalledAppItem>,
@@ -3173,6 +3303,7 @@ private fun ToolsScreen(
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 SmallToggle("权限自检与授权", false, ui, Modifier.weight(1f)) { onOpenPermissionCenter() }
                 SmallToggle("探测实车传感器", false, ui, Modifier.weight(1f)) { onProbeSensors() }
+                SmallToggle("检查更新", false, ui, Modifier.weight(1f)) { onCheckUpdate() }
             }
         }
 

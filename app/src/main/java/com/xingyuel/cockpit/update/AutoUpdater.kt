@@ -1,0 +1,153 @@
+package com.xingyuel.cockpit.update
+
+import android.content.Context
+import android.content.Intent
+import androidx.core.content.FileProvider
+import com.xingyuel.cockpit.adb.LocalAdbClient
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+
+data class RemoteUpdateInfo(
+    val versionCode: Int,
+    val versionName: String,
+    val apkUrl: String,
+    val changelog: String
+)
+
+object AutoUpdater {
+    const val VERSION_JSON_URL = "https://gitee.com/byteing/bin/raw/master/version.json"
+
+    fun localVersionCode(context: Context): Int {
+        return runCatching {
+            val info = context.packageManager.getPackageInfo(context.packageName, 0)
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                info.longVersionCode.toInt()
+            } else {
+                @Suppress("DEPRECATION")
+                info.versionCode
+            }
+        }.getOrDefault(0)
+    }
+
+    fun localVersionName(context: Context): String {
+        return runCatching {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "unknown"
+        }.getOrDefault("unknown")
+    }
+
+    suspend fun checkForUpdate(context: Context): Result<RemoteUpdateInfo?> = withContext(Dispatchers.IO) {
+        runCatching {
+            val url = URL("$VERSION_JSON_URL?t=${System.currentTimeMillis()}")
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                connectTimeout = 8000
+                readTimeout = 8000
+                requestMethod = "GET"
+                setRequestProperty("User-Agent", "BinzCockpit/Android")
+                useCaches = false
+            }
+            try {
+                val code = conn.responseCode
+                if (code !in 200..299) {
+                    throw IllegalStateException("HTTP $code")
+                }
+                val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val json = JSONObject(body)
+                val remoteCode = json.optInt("versionCode", 0)
+                val remoteName = json.optString("versionName", "")
+                val apkUrl = json.optString("apkUrl", "https://gitee.com/byteing/bin/raw/master/Binz-latest.apk")
+                val changelog = json.optString("changelog", "发现新版本，支持 ADB 静默覆盖安装")
+                val curCode = localVersionCode(context)
+                if (remoteCode > curCode && remoteName.isNotBlank() && apkUrl.isNotBlank()) {
+                    RemoteUpdateInfo(remoteCode, remoteName, apkUrl, changelog)
+                } else {
+                    null
+                }
+            } finally {
+                conn.disconnect()
+            }
+        }
+    }
+
+    suspend fun downloadApk(
+        context: Context,
+        apkUrl: String,
+        onProgress: (Int) -> Unit
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            val targetDir = context.getExternalFilesDir(null) ?: context.cacheDir
+            val outFile = File(targetDir, "Binz-update.apk")
+            if (outFile.exists()) outFile.delete()
+
+            val url = URL("$apkUrl?t=${System.currentTimeMillis()}")
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                connectTimeout = 12000
+                readTimeout = 60000
+                instanceFollowRedirects = true
+                requestMethod = "GET"
+                setRequestProperty("User-Agent", "BinzCockpit/Android")
+            }
+            try {
+                val code = conn.responseCode
+                if (code !in 200..299) throw IllegalStateException("下载失败 HTTP $code")
+                val total = conn.contentLengthLong.coerceAtLeast(1L)
+                var downloaded = 0L
+                var lastPct = -1
+                conn.inputStream.use { input ->
+                    FileOutputStream(outFile).use { output ->
+                        val buf = ByteArray(16 * 1024)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n <= 0) break
+                            output.write(buf, 0, n)
+                            downloaded += n
+                            val pct = ((downloaded * 100L) / total).toInt().coerceIn(0, 100)
+                            if (pct != lastPct) {
+                                lastPct = pct
+                                onProgress(pct)
+                            }
+                        }
+                        output.flush()
+                    }
+                }
+                if (outFile.length() < 100 * 1024) {
+                    throw IllegalStateException("安装包体积异常（${outFile.length()} 字节）")
+                }
+                outFile
+            } finally {
+                conn.disconnect()
+            }
+        }
+    }
+
+    suspend fun installViaAdb(adbClient: LocalAdbClient, apkFile: File): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val path = apkFile.absolutePath
+        // 复制一份到 /data/local/tmp 确保 pm install 无权限问题
+        val cmd = "cp '$path' /data/local/tmp/binz_upd.apk && pm install -r -d /data/local/tmp/binz_upd.apk && rm -f /data/local/tmp/binz_upd.apk && am start -n com.xingyuel.cockpit/.MainActivity"
+        val res = adbClient.execShell(cmd)
+        val ok = res.ok && res.output.contains("Success", ignoreCase = true)
+        ok to res.output.ifBlank { if (ok) "安装成功" else "ADB 未返回结果" }
+    }
+
+    fun installViaSystemUi(context: Context, apkFile: File): Pair<Boolean, String> {
+        return runCatching {
+            val uri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                apkFile
+            )
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(intent)
+            true to "已拉起系统安装器，请点击「安装」完成更新"
+        }.getOrElse { e ->
+            false to "拉起系统安装器失败：${e.message ?: "请检查未知来源安装权限"}"
+        }
+    }
+}

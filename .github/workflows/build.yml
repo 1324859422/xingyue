@@ -34,3 +34,33 @@ jobs:
           name: XingyueLCockpit-debug-apk
           path: app/build/outputs/apk/debug/*.apk
           retention-days: 14
+
+      - name: 同步 APK 与 version.json 到 Gitee (byteing/bin)
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+        run: |
+          if [ -z "$GITEE_TOKEN" ]; then
+            echo "未配置 GITEE_TOKEN，跳过 Gitee 自动同步（配置后即可实现车机国内直连自动更新）"
+            exit 0
+          fi
+          VCODE=$(grep -oP 'versionCode\s*=\s*\K[0-9]+' app/build.gradle.kts | head -n1)
+          VNAME=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts | head -n1)
+          APK_PATH=$(ls app/build/outputs/apk/debug/*.apk | head -n1)
+          echo "准备发布版本: V${VNAME} (code=${VCODE}) -> ${APK_PATH}"
+          git config --global user.name "binz-bot"
+          git config --global user.email "bot@example.com"
+          rm -rf /tmp/gitee_bin
+          git clone --depth 1 "https://byteing:${GITEE_TOKEN}@gitee.com/byteing/bin.git" /tmp/gitee_bin
+          cp "$APK_PATH" /tmp/gitee_bin/Binz-latest.apk
+          cat > /tmp/gitee_bin/version.json << EOF
+          {
+            "versionCode": ${VCODE},
+            "versionName": "${VNAME}",
+            "apkUrl": "https://gitee.com/byteing/bin/raw/master/Binz-latest.apk",
+            "changelog": "Binz小助手 V${VNAME} 自动发布"
+          }
+          EOF
+          cd /tmp/gitee_bin
+          git add Binz-latest.apk version.json
+          git commit -m "release: V${VNAME} (${VCODE})" || echo "无变化跳过提交"
+          git push origin master || git push origin main
