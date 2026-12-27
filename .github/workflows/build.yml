@@ -2,13 +2,12 @@ name: 自动打包星越L APK
 
 on:
   push:
-    branches: [ "main", "master" ]
+    branches: [ main, master ]
   workflow_dispatch:
 
 jobs:
   build:
     runs-on: ubuntu-latest
-
     steps:
       - name: 拉取代码
         uses: actions/checkout@v4
@@ -23,19 +22,18 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: 赋予 gradlew 执行权限
-        run: chmod +x ./gradlew
+        run: chmod +x gradlew
 
       - name: 编译调试版 APK
-        run: ./gradlew :app:assembleDebug --console=plain --stacktrace
+        run: ./gradlew assembleDebug --no-daemon
 
       - name: 上传 APK 供手机下载
         uses: actions/upload-artifact@v4
         with:
           name: XingyueLCockpit-debug-apk
           path: app/build/outputs/apk/debug/*.apk
-          retention-days: 14
 
-      - name: Gitee OpenAPI 直传同步 (byteing/bin)
+      - name: 发布 APK 到 Gitee Releases 并更新 version.json
         continue-on-error: true
         env:
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
@@ -44,49 +42,91 @@ jobs:
             echo "未配置 GITEE_TOKEN，跳过 Gitee 同步"
             exit 0
           fi
-          VCODE=$(grep -oP 'versionCode\s*=\s*\K[0-9]+' app/build.gradle.kts | head -n1)
-          VNAME=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts | head -n1)
-          APK_PATH=$(ls app/build/outputs/apk/debug/*.apk | head -n1)
           OWNER="byteing"
           REPO="bin"
           BRANCH="master"
+          APK_PATH=$(ls app/build/outputs/apk/debug/*.apk | head -n1)
+          VCODE=$(grep -oP 'versionCode\s*=\s*\K[0-9]+' app/build.gradle.kts | head -n1)
+          VNAME=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts | head -n1)
+          TAG="v${VNAME}"
+          echo "准备发布: V${VNAME} (code=${VCODE}) -> ${APK_PATH} ($(du -h "$APK_PATH" | cut -f1))"
 
-          cat > /tmp/version.json << EOF
-          {
-            "versionCode": ${VCODE},
-            "versionName": "${VNAME}",
-            "apkUrl": "https://gitee.com/${OWNER}/${REPO}/raw/${BRANCH}/Binz-latest.apk",
-            "changelog": "Binz小助手 V${VNAME} 自动发布"
-          }
-          EOF
+          # 1. 创建（或复用）Gitee Release
+          REL_CREATE_CODE=$(curl -sS --http1.1 --max-time 30 -o /tmp/rel_resp.json -w "%{http_code}" \
+            -X POST "https://gitee.com/api/v5/repos/${OWNER}/${REPO}/releases" \
+            -H "Content-Type: application/json" \
+            -d "{\"access_token\":\"${GITEE_TOKEN}\",\"tag_name\":\"${TAG}\",\"name\":\"Binz小助手 V${VNAME}\",\"body\":\"Binz小助手 V${VNAME} (code=${VCODE}) 自动发布\",\"target_commitish\":\"${BRANCH}\"}" || echo "000")
+          echo "创建 Release (${TAG}) -> HTTP ${REL_CREATE_CODE}"
+          REL_ID=$(python3 -c "import json; d=json.load(open('/tmp/rel_resp.json')); print(d.get('id','') if isinstance(d,dict) else '')" 2>/dev/null || echo "")
 
-          upload_gitee_file() {
-            local LOCAL_FILE="$1"
-            local REMOTE_PATH="$2"
-            local MSG="$3"
-            local API_URL="https://gitee.com/api/v5/repos/${OWNER}/${REPO}/contents/${REMOTE_PATH}"
-            local SHA
-            SHA=$(curl -sS --http1.1 --max-time 20 "${API_URL}?access_token=${GITEE_TOKEN}&ref=${BRANCH}" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('sha','') if isinstance(d,dict) else '')" 2>/dev/null || echo "")
-            python3 - << PYEOF
+          if [ -z "$REL_ID" ]; then
+            echo "尝试按 tag 查询已有 Release..."
+            curl -sS --http1.1 --max-time 30 -o /tmp/rel_get.json \
+              "https://gitee.com/api/v5/repos/${OWNER}/${REPO}/releases/tags/${TAG}?access_token=${GITEE_TOKEN}" || true
+            REL_ID=$(python3 -c "import json; d=json.load(open('/tmp/rel_get.json')); print(d.get('id','') if isinstance(d,dict) else '')" 2>/dev/null || echo "")
+          fi
+
+          if [ -z "$REL_ID" ]; then
+            echo "错误：未获取到 Gitee Release ID，跳过更新 version.json"
+            cat /tmp/rel_resp.json 2>/dev/null || true
+            exit 1
+          fi
+
+          # 2. 直接用 multipart 上传 APK 附件（不走 base64，不占仓库体积）
+          ATTACH_NAME="Binz-V${VNAME}.apk"
+          cp "$APK_PATH" "/tmp/${ATTACH_NAME}"
+          ATTACH_CODE=$(curl -sS --http1.1 --max-time 180 -o /tmp/attach_resp.json -w "%{http_code}" \
+            -X POST "https://gitee.com/api/v5/repos/${OWNER}/${REPO}/releases/${REL_ID}/attach_files" \
+            -F "access_token=${GITEE_TOKEN}" \
+            -F "file=@/tmp/${ATTACH_NAME}" || echo "000")
+          echo "上传附件 ${ATTACH_NAME} -> HTTP ${ATTACH_CODE}"
+
+          APK_URL=$(python3 -c "import json; d=json.load(open('/tmp/attach_resp.json')); print(d.get('browser_download_url','') if isinstance(d,dict) else '')" 2>/dev/null || echo "")
+          if [ "$ATTACH_CODE" != "200" ] && [ "$ATTACH_CODE" != "201" ]; then
+            echo "错误：APK 附件上传失败 (HTTP ${ATTACH_CODE})，不更新 version.json！"
+            cat /tmp/attach_resp.json 2>/dev/null || true
+            exit 1
+          fi
+          if [ -z "$APK_URL" ]; then
+            APK_URL="https://gitee.com/${OWNER}/${REPO}/releases/download/${TAG}/${ATTACH_NAME}"
+          fi
+          echo "APK 下载直链: ${APK_URL}"
+
+          # 3. 只有 APK 上传成功后，才更新 version.json
+          python3 - << PYEOF
           import base64, json
-          with open("${LOCAL_FILE}", "rb") as f:
+          ver = {
+              "versionCode": int("${VCODE}"),
+              "versionName": "${VNAME}",
+              "apkUrl": "${APK_URL}",
+              "changelog": "Binz小助手 V${VNAME} 自动发布"
+          }
+          with open("/tmp/version.json", "w") as f:
+              json.dump(ver, f, ensure_ascii=False, indent=2)
+          PYEOF
+
+          API_URL="https://gitee.com/api/v5/repos/${OWNER}/${REPO}/contents/version.json"
+          SHA=$(curl -sS --http1.1 --max-time 20 "${API_URL}?access_token=${GITEE_TOKEN}&ref=${BRANCH}" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('sha','') if isinstance(d,dict) else '')" 2>/dev/null || echo "")
+          python3 - << PYEOF
+          import base64, json
+          with open("/tmp/version.json", "rb") as f:
               b64 = base64.b64encode(f.read()).decode("ascii")
           payload = {
               "access_token": "${GITEE_TOKEN}",
               "content": b64,
-              "message": "${MSG}",
+              "message": "release: V${VNAME} (${VCODE}) version",
               "branch": "${BRANCH}"
           }
           if "${SHA}":
               payload["sha"] = "${SHA}"
-          with open("/tmp/gitee_payload.json", "w") as out:
+          with open("/tmp/ver_payload.json", "w") as out:
               json.dump(payload, out)
           PYEOF
-            local METHOD="POST"
-            [ -n "$SHA" ] && METHOD="PUT"
-            HTTP_CODE=$(curl -sS --http1.1 --max-time 90 -o /tmp/gitee_resp.txt -w "%{http_code}" -X "$METHOD" -H "Content-Type: application/json" --data @/tmp/gitee_payload.json "$API_URL" || echo "000")
-            echo "上传 ${REMOTE_PATH} (${METHOD}) -> HTTP ${HTTP_CODE}"
-          }
-
-          upload_gitee_file "$APK_PATH" "Binz-latest.apk" "release: V${VNAME} (${VCODE}) apk"
-          upload_gitee_file "/tmp/version.json" "version.json" "release: V${VNAME} (${VCODE}) version"
+          METHOD="POST"
+          [ -n "$SHA" ] && METHOD="PUT"
+          VER_CODE=$(curl -sS --http1.1 --max-time 30 -o /tmp/ver_resp.txt -w "%{http_code}" -X "$METHOD" -H "Content-Type: application/json" --data @/tmp/ver_payload.json "$API_URL" || echo "000")
+          echo "更新 version.json (${METHOD}) -> HTTP ${VER_CODE}"
+          if [ "$VER_CODE" != "200" ] && [ "$VER_CODE" != "201" ]; then
+            cat /tmp/ver_resp.txt 2>/dev/null || true
+            exit 1
+          fi

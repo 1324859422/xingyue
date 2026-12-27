@@ -406,8 +406,15 @@ class MainActivity : ComponentActivity() {
     private fun startClusterCast(displayId: Int, skin: ClusterSkin, snapshot: VehicleSnapshot): Boolean {
         stopClusterCast()
         val display = listDisplays().firstOrNull { it.displayId == displayId } ?: return false
+        if (displayId == 2) {
+            dimSwitchActive = GeelyDimProjection.setProjection(true)
+        }
         val pres = ClusterPresentation.createAndShow(this, display, skin, snapshot)
         if (pres == null) {
+            if (dimSwitchActive) {
+                GeelyDimProjection.setProjection(false)
+                dimSwitchActive = false
+            }
             showQuickToast("投射失败：请先在「权限自检」授予悬浮窗权限")
             return false
         }
@@ -418,8 +425,7 @@ class MainActivity : ComponentActivity() {
             showQuickToast("已停止仪表投射")
         }
         if (displayId == 2) {
-            dimSwitchActive = GeelyDimProjection.setProjection(true)
-            val tip = if (dimSwitchActive) "已投射主驾仪表(#2)并开启 DIM 通道" else "已投射到 #2，但 DIM 通道未开启：${GeelyDimProjection.lastError.ifBlank { "未知" }}"
+            val tip = if (dimSwitchActive) "已开启 DIM 通道并投射主驾仪表(#2)" else "已投射到 #2，但 DIM 未开启：${GeelyDimProjection.lastError.ifBlank { "未知" }}"
             showQuickToast(tip)
         } else if (displayId == 0) {
             showQuickToast("已投射到中控主屏(#0)，点击右上角红钮可退出")

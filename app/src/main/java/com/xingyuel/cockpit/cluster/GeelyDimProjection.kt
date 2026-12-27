@@ -4,10 +4,9 @@ import android.os.IBinder
 import android.os.Parcel
 
 /**
- * 吉利星越L / ECARX DIM 主驾仪表飞屏通道开关（V12.2 诊断增强版）
- * 参考开源项目 DiPlay：向系统服务 DimNaviService 发送
- * notifyDimProjectScreenSwitch(1/0) 指令（事务码 9），让主驾仪表盘把 Android Display #2
- * 切到前台全屏显示（否则会被原厂蓝色智驾图层挡在后面，只露出右侧放歌小框）。
+ * 吉利星越L / ECARX DIM 主驾仪表飞屏通道开关（V12.3 严格校验版）
+ * - 校验 binder.transact() 布尔返回值（避免服务未处理该事务码却误报成功）
+ * - diagnose() 记录开启前/后 tx10 状态回读，精准判断开关是否真正生效
  */
 object GeelyDimProjection {
     private const val SERVICE = "DimNaviService"
@@ -35,7 +34,11 @@ object GeelyDimProjection {
         val reply = Parcel.obtain()
         return try {
             data.writeInterfaceToken(DESCRIPTOR)
-            binder.transact(GET_PROJECT_SCREEN_STATUS, data, reply, 0)
+            val handled = binder.transact(GET_PROJECT_SCREEN_STATUS, data, reply, 0)
+            if (!handled) {
+                lastError = "tx10 返回 false（服务未处理）"
+                return null
+            }
             reply.readException()
             val v = reply.readInt() != 0
             lastError = ""
@@ -60,7 +63,11 @@ object GeelyDimProjection {
         return try {
             data.writeInterfaceToken(DESCRIPTOR)
             data.writeInt(if (on) 1 else 0)
-            binder.transact(NOTIFY_PROJECT_SCREEN_SWITCH, data, reply, 0)
+            val handled = binder.transact(NOTIFY_PROJECT_SCREEN_SWITCH, data, reply, 0)
+            if (!handled) {
+                lastError = "tx9 返回 false（服务未处理）"
+                return false
+            }
             reply.readException()
             lastError = ""
             true
@@ -85,10 +92,12 @@ object GeelyDimProjection {
         val desc = runCatching { binder.interfaceDescriptor }.getOrDefault("unknown")
         sb.appendLine("• $SERVICE: 已找到")
         sb.appendLine("• 实际接口: $desc")
-        val status = getStatus()
-        sb.appendLine("• 当前开关(tx10): ${status?.let { if (it) "开" else "关" } ?: "读取失败 ($lastError)"}")
+        val before = getStatus()
+        sb.appendLine("• 开启前(tx10): ${before?.let { if (it) "开" else "关" } ?: "读取失败 ($lastError)"}")
         val ok = setProjection(true)
-        sb.appendLine("• 尝试开启(tx9): ${if (ok) "成功" else "失败 ($lastError)"}")
+        sb.appendLine("• 调用开启(tx9): ${if (ok) "已受理" else "失败 ($lastError)"}")
+        val after = getStatus()
+        sb.appendLine("• 开启后(tx10): ${after?.let { if (it) "开" else "关" } ?: "读取失败 ($lastError)"}")
         return sb.toString().trim()
     }
 }
