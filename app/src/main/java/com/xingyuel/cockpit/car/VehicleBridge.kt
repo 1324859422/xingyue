@@ -3,6 +3,7 @@ package com.xingyuel.cockpit.car
 import android.content.Context
 import com.geely.os.car.GlyCar
 import com.geely.os.car.IGlyCar
+import com.xingyuel.cockpit.bridge.ApiCallTracker
 
 data class VehicleSnapshot(
     val ecarxAvailable: Boolean = false,
@@ -31,7 +32,8 @@ data class VehicleSnapshot(
     val hdcOn: Boolean = false,
     val wiperServiceOn: Boolean = false,
     val trunkState: Int = CarProperties.TRUNK_STATE_UNKNOWN,
-    val trunkOpen: Boolean = false
+    val trunkOpen: Boolean = false,
+    val doorOpen: Boolean = false
 )
 
 /**
@@ -60,6 +62,7 @@ class VehicleBridge(private val context: Context) {
         private const val SENSOR_ACCEL_DEPTH = 0x101400        // 1053696 油门踏板深度
         private const val SENSOR_RANGE_FUEL = 0x101800         // 1054720 燃油续航 km
         private const val SENSOR_GEAR = 0x200200               // 挡位事件
+        private const val SENSOR_DOOR_OPEN = 0x200100          // 车门开关事件
         private const val SENSOR_FUEL_PERCENT = 0x404500       // 4211968 油量 %
 
         // AAOS VehiclePropertyIds 兜底
@@ -125,6 +128,7 @@ class VehicleBridge(private val context: Context) {
         // 车速：ECARX 优先，AAOS 兜底（AAOS 单位 m/s -> km/h）
         val speedRaw = safeSensor(car, SENSOR_CAR_SPEED, 0f, 300f)
             ?: readAaosFloat(AAOS_PERF_VEHICLE_SPEED)?.let { (it * 3.6f).coerceIn(0f, 300f) }
+        if (speedRaw != null) ApiCallTracker.markCalled("ecarx_speed")
 
         // 转速：AAOS ENGINE_RPM 优先，ECARX 兜底
         val rpmRaw = readAaosFloat(AAOS_ENGINE_RPM)?.takeIf { it in 0f..9000f }
@@ -177,7 +181,12 @@ class VehicleBridge(private val context: Context) {
             fuelLiters = liters,
             gear = gearStr,
             trunkState = tState,
-            trunkOpen = CarProperties.isTrunkOpen(tState)
+            trunkOpen = CarProperties.isTrunkOpen(tState),
+            doorOpen = runCatching {
+                val ev = car.getSensorEvent(SENSOR_DOOR_OPEN)
+                if (ev > 0) ApiCallTracker.markCalled("ecarx_door")
+                ev > 0
+            }.getOrDefault(prev.doorOpen)
         )
     }
 
@@ -185,6 +194,8 @@ class VehicleBridge(private val context: Context) {
         val car = glyCar ?: return fallbackPercent to CarProperties.fuelLiters(0f, fallbackPercent)
         return try {
             val pct = car.getSensorValue(SENSOR_FUEL_PERCENT)
+            ApiCallTracker.markCalled("ecarx_fuel_pct")
+            ApiCallTracker.markCalled("ecarx_fuel_l")
             val litersRaw = car.getSensorValue(SENSOR_FUEL_LEVEL)
             val tankCap = car.getFuelTankCapacityLiters()
             val safePct = if (pct > 0f && pct <= 100f) pct else fallbackPercent
@@ -217,6 +228,7 @@ class VehicleBridge(private val context: Context) {
 
     /** 直接发送后备箱指定指令（打开 / 暂停 / 关闭） */
     fun setTrunkDirect(cmd: Int): Boolean {
+        ApiCallTracker.markCalled("ecarx_trunk")
         val car = glyCar ?: return false
         return runCatching {
             car.setIntProperty(CarProperties.TRUNK_COMMAND, CarProperties.AREA_TRUNK, cmd)
@@ -232,6 +244,8 @@ class VehicleBridge(private val context: Context) {
     }
 
     fun setSeatLevel(propertyBase: Int, areaId: Int, level: Int): Boolean {
+        if (propertyBase == CarProperties.SEAT_HEATING) ApiCallTracker.markCalled("ecarx_seat_heat")
+        if (propertyBase == CarProperties.SEAT_VENTILATION) ApiCallTracker.markCalled("ecarx_seat_vent")
         val car = glyCar ?: return false
         return try {
             val encoded = CarProperties.encodeSeatLevel(propertyBase, level)
@@ -252,6 +266,7 @@ class VehicleBridge(private val context: Context) {
     }
 
     fun setToggle(propertyId: Int, areaId: Int, value: Int): Boolean {
+        if (propertyId == CarProperties.WIPER_SERVICE_POSITION) ApiCallTracker.markCalled("ecarx_wiper")
         val car = glyCar ?: return false
         return try {
             if (areaId == 0) car.setIntProperty(propertyId, value)

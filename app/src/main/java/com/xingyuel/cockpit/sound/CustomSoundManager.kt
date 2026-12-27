@@ -12,14 +12,17 @@ enum class SoundEvent(val id: String, val label: String, val fileBase: String, v
     GEAR_R("gear_r", "挂入 R 挡", "R", ToneGenerator.TONE_PROP_BEEP2),
     GEAR_N("gear_n", "挂入 N 挡", "N", ToneGenerator.TONE_PROP_BEEP),
     GEAR_P("gear_p", "挂入 P 挡", "P", ToneGenerator.TONE_PROP_PROMPT),
+    DOOR_OPEN("door_open", "车门开启提示音", "door_open", ToneGenerator.TONE_PROP_BEEP),
+    DOOR_CLOSE("door_close", "车门关闭提示音", "door_close", ToneGenerator.TONE_PROP_ACK),
+    DOOR_ALERT("door_alert", "车门未关定时提醒", "door_alert", ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD),
     STARTUP("startup", "启动欢迎音", "start", ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD)
 }
 
 /**
- * 换挡与启动自定义提示音引擎：
- * 1. 优先读取车机存储 /sdcard/XingyueL/Sound/ 下的自定义 mp3 / wav（如 D.mp3、R.wav）
+ * 换挡、开关门与启动自定义提示音引擎：
+ * 1. 优先读取 /sdcard/XingyueL/Sound/ 下的自定义 mp3 / wav / ogg
  * 2. 若未放入自定义音频，自动使用内置清脆提示音，开机即可直接试听与使用
- * 3. 支持导航通道 / 媒体通道切换
+ * 3. 支持车门未关定时提醒秒数设置（5~15秒）与导航/媒体双通道切换
  */
 class CustomSoundManager(context: Context) {
     private val appCtx = context.applicationContext
@@ -34,6 +37,10 @@ class CustomSoundManager(context: Context) {
         get() = prefs.getBoolean("use_nav_channel", true)
         set(v) = prefs.edit().putBoolean("use_nav_channel", v).apply()
 
+    var doorAlertSeconds: Int
+        get() = prefs.getInt("door_alert_seconds", 8).coerceIn(5, 15)
+        set(v) = prefs.edit().putInt("door_alert_seconds", v.coerceIn(5, 15)).apply()
+
     fun isEventEnabled(event: SoundEvent): Boolean = prefs.getBoolean("ev_${event.id}", true)
 
     fun setEventEnabled(event: SoundEvent, enabled: Boolean) {
@@ -42,10 +49,22 @@ class CustomSoundManager(context: Context) {
 
     fun soundDirDisplay(): String = "/内部存储/XingyueL/Sound/"
 
+    fun getPrimarySoundDir(): File {
+        val sdDir = File("/sdcard/XingyueL/Sound")
+        return if (sdDir.exists() || sdDir.mkdirs()) {
+            sdDir
+        } else {
+            val ext = appCtx.getExternalFilesDir("Sound") ?: File(appCtx.filesDir, "Sound")
+            ext.mkdirs()
+            ext
+        }
+    }
+
     fun findCustomFile(event: SoundEvent): File? {
         val dirs = listOfNotNull(
             File("/sdcard/XingyueL/Sound"),
-            appCtx.getExternalFilesDir("Sound")
+            appCtx.getExternalFilesDir("Sound"),
+            File(appCtx.filesDir, "Sound")
         )
         for (dir in dirs) {
             for (ext in listOf("mp3", "wav", "ogg")) {
@@ -93,7 +112,7 @@ class CustomSoundManager(context: Context) {
         runCatching {
             val stream = if (useNavChannel) AudioManager.STREAM_NOTIFICATION else AudioManager.STREAM_MUSIC
             val tg = ToneGenerator(stream, 85)
-            tg.startTone(tone, 180)
+            tg.startTone(tone, 200)
         }
     }
 
