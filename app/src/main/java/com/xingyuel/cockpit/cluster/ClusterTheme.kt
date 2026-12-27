@@ -37,6 +37,54 @@ object ClusterSkinCatalog {
 
     val builtInSkins: List<ClusterSkin> = listOf(
         ClusterSkin(
+            id = "cyber_step_dark",
+            title = "阶梯赛博黑",
+            subtitle = "深黑底 + 银白/竞速红 · 不刺眼",
+            style = ClusterLayoutStyle.MECHA_WHITE,
+            bgStart = Color(0xFF0A0D14),
+            bgEnd = Color(0xFF141B29),
+            accent = Color(0xFFFF3B30),
+            secondary = Color(0xFF38BDF8),
+            textPrimary = Color(0xFFF8FAFC),
+            textSecondary = Color(0xFF94A3B8)
+        ),
+        ClusterSkin(
+            id = "dual_blue_dark",
+            title = "经典双圆蓝",
+            subtitle = "深海黑蓝 + 霓虹电光蓝双表盘",
+            style = ClusterLayoutStyle.POINTER_DIAL,
+            bgStart = Color(0xFF050914),
+            bgEnd = Color(0xFF0D1B3E),
+            accent = Color(0xFF2563EB),
+            secondary = Color(0xFF38BDF8),
+            textPrimary = Color(0xFFEFF6FF),
+            textSecondary = Color(0xFF93C5FD)
+        ),
+        ClusterSkin(
+            id = "track_red_dark",
+            title = "红色赛道透视",
+            subtitle = "碳黑底 + 炽红/琥珀战斗风格",
+            style = ClusterLayoutStyle.MECHA_WHITE,
+            bgStart = Color(0xFF0C0A0C),
+            bgEnd = Color(0xFF220A0E),
+            accent = Color(0xFFEF4444),
+            secondary = Color(0xFFF59E0B),
+            textPrimary = Color(0xFFFFF1F2),
+            textSecondary = Color(0xFFFCA5A5)
+        ),
+        ClusterSkin(
+            id = "horizon_cyan_dark",
+            title = "居中海天青",
+            subtitle = "午夜蓝 + 冰青高对比极简仪表",
+            style = ClusterLayoutStyle.APPLE_CLEAN,
+            bgStart = Color(0xFF06131F),
+            bgEnd = Color(0xFF0B253A),
+            accent = Color(0xFF06B6D4),
+            secondary = Color(0xFF34D399),
+            textPrimary = Color(0xFFECFEFF),
+            textSecondary = Color(0xFF67E8F9)
+        ),
+        ClusterSkin(
             id = "apple_clean",
             title = "苹果清新白",
             subtitle = "类似 CarPlay 极简磨砂 · 通透不刺眼",

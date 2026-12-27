@@ -419,7 +419,7 @@ class MainActivity : ComponentActivity() {
         }
         if (displayId == 2) {
             dimSwitchActive = GeelyDimProjection.setProjection(true)
-            val tip = if (dimSwitchActive) "已投射主驾仪表(#2)并开启 DIM 通道" else "已投射到 #2（右上角红钮可随时退出；若原厂挡住请三指飞屏）"
+            val tip = if (dimSwitchActive) "已投射主驾仪表(#2)并开启 DIM 通道" else "已投射到 #2，但 DIM 通道未开启：${GeelyDimProjection.lastError.ifBlank { "未知" }}"
             showQuickToast(tip)
         } else if (displayId == 0) {
             showQuickToast("已投射到中控主屏(#0)，点击右上角红钮可退出")
@@ -1395,6 +1395,26 @@ private fun CockpitApp(
                                 dimAvailable = GeelyDimProjection.isAvailable(),
                                 onSelectDisplay = { selectedDisplayId = it },
                                 onRefreshDisplays = { displays = onReadDisplays() },
+                                onDiagnoseDim = { onResult ->
+                                    scope.launch {
+                                        val localDiag = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                            GeelyDimProjection.diagnose()
+                                        }
+                                        val adbDiag = if (adbClient.isConnected) {
+                                            val svcs = adbClient.execShell("service list | grep -iE 'dim|navi|cluster|display' | head -n 40")
+                                            val disps = adbClient.execShell("dumpsys display | grep -E 'mDisplayId=|DisplayDeviceInfo' | head -n 16")
+                                            buildString {
+                                                appendLine("\n【ADB 服务列表】")
+                                                appendLine(svcs.output.trim().ifBlank { if (svcs.ok) "(无匹配)" else "(执行失败)" })
+                                                appendLine("\n【ADB 屏幕信息】")
+                                                appendLine(disps.output.trim().ifBlank { if (disps.ok) "(无输出)" else "(执行失败)" })
+                                            }.trim()
+                                        } else {
+                                            "\n【ADB】未连接（连上 ADB 后点此可查系统真实服务名）"
+                                        }
+                                        onResult("$localDiag\n$adbDiag")
+                                    }
+                                },
                                 casting = casting,
                                 onToggleCast = {
                                     if (casting) {
@@ -3667,10 +3687,30 @@ private fun ClusterCastScreen(
     dimAvailable: Boolean,
     onSelectDisplay: (Int) -> Unit,
     onRefreshDisplays: () -> Unit,
+    onDiagnoseDim: ((String) -> Unit) -> Unit,
     casting: Boolean,
     onToggleCast: () -> Unit,
     ui: UiPalette
 ) {
+    var diagText by remember { mutableStateOf<String?>(null) }
+    var diagLoading by remember { mutableStateOf(false) }
+    if (diagText != null) {
+        AlertDialog(
+            onDismissRequest = { diagText = null },
+            title = { Text("飞屏通道诊断结果", color = ui.textPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp) },
+            text = {
+                Column(modifier = Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState())) {
+                    Text(diagText.orEmpty(), color = ui.textPrimary, fontSize = 11.sp)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { diagText = null }) {
+                    Text("关闭", color = ui.accent, fontWeight = FontWeight.Bold)
+                }
+            },
+            containerColor = ui.bgPanel
+        )
+    }
     Row(modifier = Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Column(modifier = Modifier.weight(1.25f).fillMaxHeight().clip(RoundedCornerShape(18.dp)).background(ui.bgPanel).border(1.dp, ui.border, RoundedCornerShape(18.dp)).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("当前投射画面（${activeSkin.title}）", color = ui.textPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
@@ -3682,9 +3722,26 @@ private fun ClusterCastScreen(
             )
         }
         Column(modifier = Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(18.dp)).background(ui.bgPanel).border(1.dp, ui.border, RoundedCornerShape(18.dp)).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text("目标屏幕（推荐 #2 主驾屏）", color = ui.textPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                Text("刷新", color = ui.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.bubbleClickable { onRefreshDisplays() })
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        if (diagLoading) "检测中..." else "检测飞屏",
+                        color = ui.accent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.bubbleClickable {
+                            if (!diagLoading) {
+                                diagLoading = true
+                                onDiagnoseDim { res ->
+                                    diagLoading = false
+                                    diagText = res
+                                }
+                            }
+                        }
+                    )
+                    Text("刷新", color = ui.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.bubbleClickable { onRefreshDisplays() })
+                }
             }
             Column(modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 displays.forEach { d ->
