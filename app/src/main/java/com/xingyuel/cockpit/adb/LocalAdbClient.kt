@@ -227,10 +227,15 @@ class LocalAdbClient(context: Context) {
     }
 
     suspend fun grantOverlayPermission(pkg: String): Boolean {
+        execShell("appops set --user 0 $pkg SYSTEM_ALERT_WINDOW allow 2>/dev/null || true")
+        execShell("cmd appops set --user 0 $pkg SYSTEM_ALERT_WINDOW allow 2>/dev/null || true")
+        execShell("pm grant $pkg android.permission.SYSTEM_ALERT_WINDOW 2>/dev/null || true")
         return execShell("appops set $pkg SYSTEM_ALERT_WINDOW allow").ok
     }
 
     suspend fun grantWriteSettings(pkg: String): Boolean {
+        execShell("appops set --user 0 $pkg WRITE_SETTINGS allow 2>/dev/null || true")
+        execShell("cmd appops set --user 0 $pkg WRITE_SETTINGS allow 2>/dev/null || true")
         return execShell("appops set $pkg WRITE_SETTINGS allow").ok
     }
 

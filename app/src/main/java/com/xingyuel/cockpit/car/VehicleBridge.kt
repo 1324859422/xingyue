@@ -17,6 +17,7 @@ data class VehicleSnapshot(
     val brakePercent: Float? = null,
     val accelPercent: Float? = null,
     val rangeKm: Int? = null,
+    val odoKm: Int? = null,
     val fuelPercent: Float = 0f,
     val fuelLiters: Float = 0f,
     val gear: String = "P",
@@ -52,7 +53,9 @@ class VehicleBridge(private val context: Context) {
     companion object {
         // 已在星越L 开源项目验证的 ECARX ISensor ID
         private const val SENSOR_CAR_SPEED = 0x100100
-        private const val SENSOR_RPM = 0x100200
+        private const val SENSOR_RPM_KX11 = 0x100900           // 2021款星越L实车验证发动机转速 (816 -> 750 rpm)
+        private const val SENSOR_RPM = 0x100200                // 旧版兼容兜底
+        private const val SENSOR_ODO = 0x100700                // 2021款星越L实车验证总里程 km (24401)
         private const val SENSOR_FUEL_LEVEL = 0x100600         // 1050112 (部分固件返回毫升)
         private const val SENSOR_RANGE = 0x100800              // 1050624 总续航 km
         private const val SENSOR_COOLANT_TEMP = 0x100A00       // 冷却液水温
@@ -130,9 +133,11 @@ class VehicleBridge(private val context: Context) {
             ?: readAaosFloat(AAOS_PERF_VEHICLE_SPEED)?.let { (it * 3.6f).coerceIn(0f, 300f) }
         if (speedRaw != null) ApiCallTracker.markCalled("ecarx_speed")
 
-        // 转速：AAOS ENGINE_RPM 优先，ECARX 兜底
-        val rpmRaw = readAaosFloat(AAOS_ENGINE_RPM)?.takeIf { it in 0f..9000f }
+        // 转速：优先读取 2021 款星越L 实车已验证的 0x100900，AAOS 与旧 ID 兜底
+        val rpmRaw = safeSensor(car, SENSOR_RPM_KX11, 0f, 9000f)
+            ?: readAaosFloat(AAOS_ENGINE_RPM)?.takeIf { it in 0f..9000f }
             ?: safeSensor(car, SENSOR_RPM, 0f, 9000f)
+        val odoRaw = safeSensor(car, SENSOR_ODO, 1f, 999999f)
 
         // 水温
         val coolantRaw = safeSensor(car, SENSOR_COOLANT_TEMP, -30f, 150f)
@@ -180,6 +185,7 @@ class VehicleBridge(private val context: Context) {
             brakePercent = brakeRaw ?: prev.brakePercent,
             accelPercent = accelRaw ?: prev.accelPercent,
             rangeKm = rangeRaw?.toInt() ?: prev.rangeKm,
+            odoKm = odoRaw?.toInt() ?: prev.odoKm,
             fuelPercent = pct,
             fuelLiters = liters,
             gear = gearStr,
@@ -321,6 +327,34 @@ class VehicleBridge(private val context: Context) {
             }.getOrElse { "读取异常" }
             sb.appendLine("• $name = $valStr")
         }
+        // 额外探测 ECARX getIntProperty 常见胎压/保养/机油区间（四轮 areaId）
+        val propHits = mutableListOf<String>()
+        val wheelAreas = intArrayOf(0, 1, 2, 4, 8, 0x10000000)
+        val extraPropRanges = listOf(
+            0x21100000..0x21102000 step 0x100,
+            0x21400000..0x21402000 step 0x100,
+            0x21700000..0x21701000 step 0x100
+        )
+        for (pr in extraPropRanges) {
+            for (pid in pr) {
+                for (area in wheelAreas) {
+                    val iv = runCatching { car.getIntProperty(pid, area) }.getOrNull()
+                    if (iv != null && iv != 0 && iv != -1 && iv != Integer.MIN_VALUE && iv != Integer.MAX_VALUE && iv in -500..50000) {
+                        val hex = String.format("0x%08X", pid)
+                        propHits.add("$hex[a=$area]=$iv")
+                        break
+                    }
+                }
+            }
+        }
+        if (propHits.isNotEmpty()) {
+            sb.appendLine()
+            sb.appendLine("【额外命中属性 ${propHits.size} 个】")
+            propHits.take(24).chunked(2).forEach { pair ->
+                sb.appendLine(pair.joinToString("  |  "))
+            }
+        }
+
         val aaosSpd = readAaosFloat(AAOS_PERF_VEHICLE_SPEED)
         val aaosRpm = readAaosFloat(AAOS_ENGINE_RPM)
         val aaosCool = readAaosFloat(AAOS_COOLANT_TEMP)
@@ -342,9 +376,9 @@ class VehicleBridge(private val context: Context) {
         if (car == null || !car.isConnected) return "ECARX 未连接，无法扫描实车传感器 ID"
 
         val ranges = listOf(
-            0x100000..0x102500 step 0x100,
-            0x200000..0x202000 step 0x100,
-            0x404000..0x405500 step 0x100
+            0x100000..0x105000 step 0x100,
+            0x200000..0x204000 step 0x100,
+            0x400000..0x407000 step 0x100
         )
         val hits = mutableListOf<String>()
         for (range in ranges) {
