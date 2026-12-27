@@ -1855,7 +1855,7 @@ private fun CockpitApp(
         }
     }
 
-    if (showPermissionCenter) {"
+    if (showPermissionCenter) {
         val dummyTick = permTick
         val a11yOk = dummyTick >= 0 && MediaNotificationStore.isAccessibilityEnabled(context)
         val notifyOk = dummyTick >= 0 && MediaNotificationStore.isNotificationAccessEnabled(context)
