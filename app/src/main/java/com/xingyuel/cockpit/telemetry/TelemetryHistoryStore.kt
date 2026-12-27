@@ -15,11 +15,11 @@ enum class CurveMetric(
     val defaultEnabled: Boolean
 ) {
     SPEED("speed", "车速", "km/h", 0f, 180f, 0xFF007AFF, true),
-    COOLANT("coolant", "水温", "°C", 40f, 120f, 0xFFFF9500, true),
+    COOLANT("coolant", "平均油耗", "L", 4f, 18f, 0xFFFF9500, false),
     TRAFFIC("traffic", "网络流量", "KB/s", 0f, 1500f, 0xFF5856D6, false),
     BRAKE("brake", "刹车强度", "%", 0f, 100f, 0xFFFF3B30, false),
     CABIN_TEMP("cabin", "室内温度", "°C", 0f, 45f, 0xFF34C759, false),
-    VOLTAGE("voltage", "电瓶电压", "V", 10f, 16f, 0xFF00B4D8, false),
+    VOLTAGE("voltage", "机油液位", "%", 0f, 100f, 0xFF00B4D8, false),
     RPM("rpm", "发动机转速", "RPM", 0f, 6500f, 0xFFAF52DE, false)
 }
 

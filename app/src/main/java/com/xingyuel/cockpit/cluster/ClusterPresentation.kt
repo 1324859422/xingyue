@@ -211,7 +211,7 @@ private class ClusterNativeView(context: Context) : View(context) {
         // 底部状态条（油量、续航、水温、室内温度）
         val fuelStr = "油量 ${snapshot.fuelPercent.toInt()}% (${String.format("%.1f", snapshot.fuelLiters)}L)"
         val rangeStr = snapshot.rangeKm?.let { "续航 ${it}km" } ?: ""
-        val coolStr = snapshot.coolantC?.let { "水温 ${it}°C" } ?: "水温 --"
+        val coolStr = snapshot.avgFuelL100?.let { "油耗 ${String.format("%.1f", it)}" } ?: "油耗 --"
         val inTempStr = snapshot.indoorTempC?.let { "车内 ${String.format("%.1f", it)}°C" } ?: ""
         val bottomLine = listOf(fuelStr, rangeStr, coolStr, inTempStr).filter { it.isNotEmpty() }.joinToString("   |   ")
 

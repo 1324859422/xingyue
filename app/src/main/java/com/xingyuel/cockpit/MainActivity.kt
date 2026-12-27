@@ -877,10 +877,10 @@ private fun CockpitApp(
                     ts = now.time,
                     speedKmh = curSpeed.toFloat(),
                     trafficKbps = trafficKbps,
-                    coolantC = (snapshot.coolantC ?: 0).toFloat(),
+                    coolantC = snapshot.avgFuelL100 ?: 0f,
                     brakePercent = brakePct,
                     cabinTempC = snapshot.indoorTempC ?: 0f,
-                    voltageV = snapshot.voltage ?: 0f,
+                    voltageV = (snapshot.oilLevelPct ?: 0).toFloat(),
                     rpm = (snapshot.rpm ?: 0).toFloat()
                 )
             )
@@ -1443,6 +1443,13 @@ private fun CockpitApp(
                             CockpitTab.PROFILE -> CarProfileScreen(
                                 palette = v8Palette,
                                 profile = carProfile,
+                                liveOdoKm = snapshot.odoKm,
+                                liveMaintKm = snapshot.maintKm,
+                                liveMaintDays = snapshot.maintDays,
+                                liveOilPct = snapshot.oilLevelPct,
+                                liveAvgFuel = snapshot.avgFuelL100,
+                                liveAccelPct = snapshot.accelPercent,
+                                liveAmbientC = snapshot.ambientTempC,
                                 onAddOdometer = { delta ->
                                     profileStore.saveOdometer(carProfile.odometerKm + delta)
                                     carProfile = profileStore.loadProfile()
@@ -2247,7 +2254,7 @@ private fun HomeScreenV9(
                 }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                     MiniBadge("车速 ${snapshot.speedKmh?.let { "${it}km/h" } ?: "--"}", ui.accentSoft, ui.accent, Modifier.weight(1f))
-                    MiniBadge("水温 ${snapshot.coolantC?.let { "${it}°C" } ?: "--"}", ui.bgCard, ui.textPrimary, Modifier.weight(1f))
+                    MiniBadge("机油 ${snapshot.oilLevelPct?.let { "${it}%" } ?: "--"}", ui.bgCard, ui.textPrimary, Modifier.weight(1f))
                     MiniBadge("挡位 ${snapshot.gear}", ui.bgCard, ui.textPrimary, Modifier.weight(0.75f))
                 }
             }

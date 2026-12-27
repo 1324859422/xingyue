@@ -748,7 +748,7 @@ fun V8TelemetryStrip(
         Triple("油量", "${snapshot.fuelPercent.toInt()}%", String.format("%.1fL", snapshot.fuelLiters)),
         Triple("转速", snapshot.rpm?.toString() ?: "--", "RPM"),
         Triple("刹车", snapshot.brakePercent?.let { "${it.toInt()}%" } ?: "--", "踏板"),
-        Triple("电压", snapshot.voltage?.let { String.format("%.1f", it) } ?: "--", "V")
+        Triple("油耗", snapshot.avgFuelL100?.let { String.format("%.1f", it) } ?: "--", "L/100")
     )
     val accentColors = listOf(palette.accent, palette.textPrimary, palette.danger, palette.green)
 
@@ -1218,11 +1218,19 @@ private fun QuickChipBtn(
 fun CarProfileScreen(
     palette: CockpitPalette,
     profile: CarProfileState,
+    liveOdoKm: Int? = null,
+    liveMaintKm: Int? = null,
+    liveMaintDays: Int? = null,
+    liveOilPct: Int? = null,
+    liveAvgFuel: Float? = null,
+    liveAccelPct: Float? = null,
+    liveAmbientC: Float? = null,
     onAddOdometer: (Int) -> Unit,
     onMarkMaintenanceDone: () -> Unit,
     onResetCountdowns: () -> Unit
 ) {
-    val kmLeft = (profile.nextMaintenanceKm - profile.odometerKm).coerceAtLeast(0)
+    val displayOdo = liveOdoKm ?: profile.odometerKm
+    val kmLeft = liveMaintKm ?: (profile.nextMaintenanceKm - displayOdo).coerceAtLeast(0)
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1251,8 +1259,8 @@ fun CarProfileScreen(
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             ProfileMetricBox(
                 title = "当前总里程",
-                value = "${profile.odometerKm} km",
-                sub = "行车自动累加",
+                value = "$displayOdo km",
+                sub = if (liveOdoKm != null) "实车 ECARX 直读" else "本地记录（待连实车）",
                 accent = palette.accent,
                 palette = palette,
                 modifier = Modifier.weight(1f)
@@ -1260,7 +1268,7 @@ fun CarProfileScreen(
             ProfileMetricBox(
                 title = "距下次保养",
                 value = "$kmLeft km",
-                sub = "目标 ${profile.nextMaintenanceKm} km",
+                sub = if (liveMaintDays != null) "剩余 ${liveMaintDays} 天 · 实车直读" else "目标 ${profile.nextMaintenanceKm} km",
                 accent = if (kmLeft <= 1000) palette.orange else palette.green,
                 palette = palette,
                 modifier = Modifier.weight(1f)
@@ -1278,6 +1286,41 @@ fun CarProfileScreen(
                 value = "${profile.insuranceDaysLeft} 天",
                 sub = "到期前 30 天提醒",
                 accent = palette.orange,
+                palette = palette,
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            ProfileMetricBox(
+                title = "平均油耗",
+                value = liveAvgFuel?.let { String.format("%.1f L", it) } ?: "--",
+                sub = "L/100km · 0x102400",
+                accent = palette.accent,
+                palette = palette,
+                modifier = Modifier.weight(1f)
+            )
+            ProfileMetricBox(
+                title = "机油液位",
+                value = liveOilPct?.let { "$it%" } ?: "--",
+                sub = "状态正常 · 0x102700",
+                accent = palette.green,
+                palette = palette,
+                modifier = Modifier.weight(1f)
+            )
+            ProfileMetricBox(
+                title = "油门开度",
+                value = liveAccelPct?.let { "${it.toInt()}%" } ?: "--",
+                sub = "实时踏板 · 0x101400",
+                accent = palette.orange,
+                palette = palette,
+                modifier = Modifier.weight(1f)
+            )
+            ProfileMetricBox(
+                title = "车外温度",
+                value = liveAmbientC?.let { String.format("%.1f°C", it) } ?: "--",
+                sub = "环境气温 · 0x100B00",
+                accent = palette.accent,
                 palette = palette,
                 modifier = Modifier.weight(1f)
             )

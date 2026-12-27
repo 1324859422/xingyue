@@ -166,7 +166,7 @@ fun ClusterDashboardView(
                 val fs = (9.5f * scale).coerceIn(7f, 12f).sp
                 Text("油量 ${String.format("%.0f", snapshot.fuelPercent)}% · ${String.format("%.1f", snapshot.fuelLiters)}L", color = skin.textPrimary, fontSize = fs, fontWeight = FontWeight.Medium)
                 Text("电压 ${snapshot.voltage?.let { String.format("%.1f", it) + "V" } ?: "--"}", color = skin.textPrimary, fontSize = fs, fontWeight = FontWeight.Medium)
-                Text("水温 ${snapshot.coolantC?.let { "${it}°C" } ?: "--"}", color = skin.textPrimary, fontSize = fs, fontWeight = FontWeight.Medium)
+                Text("油耗 ${snapshot.avgFuelL100?.let { String.format("%.1f", it) } ?: "--"}", color = skin.textPrimary, fontSize = fs, fontWeight = FontWeight.Medium)
                 Text("${snapshot.gear} 挡", color = if (customBitmap != null) Color(0xFF38BDF8) else skin.accent, fontSize = fs, fontWeight = FontWeight.Bold)
             }
         }
@@ -314,8 +314,8 @@ private fun SplitPlayfulLayout(skin: ClusterSkin, s: VehicleSnapshot, scale: Flo
             }
         }
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(s.voltage?.let { String.format("%.1f", it) + "V" } ?: "--", color = skin.secondary, fontSize = (24f * scale).coerceIn(12f, 36f).sp, fontWeight = FontWeight.Bold)
-            Text("电瓶电压", color = skin.textSecondary, fontSize = (9.5f * scale).coerceIn(7f, 12f).sp)
+            Text(s.oilLevelPct?.let { "${it}%" } ?: "--", color = skin.secondary, fontSize = (24f * scale).coerceIn(12f, 36f).sp, fontWeight = FontWeight.Bold)
+            Text("机油液位", color = skin.textSecondary, fontSize = (9.5f * scale).coerceIn(7f, 12f).sp)
         }
     }
 }
