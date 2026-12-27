@@ -324,8 +324,8 @@ class VehicleBridge(private val context: Context) {
         val aaosSpd = readAaosFloat(AAOS_PERF_VEHICLE_SPEED)
         val aaosRpm = readAaosFloat(AAOS_ENGINE_RPM)
         val aaosCool = readAaosFloat(AAOS_COOLANT_TEMP)
-        sb.appendLine("
-AAOS 兜底通道：")
+        sb.appendLine()
+        sb.appendLine("AAOS 兜底通道：")
         sb.appendLine("• 车速(m/s) = ${aaosSpd ?: "无"}")
         sb.appendLine("• 转速(RPM) = ${aaosRpm ?: "无"}")
         sb.appendLine("• 水温(°C) = ${aaosCool ?: "无"}")

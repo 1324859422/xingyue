@@ -242,7 +242,7 @@ class LocalAdbClient(context: Context) {
             cur.contains(full) -> cur
             else -> "$cur:$full"
         }
-        return execShell("settings put secure enabled_accessibility_services "$next" && settings put secure accessibility_enabled 1").ok
+        return execShell("settings put secure enabled_accessibility_services '$next' && settings put secure accessibility_enabled 1").ok
     }
 
     suspend fun grantNotificationListener(pkg: String, serviceClass: String): Boolean {
@@ -254,7 +254,7 @@ class LocalAdbClient(context: Context) {
             cur.contains(full) -> cur
             else -> "$cur:$full"
         }
-        return execShell("settings put secure enabled_notification_listeners "$next"").ok
+        return execShell("settings put secure enabled_notification_listeners '$next'").ok
     }
 
     suspend fun setDefaultHomeActivity(pkg: String, activityClass: String): Boolean {
