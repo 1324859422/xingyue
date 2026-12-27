@@ -6,6 +6,7 @@ import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.ToneGenerator
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 
 enum class SoundEvent(val id: String, val label: String, val fileBase: String, val defaultTone: Int) {
     GEAR_D("gear_d", "挂入 D 挡", "D", ToneGenerator.TONE_PROP_ACK),
@@ -19,15 +20,20 @@ enum class SoundEvent(val id: String, val label: String, val fileBase: String, v
 }
 
 /**
- * 换挡、开关门与启动自定义提示音引擎：
- * 1. 优先读取 /sdcard/XingyueL/Sound/ 下的自定义 mp3 / wav / ogg
- * 2. 若未放入自定义音频，自动使用内置清脆提示音，开机即可直接试听与使用
- * 3. 支持车门未关定时提醒秒数设置（5~15秒）与导航/媒体双通道切换
+ * 换挡、开关门与启动自定义提示音引擎（V10.3 流畅版）：
+ * - 自定义音频扫描结果做内存缓存 + 后台刷新，彻底杜绝进入「音效提示」页面卡顿！
+ * - 复用 ToneGenerator 单例，杜绝连续点击试听泄漏底层音频句柄。
  */
 class CustomSoundManager(context: Context) {
     private val appCtx = context.applicationContext
     private val prefs = appCtx.getSharedPreferences("xyl_sound_prefs", Context.MODE_PRIVATE)
     private var mediaPlayer: MediaPlayer? = null
+    private var toneGenNav: ToneGenerator? = null
+    private var toneGenMusic: ToneGenerator? = null
+
+    private val fileCache = ConcurrentHashMap<SoundEvent, String>()
+    @Volatile
+    private var cacheInitialized = false
 
     var masterEnabled: Boolean
         get() = prefs.getBoolean("master_enabled", true)
@@ -60,25 +66,44 @@ class CustomSoundManager(context: Context) {
         }
     }
 
-    fun findCustomFile(event: SoundEvent): File? {
+    /** 后台线程扫描一次音频目录，更新内存缓存 */
+    fun refreshFileCache() {
         val dirs = listOfNotNull(
             File("/sdcard/XingyueL/Sound"),
-            appCtx.getExternalFilesDir("Sound"),
+            runCatching { appCtx.getExternalFilesDir("Sound") }.getOrNull(),
             File(appCtx.filesDir, "Sound")
         )
-        for (dir in dirs) {
-            for (ext in listOf("mp3", "wav", "ogg")) {
-                val f = File(dir, "${event.fileBase}.$ext")
-                if (f.exists() && f.length() > 100) return f
+        for (ev in SoundEvent.values()) {
+            var foundPath = ""
+            for (dir in dirs) {
+                if (!dir.exists()) continue
+                for (ext in listOf("mp3", "wav", "ogg")) {
+                    val f = File(dir, "${ev.fileBase}.$ext")
+                    if (f.exists() && f.length() > 100) {
+                        foundPath = f.absolutePath
+                        break
+                    }
+                }
+                if (foundPath.isNotEmpty()) break
             }
+            fileCache[ev] = foundPath
         }
-        return null
+        cacheInitialized = true
+    }
+
+    /** O(1) 内存读取缓存结果，UI 线程零磁盘 I/O，丝滑不卡顿 */
+    fun findCustomFile(event: SoundEvent): File? {
+        if (!cacheInitialized) {
+            return null
+        }
+        val path = fileCache[event].orEmpty()
+        return if (path.isNotEmpty()) File(path) else null
     }
 
     fun play(event: SoundEvent, forcePreview: Boolean = false) {
         if (!forcePreview && (!masterEnabled || !isEventEnabled(event))) return
         val custom = findCustomFile(event)
-        if (custom != null) {
+        if (custom != null && custom.exists()) {
             playFile(custom)
         } else {
             playBuiltInTone(event.defaultTone)
@@ -110,8 +135,11 @@ class CustomSoundManager(context: Context) {
 
     private fun playBuiltInTone(tone: Int) {
         runCatching {
-            val stream = if (useNavChannel) AudioManager.STREAM_NOTIFICATION else AudioManager.STREAM_MUSIC
-            val tg = ToneGenerator(stream, 85)
+            val tg = if (useNavChannel) {
+                toneGenNav ?: ToneGenerator(AudioManager.STREAM_NOTIFICATION, 85).also { toneGenNav = it }
+            } else {
+                toneGenMusic ?: ToneGenerator(AudioManager.STREAM_MUSIC, 85).also { toneGenMusic = it }
+            }
             tg.startTone(tone, 200)
         }
     }
@@ -119,5 +147,9 @@ class CustomSoundManager(context: Context) {
     fun release() {
         runCatching { mediaPlayer?.release() }
         mediaPlayer = null
+        runCatching { toneGenNav?.release() }
+        toneGenNav = null
+        runCatching { toneGenMusic?.release() }
+        toneGenMusic = null
     }
 }

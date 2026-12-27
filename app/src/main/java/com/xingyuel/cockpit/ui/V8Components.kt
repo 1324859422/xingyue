@@ -91,12 +91,12 @@ fun UiStylePickerButton(
         ) {
             Column(
                 modifier = Modifier
-                    .fillMaxWidth(0.78f)
+                    .fillMaxWidth(0.86f)
                     .clip(RoundedCornerShape(24.dp))
                     .background(palette.modalBg)
-                    .border(1.dp, palette.border, RoundedCornerShape(24.dp))
-                    .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                    .border(1.5.dp, palette.border, RoundedCornerShape(24.dp))
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -106,13 +106,13 @@ fun UiStylePickerButton(
                     Column {
                         Text(
                             text = "选择整车 UI 主题风格",
-                            fontSize = 17.sp,
+                            fontSize = 18.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = palette.modalTextPrimary
                         )
                         Text(
-                            text = "居中大卡片直观预览色彩氛围，点选即刻切换并自动记忆",
-                            fontSize = 11.sp,
+                            text = "点选任意卡片即刻切换并自动保存",
+                            fontSize = 12.sp,
                             color = palette.modalTextSecondary
                         )
                     }
@@ -121,124 +121,98 @@ fun UiStylePickerButton(
                             .clip(RoundedCornerShape(999.dp))
                             .background(palette.danger)
                             .bubbleClickable { dialogOpen = false }
-                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                            .padding(horizontal = 18.dp, vertical = 8.dp)
                     ) {
-                        Text("关闭 ✕", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                        Text("关闭 ✕", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White)
                     }
                 }
 
+                // 4+3 均衡宽屏网格：一屏完整展示全部 7 套主题，不拉伸、不滚动、文字大而清晰
+                val row1 = CockpitUiStyle.entries.take(4)
+                val row2 = CockpitUiStyle.entries.drop(4)
                 Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 360.dp)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    CockpitUiStyle.entries.chunked(3).forEach { rowItems ->
+                    listOf(row1, row2).forEachIndexed { rowIdx, rowItems ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
+                            if (rowIdx == 1 && rowItems.size == 3) {
+                                Spacer(modifier = Modifier.weight(0.5f))
+                            }
                             rowItems.forEach { style ->
                                 val selected = style == currentStyle
                                 val previewPal = remember(style, palette.isDark) { resolveCockpitPalette(style, palette.isDark) }
                                 Column(
                                     modifier = Modifier
                                         .weight(1f)
-                                        .clip(RoundedCornerShape(16.dp))
+                                        .clip(RoundedCornerShape(18.dp))
                                         .background(palette.modalItemBg)
                                         .border(
-                                            width = if (selected) 2.5.dp else 1.dp,
+                                            width = if (selected) 3.dp else 1.2.dp,
                                             color = if (selected) previewPal.accent else palette.border,
-                                            shape = RoundedCornerShape(16.dp)
+                                            shape = RoundedCornerShape(18.dp)
                                         )
                                         .bubbleClickable {
                                             dialogOpen = false
                                             onSelectStyle(style)
                                         }
-                                        .padding(9.dp),
-                                    verticalArrangement = Arrangement.spacedBy(7.dp)
+                                        .padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    // 迷你主题真实色卡预览
+                                    // 比例协调的大色卡预览（主背景渐变 + 媒体卡质感 + 三色圆点）
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .height(64.dp)
-                                            .clip(RoundedCornerShape(11.dp))
-                                            .background(previewPal.bgBrush)
-                                            .border(1.dp, previewPal.border, RoundedCornerShape(11.dp))
-                                            .padding(7.dp)
+                                            .height(74.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(previewPal.mediaCardBrush)
+                                            .border(1.dp, previewPal.border, RoundedCornerShape(12.dp))
+                                            .padding(10.dp)
                                     ) {
                                         Row(
-                                            modifier = Modifier.fillMaxSize(),
-                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                            modifier = Modifier.align(Alignment.BottomStart),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .width(18.dp)
-                                                    .fillMaxHeight()
-                                                    .clip(RoundedCornerShape(5.dp))
-                                                    .background(previewPal.navActiveBg)
-                                            )
-                                            Column(
-                                                modifier = Modifier.weight(1f).fillMaxHeight(),
-                                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                                            ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .weight(1f)
-                                                        .clip(RoundedCornerShape(5.dp))
-                                                        .background(previewPal.mediaCardBrush)
-                                                )
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth().height(12.dp),
-                                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
-                                                ) {
-                                                    Box(modifier = Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(3.dp)).background(previewPal.accent))
-                                                    Box(modifier = Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(3.dp)).background(previewPal.green))
-                                                    Box(modifier = Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(3.dp)).background(previewPal.orange))
-                                                }
-                                            }
+                                            Box(modifier = Modifier.size(14.dp).clip(CircleShape).background(previewPal.accent).border(1.dp, Color.White.copy(alpha = 0.7f), CircleShape))
+                                            Box(modifier = Modifier.size(14.dp).clip(CircleShape).background(previewPal.green).border(1.dp, Color.White.copy(alpha = 0.7f), CircleShape))
+                                            Box(modifier = Modifier.size(14.dp).clip(CircleShape).background(previewPal.orange).border(1.dp, Color.White.copy(alpha = 0.7f), CircleShape))
                                         }
                                         if (selected) {
                                             Box(
                                                 modifier = Modifier
                                                     .align(Alignment.TopEnd)
                                                     .clip(RoundedCornerShape(50))
-                                                    .background(previewPal.accent)
-                                                    .padding(horizontal = 6.dp, vertical = 1.dp)
+                                                    .background(Color.White)
+                                                    .padding(horizontal = 8.dp, vertical = 2.dp)
                                             ) {
-                                                Text("当前", color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                                                Text("✓ 当前", color = previewPal.accent, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
                                             }
                                         }
                                     }
 
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = style.label,
-                                                fontSize = 13.sp,
-                                                fontWeight = FontWeight.ExtraBold,
-                                                color = palette.modalTextPrimary,
-                                                maxLines = 1
-                                            )
-                                            Text(
-                                                text = style.subtitle,
-                                                fontSize = 10.sp,
-                                                color = palette.modalTextSecondary,
-                                                maxLines = 1
-                                            )
-                                        }
+                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = style.label,
+                                            fontSize = 14.5.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = palette.modalTextPrimary,
+                                            maxLines = 1
+                                        )
+                                        Text(
+                                            text = style.subtitle,
+                                            fontSize = 11.sp,
+                                            color = palette.modalTextSecondary,
+                                            maxLines = 1
+                                        )
                                     }
                                 }
                             }
-                            repeat(3 - rowItems.size) {
-                                Spacer(modifier = Modifier.weight(1f))
+                            if (rowIdx == 1 && rowItems.size == 3) {
+                                Spacer(modifier = Modifier.weight(0.5f))
                             }
                         }
                     }

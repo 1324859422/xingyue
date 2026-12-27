@@ -510,6 +510,7 @@ private fun CockpitApp(
     var showPermissionCenter by remember { mutableStateOf(false) }
     var permTick by remember { mutableStateOf(0) }
     var sensorProbeText by remember { mutableStateOf<String?>(null) }
+    var cachedSensorScan by remember { mutableStateOf("") }
     var winterSceneActive by remember { mutableStateOf(false) }
     var summerSceneActive by remember { mutableStateOf(false) }
     var trunkLastCmdText by remember { mutableStateOf("") }
@@ -627,6 +628,44 @@ private fun CockpitApp(
     var prevGear by remember { mutableStateOf(snapshot.gear) }
     var prevBytes by remember { mutableStateOf(TrafficStats.getTotalRxBytes() + TrafficStats.getTotalTxBytes()) }
 
+    fun autoRepairPermissionsViaAdb() {
+        scope.launch {
+            var fixedCount = 0
+            if (!MediaNotificationStore.isAccessibilityEnabled(context)) {
+                onToast("正在修复：无障碍服务...")
+                if (adbClient.grantAccessibilityService(context.packageName, "com.xingyuel.cockpit.bridge.CockpitAccessibilityService")) {
+                    fixedCount++
+                }
+                delay(280)
+            }
+            if (!MediaNotificationStore.isNotificationAccessEnabled(context)) {
+                onToast("正在修复：通知使用权（歌词+控歌）...")
+                if (adbClient.grantNotificationListener(context.packageName, "com.xingyuel.cockpit.bridge.CockpitNotificationListener")) {
+                    fixedCount++
+                }
+                delay(280)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(context)) {
+                onToast("正在修复：悬浮窗权限...")
+                if (adbClient.grantOverlayPermission(context.packageName)) {
+                    fixedCount++
+                }
+                delay(280)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.System.canWrite(context)) {
+                onToast("正在修复：修改系统设置（亮度）...")
+                if (adbClient.grantWriteSettings(context.packageName)) {
+                    fixedCount++
+                }
+                delay(280)
+            }
+            permTick++
+            if (fixedCount > 0) {
+                onToast("✅ 已自动修复 $fixedCount 项车机权限")
+            }
+        }
+    }
+
     fun connectLocalAdb(silent: Boolean = false) {
         if (adbBusy) return
         adbBusy = true
@@ -636,8 +675,11 @@ private fun CockpitApp(
             adbConnected = ok
             adbStatusText = adbClient.statusText
             adbBusy = false
-            if (!silent) {
-                onToast(if (ok) "本机 ADB 已连上！全局亮度与系统工具已解锁" else adbStatusText)
+            if (ok) {
+                if (!silent) onToast("本机 ADB 已连上！正在自动检查权限...")
+                autoRepairPermissionsViaAdb()
+            } else if (!silent) {
+                onToast(adbStatusText)
             }
         }
     }
@@ -725,6 +767,11 @@ private fun CockpitApp(
     LaunchedEffect(Unit) {
         soundManager.play(SoundEvent.STARTUP)
         connectLocalAdb(silent = true)
+        if (onBridge.isConnected) {
+            cachedSensorScan = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                onBridge.scanRealCarSensorIds()
+            }
+        }
     }
 
     // 1 秒实车传感器 + 换挡音效 + 温控自动化 + 网速采样循环
@@ -1498,7 +1545,16 @@ private fun CockpitApp(
                                     }
                                 },
                                 onOpenPermissionCenter = { showPermissionCenter = true },
-                                onProbeSensors = { sensorProbeText = onBridge.probeRealCarSensors() },
+                                onProbeSensors = {
+                                    sensorProbeText = cachedSensorScan.ifBlank { "正在扫描实车传感器 ID..." }
+                                    scope.launch {
+                                        val res = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                            onBridge.scanRealCarSensorIds()
+                                        }
+                                        cachedSensorScan = res
+                                        if (sensorProbeText != null) sensorProbeText = res
+                                    }
+                                },
                                 onDisconnectObd = {
                                     obdJob?.cancel()
                                     obdJob = null
@@ -1641,7 +1697,22 @@ private fun CockpitApp(
                     fontSize = 11.5.sp,
                     modifier = Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState())
                 )
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    OutlinedButton(
+                        onClick = {
+                            sensorProbeText = "正在重新扫描实车传感器 ID..."
+                            scope.launch {
+                                val res = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    onBridge.scanRealCarSensorIds()
+                                }
+                                cachedSensorScan = res
+                                sensorProbeText = res
+                            }
+                        },
+                        shape = RoundedCornerShape(50)
+                    ) {
+                        Text("重新扫描", color = v8Palette.modalTextPrimary)
+                    }
                     Button(onClick = { sensorProbeText = null }, shape = RoundedCornerShape(50)) {
                         Text("关闭")
                     }
@@ -2568,6 +2639,14 @@ private fun SoundSettingsScreen(
     ui: UiPalette
 ) {
     val refreshKey = version
+    var fileCacheTick by remember { mutableStateOf(0) }
+    LaunchedEffect(refreshKey) {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            soundManager.refreshFileCache()
+        }
+        fileCacheTick++
+    }
+    val _cacheTick = fileCacheTick
     Row(modifier = Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Column(
             modifier = Modifier
@@ -2586,7 +2665,7 @@ private fun SoundSettingsScreen(
             }
             SoundEvent.values().forEach { ev ->
                 val enabled = soundManager.isEventEnabled(ev)
-                val custom = soundManager.findCustomFile(ev)
+                val custom = remember(ev, _cacheTick) { soundManager.findCustomFile(ev) }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()

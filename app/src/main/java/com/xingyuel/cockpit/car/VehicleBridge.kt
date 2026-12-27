@@ -332,6 +332,57 @@ class VehicleBridge(private val context: Context) {
         return sb.toString().trim()
     }
 
+
+    /**
+     * 后台全量扫描星越L ECARX / OneOS 私有传感器 ID（仅在 IO 线程调用，不卡界面）
+     * 自动过滤无效值（0、NaN、Infinity），并把命中结果保存到 /sdcard/XingyueL/sensor_scan.txt
+     */
+    fun scanRealCarSensorIds(): String {
+        val car = glyCar
+        if (car == null || !car.isConnected) return "ECARX 未连接，无法扫描实车传感器 ID"
+
+        val ranges = listOf(
+            0x100000..0x102500 step 0x100,
+            0x200000..0x202000 step 0x100,
+            0x404000..0x405500 step 0x100
+        )
+        val hits = mutableListOf<String>()
+        for (range in ranges) {
+            for (id in range) {
+                val f = runCatching { car.getSensorValue(id) }.getOrNull()
+                if (f != null && !f.isNaN() && !f.isInfinite() && f != 0f && f > -500f && f < 999999f) {
+                    val hex = String.format("0x%06X", id)
+                    val valStr = if (f % 1f == 0f) String.format("%.0f", f) else String.format("%.2f", f)
+                    hits.add("$hex = $valStr")
+                }
+            }
+        }
+        val sb = StringBuilder()
+        sb.appendLine("【已扫到 ${hits.size} 个有效实车数值】")
+        if (hits.isEmpty()) {
+            sb.appendLine("暂未扫到非零值（请确认已通电/挂P挡怠速后再点重新扫描）")
+        } else {
+            hits.chunked(2).forEach { pair ->
+                sb.appendLine(pair.joinToString("   |   "))
+            }
+        }
+        val aaosSpd = readAaosFloat(AAOS_PERF_VEHICLE_SPEED)
+        val aaosRpm = readAaosFloat(AAOS_ENGINE_RPM)
+        val aaosCool = readAaosFloat(AAOS_COOLANT_TEMP)
+        sb.appendLine()
+        sb.appendLine("【AAOS 兜底通道】")
+        sb.appendLine("车速=${aaosSpd ?: "无"}  转速=${aaosRpm ?: "无"}  水温=${aaosCool ?: "无"}")
+
+        val report = sb.toString().trim()
+        // 顺手保存一份到车机存储方便导出
+        runCatching {
+            val dir = java.io.File("/sdcard/XingyueL")
+            dir.mkdirs()
+            java.io.File(dir, "sensor_scan.txt").writeText(report)
+        }
+        return report
+    }
+
     fun release() {
         glyCar = null
         aaosPropManager = null

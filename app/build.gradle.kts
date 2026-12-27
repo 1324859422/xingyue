@@ -11,8 +11,8 @@ android {
         applicationId = "com.xingyuel.cockpit"
         minSdk = 28
         targetSdk = 36
-        versionCode = 13
-        versionName = "10.0.0"
+        versionCode = 17
+        versionName = "10.6.0"
     }
 
     signingConfigs {
