@@ -37,30 +37,6 @@ object ClusterSkinCatalog {
 
     val builtInSkins: List<ClusterSkin> = listOf(
         ClusterSkin(
-            id = "pop_art_dual",
-            title = "炫彩双圆 · 歌词表盘",
-            subtitle = "撞色动态过场 + 精细双圆指针 + 居中歌词（不挡原厂）",
-            style = ClusterLayoutStyle.POINTER_DIAL,
-            bgStart = Color(0xFFFFFBEB),
-            bgEnd = Color(0xFFFDF2F8),
-            accent = Color(0xFFF59E0B),
-            secondary = Color(0xFFEC4899),
-            textPrimary = Color(0xFF1F2937),
-            textSecondary = Color(0xFF6B7280)
-        ),
-        ClusterSkin(
-            id = "mecha_gundam_hud",
-            title = "机甲蓝白 · 律动声浪",
-            subtitle = "机甲斜切开场 + 左右能量条 + 歌词声浪（不挡原厂）",
-            style = ClusterLayoutStyle.MECHA_WHITE,
-            bgStart = Color(0xFFF8FAFC),
-            bgEnd = Color(0xFFE0F2FE),
-            accent = Color(0xFF0284C7),
-            secondary = Color(0xFF2563EB),
-            textPrimary = Color(0xFF0F172A),
-            textSecondary = Color(0xFF475569)
-        ),
-        ClusterSkin(
             id = "cyber_step_dark",
             title = "阶梯赛博黑",
             subtitle = "深黑底 + 银白/竞速红 · 不刺眼",
@@ -107,66 +83,6 @@ object ClusterSkinCatalog {
             secondary = Color(0xFF34D399),
             textPrimary = Color(0xFFECFEFF),
             textSecondary = Color(0xFF67E8F9)
-        ),
-        ClusterSkin(
-            id = "apple_clean",
-            title = "苹果清新白",
-            subtitle = "类似 CarPlay 极简磨砂 · 通透不刺眼",
-            style = ClusterLayoutStyle.APPLE_CLEAN,
-            bgStart = Color(0xFFF5F5F7),
-            bgEnd = Color(0xFFE9EFF6),
-            accent = Color(0xFF007AFF),
-            secondary = Color(0xFF34C759),
-            textPrimary = Color(0xFF1D1D1F),
-            textSecondary = Color(0xFF6E6E73)
-        ),
-        ClusterSkin(
-            id = "pointer_classic",
-            title = "经典双指针",
-            subtitle = "机械指针 + 原厂安全区透明镂空参考",
-            style = ClusterLayoutStyle.POINTER_DIAL,
-            bgStart = Color(0xFFFFFFFF),
-            bgEnd = Color(0xFFF1F5F9),
-            accent = Color(0xFFFF3B30),
-            secondary = Color(0xFF007AFF),
-            textPrimary = Color(0xFF1D1D1F),
-            textSecondary = Color(0xFF6E6E73)
-        ),
-        ClusterSkin(
-            id = "mecha_ice",
-            title = "冰蓝机甲 HUD",
-            subtitle = "白底冰蓝斜切能量条 · 科技清新",
-            style = ClusterLayoutStyle.MECHA_WHITE,
-            bgStart = Color(0xFFF0F9FF),
-            bgEnd = Color(0xFFDBEAFE),
-            accent = Color(0xFF007AFF),
-            secondary = Color(0xFFFF5E3A),
-            textPrimary = Color(0xFF0F172A),
-            textSecondary = Color(0xFF475569)
-        ),
-        ClusterSkin(
-            id = "sunny_sky",
-            title = "晴空草地风",
-            subtitle = "柔和天蓝浅绿 · 轻盈大数字",
-            style = ClusterLayoutStyle.SUNNY_MINIMAL,
-            bgStart = Color(0xFFE0F2FE),
-            bgEnd = Color(0xFFDCFCE7),
-            accent = Color(0xFF0284C7),
-            secondary = Color(0xFF16A34A),
-            textPrimary = Color(0xFF0F172A),
-            textSecondary = Color(0xFF475569)
-        ),
-        ClusterSkin(
-            id = "pastel_split",
-            title = "马卡龙双色",
-            subtitle = "奶油黄粉撞色 · 活力分屏风格",
-            style = ClusterLayoutStyle.SPLIT_PLAYFUL,
-            bgStart = Color(0xFFFEF08A),
-            bgEnd = Color(0xFFFBCFE8),
-            accent = Color(0xFFEA580C),
-            secondary = Color(0xFFDB2777),
-            textPrimary = Color(0xFF1C1917),
-            textSecondary = Color(0xFF57534E)
         )
     )
 

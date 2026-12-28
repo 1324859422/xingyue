@@ -12,6 +12,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
+import android.view.animation.LinearInterpolator
 import androidx.compose.ui.graphics.toArgb
 import com.xingyuel.cockpit.bridge.MediaNotificationStore
 import com.xingyuel.cockpit.car.VehicleSnapshot
@@ -164,6 +165,8 @@ class ClusterNativeView(context: Context) : View(context) {
     // 柔和声浪律动相位
     private var eqPhase: Float = 0f
     private var eqAnimator: ValueAnimator? = null
+    // V14.6.2 缩略图静止模式：外层列表卡片渲染与实车 1:1 相同的画面但不跑循环动画，零掉帧省电
+    var animateLoop: Boolean = true
 
     // V14.4.1 长按 3 秒自动退出当前投射（#0 中控 / #3 副驾等触控屏直接长按画面任意位置即可）
     var onLongPressExit: (() -> Unit)? = null
@@ -189,7 +192,7 @@ class ClusterNativeView(context: Context) : View(context) {
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        startEqLoop()
+        if (animateLoop) startEqLoop()
     }
 
     override fun onDetachedFromWindow() {
@@ -225,8 +228,9 @@ class ClusterNativeView(context: Context) : View(context) {
         introAnimator?.cancel()
         introProgress = 0f
         introAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 2400L
-            interpolator = DecelerateInterpolator(1.25f)
+            // V14.7.4 改用线性插值 + 4200ms：避免减速曲线把前 78% 开场压缩进 0.7 秒一闪而过
+            duration = 4200L
+            interpolator = LinearInterpolator()
             addUpdateListener {
                 introProgress = it.animatedValue as Float
                 postInvalidateOnAnimation()
@@ -304,7 +308,7 @@ class ClusterNativeView(context: Context) : View(context) {
 
         // V14.5.0 按实车 1920x720 (8:3) 仪表画幅绘制，彻底解决 Mode 3/4 比例拉伸/裁剪问题
         canvas.drawColor(Color.BLACK)
-        val isTallClusterSurface = (fullW / fullH) < 2.2f
+        val isTallClusterSurface = fullW >= 1600f && fullH >= 900f && (fullW / fullH) < 2.2f
         val drawH = if (isTallClusterSurface && ClusterOverlayConfig.cropMode != 2) {
             (fullW * (720f / 1920f)).coerceAtMost(fullH)
         } else {
@@ -878,9 +882,9 @@ class ClusterNativeView(context: Context) : View(context) {
         flipRight: Boolean
     ) {
         val segCount = 18
-        val gap = 4f
+        val gap = (barW * 0.012f).coerceAtLeast(1.2f)
         val segW = (barW - gap * (segCount - 1)) / segCount
-        val skew = if (flipRight) -8f else 8f
+        val skew = (barH * 0.18f) * (if (flipRight) -1f else 1f)
         val activeSegs = (segCount * progress).toInt().coerceIn(0, segCount)
 
         for (i in 0 until segCount) {
@@ -925,21 +929,21 @@ class ClusterNativeView(context: Context) : View(context) {
         // 歌曲名小标题
         textPaint.color = secondary
         textPaint.typeface = Typeface.DEFAULT_BOLD
-        textPaint.textSize = (stageH * 0.095f).coerceIn(18f, 30f)
+        textPaint.textSize = (stageH * 0.095f).coerceIn(6f, 30f)
         canvas.drawText(clipText(titleLine, 22), cx, topY + stageH * 0.16f, textPaint)
 
         // 上一句淡色歌词
         if (prevLine.isNotBlank()) {
             textPaint.color = Color.argb(150, Color.red(secondary), Color.green(secondary), Color.blue(secondary))
             textPaint.typeface = Typeface.DEFAULT
-            textPaint.textSize = (stageH * 0.085f).coerceIn(16f, 26f)
+            textPaint.textSize = (stageH * 0.085f).coerceIn(5.5f, 26f)
             canvas.drawText(clipText(prevLine, 24), cx, topY + stageH * 0.34f, textPaint)
         }
 
         // 当前高亮大号歌词
         textPaint.color = accent
         textPaint.typeface = Typeface.DEFAULT_BOLD
-        textPaint.textSize = (stageH * 0.135f).coerceIn(24f, 40f)
+        textPaint.textSize = (stageH * 0.135f).coerceIn(8f, 40f)
         canvas.drawText(clipText(currLine, 20), cx, topY + stageH * 0.54f, textPaint)
 
         // 底部动态音频律动声浪柱（24 根柱子柔和跳动）
@@ -959,7 +963,7 @@ class ClusterNativeView(context: Context) : View(context) {
                 } else {
                     0.22f
                 }
-                val bh = (maxBarH * centerWeight * wave).coerceAtLeast(5f)
+                val bh = (maxBarH * centerWeight * (if (animateLoop) wave else (0.35f + 0.55f * abs(sin(i * 0.55))))).coerceAtLeast(2f)
                 val bx = startX + i * step
                 fillPaint.color = Color.argb(
                     (130 + 115 * centerWeight).toInt().coerceIn(80, 245),

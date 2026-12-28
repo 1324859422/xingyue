@@ -631,6 +631,67 @@ class VehicleBridge(private val context: Context) {
         }.getOrDefault(false)
     }
 
+    /** V14.7.2 反射获取原生 ECARX ICarFunction 对象 */
+    private fun getEcarxCarFunction(): Any? {
+        val car = glyCar ?: return null
+        return runCatching {
+            car.javaClass.declaredFields.firstOrNull {
+                it.type.name.contains("ICarFunction") || it.name.contains("function", ignoreCase = true)
+            }?.apply { isAccessible = true }?.get(car)
+                ?: car.javaClass.methods.firstOrNull { it.name == "getICarFunction" }?.invoke(car)
+        }.getOrNull()
+    }
+
+    /** V14.7.2 反射调用 ICarFunction.setFunctionValue / setCustomizeFunctionValue 写入整数挡位（用于空调风量等） */
+    private fun tryEcarxFunctionWriteInt(propId: Int, areaId: Int, value: Int): Boolean {
+        val fn = getEcarxCarFunction() ?: return false
+        val methods = fn.javaClass.methods
+        if (areaId == 0) {
+            val m2 = methods.firstOrNull {
+                it.name == "setFunctionValue" && it.parameterTypes.size == 2 &&
+                    it.parameterTypes[0] == Int::class.javaPrimitiveType &&
+                    it.parameterTypes[1] == Int::class.javaPrimitiveType
+            }
+            if (m2 != null) {
+                val r = runCatching { m2.invoke(fn, propId, value) }.getOrNull()
+                if (r == true || (r == null && m2.returnType == Void.TYPE)) return true
+            }
+        }
+        for (mName in arrayOf("setFunctionValue", "setCustomizeFunctionValue")) {
+            val m3 = methods.firstOrNull {
+                it.name == mName && it.parameterTypes.size == 3 &&
+                    it.parameterTypes[0] == Int::class.javaPrimitiveType &&
+                    it.parameterTypes[1] == Int::class.javaPrimitiveType &&
+                    it.parameterTypes[2] == Int::class.javaPrimitiveType
+            } ?: continue
+            val r = runCatching { m3.invoke(fn, propId, areaId, value) }.getOrNull()
+            if (r == true) return true
+        }
+        return false
+    }
+
+    /** V14.7.2 反射调用 ICarFunction.getFunctionValue 读取整数挡位（风量同步兜底） */
+    private fun tryEcarxFunctionReadInt(propId: Int, areaId: Int): Int? {
+        val fn = getEcarxCarFunction() ?: return null
+        val methods = fn.javaClass.methods
+        val m = if (areaId == 0) {
+            methods.firstOrNull {
+                it.name == "getFunctionValue" && it.parameterTypes.size == 1 &&
+                    it.parameterTypes[0] == Int::class.javaPrimitiveType
+            }
+        } else {
+            methods.firstOrNull {
+                it.name == "getFunctionValue" && it.parameterTypes.size == 2 &&
+                    it.parameterTypes[0] == Int::class.javaPrimitiveType &&
+                    it.parameterTypes[1] == Int::class.javaPrimitiveType
+            }
+        } ?: return null
+        val r = runCatching {
+            if (areaId == 0) m.invoke(fn, propId) else m.invoke(fn, propId, areaId)
+        }.getOrNull()
+        return (r as? Int)?.takeIf { !CarProperties.isUnavailable(it) && it >= 0 }
+    }
+
     /** V14.3 进入车控界面时读取实车空调当前真实状态，让按钮立即同步车内状态 */
     fun readHvacLiveState(): HvacLiveState {
         val car = glyCar ?: return HvacLiveState()
@@ -663,9 +724,11 @@ class VehicleBridge(private val context: Context) {
             }
         }
 
-        val fanRaw = listOf(0, 1, 0x10000000).firstNotNullOfOrNull { a ->
+        val fanAreas = listOf(0x10000000, 0x80000000.toInt(), 0, 1, 5, 4)
+        val fanRaw = fanAreas.firstNotNullOfOrNull { a ->
             runCatching { car.getIntProperty(CarProperties.HVAC_FUNC_FAN_SPEED, a) }.getOrNull()
                 ?.takeIf { !CarProperties.isUnavailable(it) && it >= 0 }
+                ?: tryEcarxFunctionReadInt(CarProperties.HVAC_FUNC_FAN_SPEED, a)
         }
         val fanLv = when {
             fanRaw == null -> null
@@ -761,23 +824,40 @@ class VehicleBridge(private val context: Context) {
         return ok to if (ok) "已同步副驾至 ${String.format("%.1f°C", driverTempC)}" else "已同步至 ${String.format("%.1f°C", driverTempC)} · $tMsg"
     }
 
-    /** V14.1 精确编码风量挡位：自动尝试枚举值 0x10020101..09 与整数 1..9 及多种 areaId */
+    /** V14.7.2 精确控制风量挡位：同时尝试 ICarFunction.setFunctionValue / setCustomizeFunctionValue 与 setIntProperty，覆盖全区域与枚举/整数值 */
     fun setHvacFanLevel(level: Int): Pair<Boolean, String> {
         ApiCallTracker.markCalled("ecarx_hvac_main")
         val car = glyCar ?: return false to "未连接实车 ECARX（已模拟更新界面）"
-        val encoded = if (level <= 0) 0 else CarProperties.HVAC_FUNC_FAN_SPEED or level.coerceIn(1, 9)
-        val vals = if (level <= 0) intArrayOf(0) else intArrayOf(encoded, level.coerceIn(1, 9))
-        val areas = intArrayOf(0, 1, 0x10000000)
+        val lv = level.coerceIn(0, 9)
+        val encoded = if (lv <= 0) 0 else CarProperties.HVAC_FUNC_FAN_SPEED or lv
+        val vals = if (lv <= 0) intArrayOf(0) else intArrayOf(encoded, lv)
+        val areas = intArrayOf(0x10000000, 0x80000000.toInt(), 0, 1, 5, 4)
+        val label = if (lv <= 0) "关闭" else "${lv}挡"
+        // 1) 优先尝试原生 ICarFunction.setFunctionValue / setCustomizeFunctionValue
         for (v in vals) {
             for (a in areas) {
-                val ok = runCatching {
-                    if (a == 0) car.setIntProperty(CarProperties.HVAC_FUNC_FAN_SPEED, v)
-                    else car.setIntProperty(CarProperties.HVAC_FUNC_FAN_SPEED, a, v)
-                }.getOrDefault(false)
-                if (ok) return true to "已调风量至 ${if (level <= 0) "关闭" else "${level}挡"}"
+                if (tryEcarxFunctionWriteInt(CarProperties.HVAC_FUNC_FAN_SPEED, a, v)) {
+                    val vTag = if (v == encoded && lv > 0) "enum" else "int"
+                    return true to "已调风量至 $label (fn·$vTag@0x${Integer.toHexString(a)})"
+                }
             }
         }
-        return false to "风量指令暂未响应（请重跑一键探测抓取完整空调 ID）"
+        // 2) 兜底尝试 car.setIntProperty（2 参 + 3 参）
+        for (v in vals) {
+            for (a in areas) {
+                val ok = if (a == 0) {
+                    runCatching { car.setIntProperty(CarProperties.HVAC_FUNC_FAN_SPEED, v) }.getOrDefault(false) ||
+                        runCatching { car.setIntProperty(CarProperties.HVAC_FUNC_FAN_SPEED, 0, v) }.getOrDefault(false)
+                } else {
+                    runCatching { car.setIntProperty(CarProperties.HVAC_FUNC_FAN_SPEED, a, v) }.getOrDefault(false)
+                }
+                if (ok) {
+                    val vTag = if (v == encoded && lv > 0) "enum" else "int"
+                    return true to "已调风量至 $label (prop·$vTag@0x${Integer.toHexString(a)})"
+                }
+            }
+        }
+        return false to "风量指令暂未响应 (0x10020100)"
     }
 
     /** V14.0 实车驾驶模式切换（智能省油 ECO = 0x22010101） */
