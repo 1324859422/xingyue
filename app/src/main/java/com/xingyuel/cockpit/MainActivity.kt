@@ -487,6 +487,7 @@ class MainActivity : ComponentActivity() {
         ProjectionExitOverlay.dismiss(this)
         runCatching { clusterPresentation?.dismiss() }
         clusterPresentation = null
+        ClusterOverlayConfig.activePresentation = null
         if (dimSwitchActive) {
             GeelyDimProjection.setProjection(false, this)
             dimSwitchActive = false
@@ -2041,7 +2042,7 @@ private fun CockpitApp(
                                         casting = onStartCast(selectedDisplayId, activeSkin, snapshot)
                                     }
                                 },
-                                onToggleGridRefresh = { clusterPresentation?.refreshOverlay() },
+                                onToggleGridRefresh = { ClusterOverlayConfig.refreshActive() },
                                 ui = ui
                             )
                             CockpitTab.CONTROL -> ControlScreen(

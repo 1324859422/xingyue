@@ -37,6 +37,13 @@ import kotlin.math.sin
 object ClusterOverlayConfig {
     @Volatile
     var showCalibrationGrid: Boolean = false
+
+    @Volatile
+    var activePresentation: java.lang.ref.WeakReference<ClusterPresentation>? = null
+
+    fun refreshActive() {
+        activePresentation?.get()?.refreshOverlay()
+    }
 }
 
 class ClusterPresentation(
@@ -52,7 +59,7 @@ class ClusterPresentation(
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window?.apply {
-            val isNonTouchDim = display.displayId == 1 || display.displayId == 2
+            val isNonTouchDim = this@ClusterPresentation.display.displayId == 1 || this@ClusterPresentation.display.displayId == 2
             val baseFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
@@ -66,6 +73,7 @@ class ClusterPresentation(
             update(skin, latestSnapshot, triggerIntro = true)
         }
         canvasView = view
+        ClusterOverlayConfig.activePresentation = java.lang.ref.WeakReference(this)
         setContentView(view)
     }
 
