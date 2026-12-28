@@ -687,7 +687,7 @@ class VehicleBridge(private val context: Context) {
             acOn = readBool(CarProperties.HVAC_FUNC_AC),
             autoOn = readBool(CarProperties.HVAC_FUNC_AUTO),
             frontDefrostOn = readBool(CarProperties.HVAC_FUNC_DEFROST_FRONT),
-            rearDefrostOn = readBool(CarProperties.HVAC_FUNC_DEFROST_REAR),
+            rearDefrostOn = readBool(CarProperties.DEFROST_REAR),
             recirculationOn = recirc,
             fanLevel = fanLv,
             driverTempC = readTemp(1),
