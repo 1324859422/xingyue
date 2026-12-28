@@ -963,7 +963,8 @@ class ClusterNativeView(context: Context) : View(context) {
                 } else {
                     0.22f
                 }
-                val bh = (maxBarH * centerWeight * (if (animateLoop) wave else (0.35f + 0.55f * abs(sin(i * 0.55))))).coerceAtLeast(2f)
+                val staticWave = (0.35 + 0.55 * abs(sin(i * 0.55))).toFloat()
+                val bh = (maxBarH * centerWeight * (if (animateLoop) wave else staticWave)).coerceAtLeast(2f)
                 val bx = startX + i * step
                 fillPaint.color = Color.argb(
                     (130 + 115 * centerWeight).toInt().coerceIn(80, 245),

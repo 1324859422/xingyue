@@ -31,7 +31,7 @@ object FloatingBallActions {
     @Volatile var onToggleCast: (() -> Unit)? = null
     @Volatile var isCasting: (() -> Boolean)? = null
     @Volatile var onToggleHvac: (() -> Unit)? = null
-    @Volatile var isHvacOn: (() -> Boolean)? = null
+    @Volatile var isHvacOn: (() -> Boolean?)? = null
 }
 
 /**
