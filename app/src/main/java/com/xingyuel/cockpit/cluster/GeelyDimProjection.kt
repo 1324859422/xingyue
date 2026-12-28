@@ -34,7 +34,7 @@ object GeelyDimProjection {
         private set
 
     @Volatile
-    var currentMode: Int = 1
+    var currentMode: Int = 3
 
     private fun getNamedBinder(serviceName: String): IBinder? = try {
         val sm = Class.forName("android.os.ServiceManager")

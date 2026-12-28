@@ -4950,10 +4950,11 @@ private fun ClusterNativePreview(
     snapshot: VehicleSnapshot,
     modifier: Modifier = Modifier,
     triggerIntroKey: Any = skin.id,
-    showCalibrationGrid: Boolean = false
+    showCalibrationGrid: Boolean = false,
+    cropMode: Int = ClusterOverlayConfig.cropMode
 ) {
     var viewRef by remember { mutableStateOf<ClusterNativeView?>(null) }
-    LaunchedEffect(showCalibrationGrid) {
+    LaunchedEffect(showCalibrationGrid, cropMode) {
         viewRef?.postInvalidate()
     }
     LaunchedEffect(triggerIntroKey) {
@@ -5130,6 +5131,7 @@ private fun ClusterCastScreen(
     var replayKey by remember { mutableStateOf(0) }
     var gridEnabled by remember { mutableStateOf(ClusterOverlayConfig.showCalibrationGrid) }
     var dimMode by remember { mutableStateOf(GeelyDimProjection.currentMode) }
+    var cropMode by remember { mutableStateOf(ClusterOverlayConfig.cropMode) }
     var liveNaviMode by remember { mutableStateOf(GeelyDimProjection.getStatusInt()) }
     val dimCtx = LocalContext.current
     val isCompact = LocalCompactLayout.current
@@ -5151,7 +5153,8 @@ private fun ClusterCastScreen(
                 snapshot = snapshot,
                 modifier = if (isCompact) Modifier.fillMaxWidth().height(190.dp) else Modifier.fillMaxWidth().weight(1f),
                 triggerIntroKey = "${activeSkin.id}_$replayKey",
-                showCalibrationGrid = gridEnabled
+                showCalibrationGrid = gridEnabled,
+                cropMode = cropMode
             )
             Text(
                 if (dimAvailable) "已检测到 dimprotocol / DimInteraction 飞屏通道，实车推荐 #2 仪表放歌卡片槽位" else "实车推荐选 #2 主驾仪表屏（放歌卡片 · 1920×1080）",
@@ -5239,6 +5242,33 @@ private fun ClusterCastScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         Text("$m", color = if (sel) Color.White else ui.textPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+            // V14.5.0 仪表画幅比例切换（解决 Mode 3/4 投到 #2 1920x1080 屏时比例拉伸/裁切）
+            Row(
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(ui.bgCard).border(1.dp, ui.border, RoundedCornerShape(10.dp)).padding(horizontal = 8.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("画幅", color = ui.textSecondary, fontSize = 10.5.sp, modifier = Modifier.padding(end = 2.dp))
+                listOf(0 to "上 720", 1 to "居中 720", 2 to "全高").forEach { (cm, label) ->
+                    val sel = cropMode == cm
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (sel) ui.accent else ui.bgPanel)
+                            .border(1.dp, if (sel) ui.accent else ui.border, RoundedCornerShape(8.dp))
+                            .bubbleClickable {
+                                cropMode = cm
+                                ClusterOverlayConfig.cropMode = cm
+                                onToggleGridRefresh()
+                            }
+                            .padding(vertical = 4.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(label, color = if (sel) Color.White else ui.textPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }

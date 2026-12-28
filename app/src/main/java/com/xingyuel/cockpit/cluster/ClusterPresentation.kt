@@ -38,6 +38,10 @@ object ClusterOverlayConfig {
     @Volatile
     var showCalibrationGrid: Boolean = false
 
+    // V14.5.0 #2 (1920x1080) 仪表画幅比例模式：0 = 上 1920x720(实车推荐，底部360px留黑防渗HUD), 1 = 居中 1920x720, 2 = 全高铺满
+    @Volatile
+    var cropMode: Int = 0
+
     @Volatile
     var activePresentation: java.lang.ref.WeakReference<ClusterPresentation>? = null
 
@@ -298,8 +302,22 @@ class ClusterNativeView(context: Context) : View(context) {
         val fullH = height.toFloat()
         if (fullW <= 10f || fullH <= 10f) return
 
-        // V14.1.1 全幅铺满绘制（#2 仪表右侧媒体卡片槽位会整帧缩放/裁剪，不再下半留黑）
-        val drawH = fullH
+        // V14.5.0 按实车 1920x720 (8:3) 仪表画幅绘制，彻底解决 Mode 3/4 比例拉伸/裁剪问题
+        canvas.drawColor(Color.BLACK)
+        val isTallClusterSurface = (fullW / fullH) < 2.2f
+        val drawH = if (isTallClusterSurface && ClusterOverlayConfig.cropMode != 2) {
+            (fullW * (720f / 1920f)).coerceAtMost(fullH)
+        } else {
+            fullH
+        }
+        val offsetY = if (isTallClusterSurface && ClusterOverlayConfig.cropMode == 1) {
+            (fullH - drawH) * 0.5f
+        } else {
+            0f
+        }
+        canvas.save()
+        canvas.translate(0f, offsetY)
+        canvas.clipRect(0f, 0f, fullW, drawH)
 
         // 1. 铺底背景（自定义图片或主题渐变）
         val bmp = cachedBitmap
@@ -350,7 +368,9 @@ class ClusterNativeView(context: Context) : View(context) {
             drawCalibrationGrid(canvas, fullW, drawH)
         }
 
-        // 6. V14.4.1 长按 3 秒退出倒计时圆环
+        canvas.restore()
+
+        // 6. V14.4.1 长按 3 秒退出倒计时圆环（始终在最顶层跟随手指位置）
         if (holdProgress > 0.01f && onLongPressExit != null) {
             drawHoldToExitRing(canvas, holdX, holdY, holdProgress)
         }
