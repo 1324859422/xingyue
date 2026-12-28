@@ -4492,6 +4492,7 @@ private fun ToolsScreen(
     onLaunchApp: (String) -> Unit,
     ui: UiPalette
 ) {
+    val context = LocalContext.current
     // 读取 wheelVersion 确保抓码结果实时刷新
     val wheelTick = wheelVersion
     Row(modifier = Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -4521,7 +4522,7 @@ private fun ToolsScreen(
                     if (tag == "engineering") {
                         val launchedDirect = launchGeelyEngineeringModeDirect(context)
                         if (launchedDirect) {
-                            onToast("已直接唤起吉利原厂工程模式")
+                            android.widget.Toast.makeText(context, "已直接唤起吉利原厂工程模式", android.widget.Toast.LENGTH_SHORT).show()
                         } else {
                             onRunAdbAction("通过 ADB 唤起吉利工程模式") { adbClient.openEngineeringMode() }
                         }

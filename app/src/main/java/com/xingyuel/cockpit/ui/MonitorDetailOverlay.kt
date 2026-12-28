@@ -64,8 +64,8 @@ fun MonitorDetailOverlay(
     palette: CockpitPalette,
     onDismiss: () -> Unit
 ) {
-    val isKawaii = uiStyle == CockpitUiStyle.KAWAII
-    val isStealth = uiStyle == CockpitUiStyle.STEALTH || uiStyle == CockpitUiStyle.SUNSET
+    val isKawaii = uiStyle == CockpitUiStyle.KAWAII_CREAM
+    val isStealth = uiStyle == CockpitUiStyle.DARK_KNIGHT || uiStyle == CockpitUiStyle.SUNSET_ROSE
     val themeTag = when {
         isKawaii -> "软萌甜酷仪表"
         isStealth -> "战机竞技仪表"
