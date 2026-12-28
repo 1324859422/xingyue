@@ -111,7 +111,7 @@ fun UiStylePickerOverlay(
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth(0.84f)
+                .fillMaxWidth(if (LocalCompactLayout.current) 0.94f else 0.84f)
                 .widthIn(max = 880.dp)
                 .clip(RoundedCornerShape(24.dp))
                 .background(palette.modalBg)
@@ -149,18 +149,24 @@ fun UiStylePickerOverlay(
                 }
             }
 
-            val row1 = CockpitUiStyle.entries.take(4)
-            val row2 = CockpitUiStyle.entries.drop(4)
+            val isCompactPicker = LocalCompactLayout.current
+            val styleRows = if (isCompactPicker) {
+                CockpitUiStyle.entries.chunked(2)
+            } else {
+                listOf(CockpitUiStyle.entries.take(4), CockpitUiStyle.entries.drop(4))
+            }
             Column(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (isCompactPicker) Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()) else Modifier),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                listOf(row1, row2).forEachIndexed { rowIdx, rowItems ->
+                styleRows.forEachIndexed { rowIdx, rowItems ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        if (rowIdx == 1 && rowItems.size == 3) {
+                        if (!isCompactPicker && rowIdx == 1 && rowItems.size == 3) {
                             Spacer(modifier = Modifier.weight(0.5f))
                         }
                         rowItems.forEach { style ->
@@ -219,8 +225,11 @@ fun UiStylePickerOverlay(
                                 }
                             }
                         }
-                        if (rowIdx == 1 && rowItems.size == 3) {
+                        if (!isCompactPicker && rowIdx == 1 && rowItems.size == 3) {
                             Spacer(modifier = Modifier.weight(0.5f))
+                        }
+                        if (isCompactPicker && rowItems.size == 1) {
+                            Spacer(modifier = Modifier.weight(1f))
                         }
                     }
                 }
@@ -266,7 +275,7 @@ fun InterfaceStatusCenterDialog(
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth(0.86f)
+                .fillMaxWidth(if (LocalCompactLayout.current) 0.94f else 0.86f)
                 .fillMaxHeight(0.86f)
                 .widthIn(max = 920.dp)
                 .clip(RoundedCornerShape(22.dp))
@@ -276,9 +285,12 @@ fun InterfaceStatusCenterDialog(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            val isCompactApi = LocalCompactLayout.current
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (isCompactApi) Modifier.horizontalScroll(rememberScrollState()) else Modifier),
+                horizontalArrangement = if (isCompactApi) Arrangement.spacedBy(8.dp) else Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1658,6 +1670,7 @@ fun CarProfileScreen(
     onEditVin: () -> Unit,
     onRedetectSystem: () -> Unit
 ) {
+    val isCompact = LocalCompactLayout.current
     val displayOdo = liveOdoKm ?: profile.odometerKm
     val kmLeft = liveMaintKm ?: if (profile.nextMaintenanceKm > 0) (profile.nextMaintenanceKm - displayOdo).coerceAtLeast(0) else 0
     Column(
@@ -1666,17 +1679,8 @@ fun CarProfileScreen(
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(palette.cardCornerDp.dp))
-                .background(palette.bgPanel)
-                .border(1.dp, palette.border, RoundedCornerShape(palette.cardCornerDp.dp))
-                .padding(16.dp),
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1.28f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        val vehicleInfoBlock: @Composable (Modifier) -> Unit = { mod ->
+            Column(modifier = mod, verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(profile.modelName, fontSize = 16.5.sp, fontWeight = FontWeight.ExtraBold, color = palette.textPrimary)
                     Box(
@@ -1715,6 +1719,8 @@ fun CarProfileScreen(
                     color = palette.green
                 )
             }
+        }
+        val fuelSummaryBlock: @Composable (Modifier) -> Unit = { mod ->
             val fuelVal = liveAvgFuel
             val fuelRatio = ((fuelVal ?: 0f) / 16f).coerceIn(0f, 1f)
             val fuelColor = when {
@@ -1730,8 +1736,7 @@ fun CarProfileScreen(
                 else -> "市区偏高"
             }
             Column(
-                modifier = Modifier
-                    .weight(0.92f)
+                modifier = mod
                     .clip(RoundedCornerShape(14.dp))
                     .background(palette.bgCard)
                     .border(1.dp, palette.border, RoundedCornerShape(14.dp))
@@ -1778,39 +1783,107 @@ fun CarProfileScreen(
             }
         }
 
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            ProfileMetricBox(
-                title = "当前总里程",
-                value = "$displayOdo km",
-                sub = if (liveOdoKm != null) "实车 ECARX 自动同步" else "默认 0（连实车自动同步）",
-                accent = palette.accent,
-                palette = palette,
-                modifier = Modifier.weight(1f)
-            )
-            ProfileMetricBox(
-                title = "距下次保养",
-                value = if (kmLeft > 0 || liveMaintKm != null) "$kmLeft km" else "0 km",
-                sub = if (liveMaintDays != null) "剩余 ${liveMaintDays} 天 · 实车直读" else "连实车同步或点下方校准",
-                accent = if (kmLeft in 1..1000) palette.orange else palette.green,
-                palette = palette,
-                modifier = Modifier.weight(1f)
-            )
-            ProfileMetricBox(
-                title = "年检倒计时（点此设置）",
-                value = profile.inspectionDaysLeft?.let { "$it 天" } ?: "未设置",
-                sub = if (profile.inspectionDate.isNotBlank()) "上次 ${profile.inspectionDate} · 两年一检" else "点选上牌/年检年月日",
-                accent = palette.accent,
-                palette = palette,
-                modifier = Modifier.weight(1f).bubbleClickable { onEditInspectionDate() }
-            )
-            ProfileMetricBox(
-                title = "保险到期（点此设置）",
-                value = profile.insuranceDaysLeft?.let { "$it 天" } ?: "未设置",
-                sub = if (profile.insuranceDate.isNotBlank()) "投保 ${profile.insuranceDate} · 一年一保" else "点选投保年月日自动算",
-                accent = if ((profile.insuranceDaysLeft ?: 999) <= 30) palette.danger else palette.orange,
-                palette = palette,
-                modifier = Modifier.weight(1f).bubbleClickable { onEditInsuranceDate() }
-            )
+        if (isCompact) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(palette.cardCornerDp.dp))
+                    .background(palette.bgPanel)
+                    .border(1.dp, palette.border, RoundedCornerShape(palette.cardCornerDp.dp))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                vehicleInfoBlock(Modifier.fillMaxWidth())
+                fuelSummaryBlock(Modifier.fillMaxWidth())
+            }
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(palette.cardCornerDp.dp))
+                    .background(palette.bgPanel)
+                    .border(1.dp, palette.border, RoundedCornerShape(palette.cardCornerDp.dp))
+                    .padding(16.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                vehicleInfoBlock(Modifier.weight(1.28f))
+                fuelSummaryBlock(Modifier.weight(0.92f))
+            }
+        }
+
+        if (isCompact) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                ProfileMetricBox(
+                    title = "当前总里程",
+                    value = "$displayOdo km",
+                    sub = if (liveOdoKm != null) "实车 ECARX 自动同步" else "默认 0（连实车同步）",
+                    accent = palette.accent,
+                    palette = palette,
+                    modifier = Modifier.weight(1f)
+                )
+                ProfileMetricBox(
+                    title = "距下次保养",
+                    value = if (kmLeft > 0 || liveMaintKm != null) "$kmLeft km" else "0 km",
+                    sub = if (liveMaintDays != null) "剩余 ${liveMaintDays} 天 · 实车直读" else "连实车同步或校准",
+                    accent = if (kmLeft in 1..1000) palette.orange else palette.green,
+                    palette = palette,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                ProfileMetricBox(
+                    title = "年检倒计时（点此设置）",
+                    value = profile.inspectionDaysLeft?.let { "$it 天" } ?: "未设置",
+                    sub = if (profile.inspectionDate.isNotBlank()) "上次 ${profile.inspectionDate} · 两年一检" else "点选上牌/年检日期",
+                    accent = palette.accent,
+                    palette = palette,
+                    modifier = Modifier.weight(1f).bubbleClickable { onEditInspectionDate() }
+                )
+                ProfileMetricBox(
+                    title = "保险到期（点此设置）",
+                    value = profile.insuranceDaysLeft?.let { "$it 天" } ?: "未设置",
+                    sub = if (profile.insuranceDate.isNotBlank()) "投保 ${profile.insuranceDate} · 一年一保" else "点选投保日期自动算",
+                    accent = if ((profile.insuranceDaysLeft ?: 999) <= 30) palette.danger else palette.orange,
+                    palette = palette,
+                    modifier = Modifier.weight(1f).bubbleClickable { onEditInsuranceDate() }
+                )
+            }
+        } else {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                ProfileMetricBox(
+                    title = "当前总里程",
+                    value = "$displayOdo km",
+                    sub = if (liveOdoKm != null) "实车 ECARX 自动同步" else "默认 0（连实车自动同步）",
+                    accent = palette.accent,
+                    palette = palette,
+                    modifier = Modifier.weight(1f)
+                )
+                ProfileMetricBox(
+                    title = "距下次保养",
+                    value = if (kmLeft > 0 || liveMaintKm != null) "$kmLeft km" else "0 km",
+                    sub = if (liveMaintDays != null) "剩余 ${liveMaintDays} 天 · 实车直读" else "连实车同步或点下方校准",
+                    accent = if (kmLeft in 1..1000) palette.orange else palette.green,
+                    palette = palette,
+                    modifier = Modifier.weight(1f)
+                )
+                ProfileMetricBox(
+                    title = "年检倒计时（点此设置）",
+                    value = profile.inspectionDaysLeft?.let { "$it 天" } ?: "未设置",
+                    sub = if (profile.inspectionDate.isNotBlank()) "上次 ${profile.inspectionDate} · 两年一检" else "点选上牌/年检年月日",
+                    accent = palette.accent,
+                    palette = palette,
+                    modifier = Modifier.weight(1f).bubbleClickable { onEditInspectionDate() }
+                )
+                ProfileMetricBox(
+                    title = "保险到期（点此设置）",
+                    value = profile.insuranceDaysLeft?.let { "$it 天" } ?: "未设置",
+                    sub = if (profile.insuranceDate.isNotBlank()) "投保 ${profile.insuranceDate} · 一年一保" else "点选投保年月日自动算",
+                    accent = if ((profile.insuranceDaysLeft ?: 999) <= 30) palette.danger else palette.orange,
+                    palette = palette,
+                    modifier = Modifier.weight(1f).bubbleClickable { onEditInsuranceDate() }
+                )
+            }
         }
 
         Column(
@@ -1823,11 +1896,22 @@ fun CarProfileScreen(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text("快捷操作与日期设置", fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary)
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ProfileActionChip("设置投保日期", palette.accentSoft, palette.accent, Modifier.weight(1.1f)) { onEditInsuranceDate() }
-                ProfileActionChip("设置年检日期", palette.accentSoft, palette.accent, Modifier.weight(1.1f)) { onEditInspectionDate() }
-                ProfileActionChip("刚做完保养 (+1万km)", palette.greenSoft, palette.green, Modifier.weight(1.2f)) { onMarkMaintenanceDone() }
-                ProfileActionChip("里程 +500km", palette.bgCard, palette.textPrimary, Modifier.weight(0.9f)) { onAddOdometer(500) }
+            if (isCompact) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ProfileActionChip("设置投保日期", palette.accentSoft, palette.accent, Modifier.weight(1f)) { onEditInsuranceDate() }
+                    ProfileActionChip("设置年检日期", palette.accentSoft, palette.accent, Modifier.weight(1f)) { onEditInspectionDate() }
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ProfileActionChip("刚做完保养 (+1万km)", palette.greenSoft, palette.green, Modifier.weight(1f)) { onMarkMaintenanceDone() }
+                    ProfileActionChip("里程 +500km", palette.bgCard, palette.textPrimary, Modifier.weight(1f)) { onAddOdometer(500) }
+                }
+            } else {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ProfileActionChip("设置投保日期", palette.accentSoft, palette.accent, Modifier.weight(1.1f)) { onEditInsuranceDate() }
+                    ProfileActionChip("设置年检日期", palette.accentSoft, palette.accent, Modifier.weight(1.1f)) { onEditInspectionDate() }
+                    ProfileActionChip("刚做完保养 (+1万km)", palette.greenSoft, palette.green, Modifier.weight(1.2f)) { onMarkMaintenanceDone() }
+                    ProfileActionChip("里程 +500km", palette.bgCard, palette.textPrimary, Modifier.weight(0.9f)) { onAddOdometer(500) }
+                }
             }
         }
     }
@@ -1857,7 +1941,7 @@ fun ProfileDatePickerOverlay(
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth(0.56f)
+                .fillMaxWidth(if (LocalCompactLayout.current) 0.94f else 0.56f)
                 .widthIn(max = 520.dp)
                 .clip(RoundedCornerShape(22.dp))
                 .background(palette.modalBg)
@@ -2078,7 +2162,7 @@ fun PermissionCheckCenterDialog(
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth(0.80f)
+                .fillMaxWidth(if (LocalCompactLayout.current) 0.94f else 0.80f)
                 .widthIn(max = 840.dp)
                 .clip(RoundedCornerShape(24.dp))
                 .background(palette.modalBg)

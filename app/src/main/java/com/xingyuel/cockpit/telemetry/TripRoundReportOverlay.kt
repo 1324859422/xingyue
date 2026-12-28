@@ -1,5 +1,6 @@
 package com.xingyuel.cockpit.telemetry
 
+import com.xingyuel.cockpit.ui.LocalCompactLayout
 import com.xingyuel.cockpit.ui.noRippleClickable
 
 import androidx.compose.foundation.Canvas
@@ -228,7 +229,7 @@ fun TripRoundReportOverlay(
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth(0.82f)
+                .fillMaxWidth(if (LocalCompactLayout.current) 0.94f else 0.82f)
                 .fillMaxHeight(0.88f)
                 .widthIn(max = 880.dp)
                 .clip(RoundedCornerShape(22.dp))
@@ -282,48 +283,26 @@ fun TripRoundReportOverlay(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // 核心 4 项 KPI（带副指标）
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TripKpiBox(
-                        label = "本趟驾驶时长",
-                        value = durText,
-                        sub = "低速/怠速占 ${report.idlePct}%",
-                        color = Color(0xFF007AFF),
-                        bgCard = bgCard,
-                        border = border,
-                        textSecondary = textSecondary,
-                        modifier = Modifier.weight(1f)
-                    )
-                    TripKpiBox(
-                        label = "行驶里程",
-                        value = String.format("%.1f km", report.distanceKm),
-                        sub = "采集 ${report.totalSampleCount} 条数据",
-                        color = Color(0xFF34C759),
-                        bgCard = bgCard,
-                        border = border,
-                        textSecondary = textSecondary,
-                        modifier = Modifier.weight(1f)
-                    )
-                    TripKpiBox(
-                        label = "最高 / 均速",
-                        value = "${report.maxSpeedKmh} / ${report.avgSpeedKmh} km/h",
-                        sub = "高速巡航占 ${report.highSpeedPct}%",
-                        color = Color(0xFFAF52DE),
-                        bgCard = bgCard,
-                        border = border,
-                        textSecondary = textSecondary,
-                        modifier = Modifier.weight(1f)
-                    )
-                    TripKpiBox(
-                        label = "油耗与估算耗油",
-                        value = report.avgFuelL100?.let { String.format("%.1f L/百公里", it) } ?: "--",
-                        sub = report.estFuelUsedL?.let { String.format("本趟约耗油 %.2f L", it) } ?: "待累计里程估算",
-                        color = Color(0xFFFF9500),
-                        bgCard = bgCard,
-                        border = border,
-                        textSecondary = textSecondary,
-                        modifier = Modifier.weight(1f)
-                    )
+                val isCompactRep = LocalCompactLayout.current
+                val kpi1: @Composable (Modifier) -> Unit = { mod ->
+                    TripKpiBox("本趟驾驶时长", durText, "低速/怠速占 ${report.idlePct}%", Color(0xFF007AFF), bgCard, border, textSecondary, mod)
+                }
+                val kpi2: @Composable (Modifier) -> Unit = { mod ->
+                    TripKpiBox("行驶里程", String.format("%.1f km", report.distanceKm), "采集 ${report.totalSampleCount} 条数据", Color(0xFF34C759), bgCard, border, textSecondary, mod)
+                }
+                val kpi3: @Composable (Modifier) -> Unit = { mod ->
+                    TripKpiBox("最高 / 均速", "${report.maxSpeedKmh} / ${report.avgSpeedKmh} km/h", "高速巡航占 ${report.highSpeedPct}%", Color(0xFFAF52DE), bgCard, border, textSecondary, mod)
+                }
+                val kpi4: @Composable (Modifier) -> Unit = { mod ->
+                    TripKpiBox("油耗与估算耗油", report.avgFuelL100?.let { String.format("%.1f L/百公里", it) } ?: "--", report.estFuelUsedL?.let { String.format("本趟约耗油 %.2f L", it) } ?: "待累计里程估算", Color(0xFFFF9500), bgCard, border, textSecondary, mod)
+                }
+                if (isCompactRep) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) { kpi1(Modifier.weight(1f)); kpi2(Modifier.weight(1f)) }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) { kpi3(Modifier.weight(1f)); kpi4(Modifier.weight(1f)) }
+                } else {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        kpi1(Modifier.weight(1f)); kpi2(Modifier.weight(1f)); kpi3(Modifier.weight(1f)); kpi4(Modifier.weight(1f))
+                    }
                 }
 
                 // 车速区间分布条（直观三色横向进度条）
@@ -364,20 +343,23 @@ fun TripRoundReportOverlay(
                     }
                 }
 
-                // 深度指标第一排：动力与操控
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TripDetailChip("最高 / 均转速", "${report.maxRpm} / ${report.avgRpm}", bgCard, border, textPrimary, textSecondary, Modifier.weight(1f))
-                    TripDetailChip("最大 / 均油门", "${report.maxThrottlePct}% / ${report.avgThrottlePct}%", bgCard, border, textPrimary, textSecondary, Modifier.weight(1f))
-                    TripDetailChip("最大刹车 / 制动", "${report.maxBrakePct}% / ${report.brakeEventCount}次", bgCard, border, textPrimary, textSecondary, Modifier.weight(1f))
-                    TripDetailChip("急加速 / 急刹", "${report.hardAccelCount} / ${report.hardBrakeCount} 次", bgCard, border, textPrimary, textSecondary, Modifier.weight(1f))
-                }
-
-                // 深度指标第二排：环境与车况
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TripDetailChip("车内温度", report.cabinTempRange, bgCard, border, textPrimary, textSecondary, Modifier.weight(1f))
-                    TripDetailChip("车外温度", report.outdoorTempRange, bgCard, border, textPrimary, textSecondary, Modifier.weight(1f))
-                    TripDetailChip("机油液位", report.oilLevelPct?.let { "${it}%" } ?: "--", bgCard, border, textPrimary, textSecondary, Modifier.weight(1f))
-                    TripDetailChip("方向盘最大转角", "${report.maxSteeringDeg}°", bgCard, border, textPrimary, textSecondary, Modifier.weight(1f))
+                // 深度指标：动力与操控 + 环境与车况（竖屏自动 2 列，横屏 4 列）
+                val detailPairs = listOf(
+                    "最高 / 均转速" to "${report.maxRpm} / ${report.avgRpm}",
+                    "最大 / 均油门" to "${report.maxThrottlePct}% / ${report.avgThrottlePct}%",
+                    "最大刹车 / 制动" to "${report.maxBrakePct}% / ${report.brakeEventCount}次",
+                    "急加速 / 急刹" to "${report.hardAccelCount} / ${report.hardBrakeCount} 次",
+                    "车内温度" to report.cabinTempRange,
+                    "车外温度" to report.outdoorTempRange,
+                    "机油液位" to (report.oilLevelPct?.let { "${it}%" } ?: "--"),
+                    "方向盘最大转角" to "${report.maxSteeringDeg}°"
+                )
+                detailPairs.chunked(if (isCompactRep) 2 else 4).forEach { chunk ->
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        chunk.forEach { (k, v) ->
+                            TripDetailChip(k, v, bgCard, border, textPrimary, textSecondary, Modifier.weight(1f))
+                        }
+                    }
                 }
 
                 // 全程三线叠加趋势图（车速 + 转速 + 油门）

@@ -3185,15 +3185,8 @@ private fun ControlScreen(
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column {
-                Text("2021款尊贵型 · 原厂车控中心", color = ui.textPrimary, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
-                Text("长按任意车控卡片可自由拖动互换位置（已适配本车配置，去除无硬件项）", color = ui.textSecondary, fontSize = 10.sp)
-            }
+        val isCompact = LocalCompactLayout.current
+        val ctrlHeaderToggle: @Composable () -> Unit = {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     modifier = Modifier
@@ -3224,6 +3217,25 @@ private fun ControlScreen(
                         }
                     }
                 }
+            }
+        }
+        if (isCompact) {
+            Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("2021款尊贵型 · 原厂车控中心", color = ui.textPrimary, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                Text("长按任意车控卡片可自由拖动互换位置（已适配本车配置）", color = ui.textSecondary, fontSize = 10.sp)
+                ctrlHeaderToggle()
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text("2021款尊贵型 · 原厂车控中心", color = ui.textPrimary, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                    Text("长按任意车控卡片可自由拖动互换位置（已适配本车配置，去除无硬件项）", color = ui.textSecondary, fontSize = 10.sp)
+                }
+                ctrlHeaderToggle()
             }
         }
 
@@ -3271,16 +3283,10 @@ private fun ControlScreen(
                 }
             }
 
-            // 主驾温度 | 中央风量条 | 副驾温度
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            val driverZoneBox: @Composable (Modifier) -> Unit = { mod ->
                 // 主驾温区
                 Row(
-                    modifier = Modifier
-                        .weight(1.1f)
+                    modifier = mod
                         .clip(RoundedCornerShape(13.dp))
                         .background(ui.bgPanel)
                         .border(1.dp, ui.border, RoundedCornerShape(13.dp))
@@ -3312,10 +3318,11 @@ private fun ControlScreen(
                     ) { Text("+", color = ui.accent, fontSize = 16.sp, fontWeight = FontWeight.Bold) }
                 }
 
+            }
+            val fanZoneBox: @Composable (Modifier) -> Unit = { mod ->
                 // 中央风量挡位条 (1~7)
                 Column(
-                    modifier = Modifier
-                        .weight(1.4f)
+                    modifier = mod
                         .clip(RoundedCornerShape(13.dp))
                         .background(ui.bgPanel)
                         .border(1.dp, ui.border, RoundedCornerShape(13.dp))
@@ -3349,10 +3356,11 @@ private fun ControlScreen(
                     }
                 }
 
+            }
+            val passZoneBox: @Composable (Modifier) -> Unit = { mod ->
                 // 副驾温区
                 Row(
-                    modifier = Modifier
-                        .weight(1.1f)
+                    modifier = mod
                         .clip(RoundedCornerShape(13.dp))
                         .background(ui.bgPanel)
                         .border(1.dp, ui.border, RoundedCornerShape(13.dp))
@@ -3385,8 +3393,31 @@ private fun ControlScreen(
                 }
             }
 
+            if (isCompact) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    driverZoneBox(Modifier.weight(1f))
+                    passZoneBox(Modifier.weight(1f))
+                }
+                fanZoneBox(Modifier.fillMaxWidth())
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    driverZoneBox(Modifier.weight(1.1f))
+                    fanZoneBox(Modifier.weight(1.4f))
+                    passZoneBox(Modifier.weight(1.1f))
+                }
+            }
+
             // 一排快捷按钮：电源 / A/C / AUTO / 双区同步 / 前除雾 / 后除雾 / 内外循环
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (isCompact) Modifier.horizontalScroll(rememberScrollState()) else Modifier),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 val quickBtns = listOf(
                     HvacQuickBtn(if (hvacPowerOn) "空调：开" else "空调：关", hvacPowerOn) {
                         hvacPowerOn = !hvacPowerOn
@@ -3430,12 +3461,13 @@ private fun ControlScreen(
                 quickBtns.forEach { (label, active, action) ->
                     Box(
                         modifier = Modifier
-                            .weight(1f)
+                            .then(if (isCompact) Modifier else Modifier.weight(1f))
                             .height(34.dp)
                             .clip(RoundedCornerShape(10.dp))
                             .background(if (active) ui.accent else ui.bgPanel)
                             .border(1.dp, if (active) ui.accent else ui.border, RoundedCornerShape(10.dp))
-                            .bubbleClickable { action() },
+                            .bubbleClickable { action() }
+                            .then(if (isCompact) Modifier.padding(horizontal = 12.dp) else Modifier),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(label, color = if (active) Color.White else ui.textPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
@@ -3761,15 +3793,14 @@ private fun SoundSettingsScreen(
     val filteredEvents = remember(selectedCategory) {
         SoundEvent.values().filter { it.category == selectedCategory }
     }
-    Row(modifier = Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    val isCompact = LocalCompactLayout.current
+    val leftSoundPanel: @Composable (Modifier) -> Unit = { mod ->
         Column(
-            modifier = Modifier
-                .weight(1.38f)
-                .fillMaxHeight()
+            modifier = mod
                 .clip(RoundedCornerShape(18.dp))
                 .background(ui.bgPanel)
                 .border(1.dp, ui.border, RoundedCornerShape(18.dp))
-                .verticalScroll(rememberScrollState())
+                .then(if (isCompact) Modifier else Modifier.verticalScroll(rememberScrollState()))
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -3787,6 +3818,7 @@ private fun SoundSettingsScreen(
                         .clip(RoundedCornerShape(50))
                         .background(ui.bgCard)
                         .border(1.dp, ui.border, RoundedCornerShape(50))
+                        .horizontalScroll(rememberScrollState())
                         .padding(3.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -3812,7 +3844,7 @@ private fun SoundSettingsScreen(
                 }
             }
 
-            filteredEvents.chunked(2).forEach { pair ->
+            filteredEvents.chunked(if (isCompact) 1 else 2).forEach { pair ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -3896,21 +3928,21 @@ private fun SoundSettingsScreen(
                             }
                         }
                     }
-                    if (pair.size == 1) {
+                    if (!isCompact && pair.size == 1) {
                         Spacer(modifier = Modifier.weight(1f))
                     }
                 }
             }
         }
 
+    }
+    val rightSoundPanel: @Composable (Modifier) -> Unit = { mod ->
         Column(
-            modifier = Modifier
-                .weight(0.85f)
-                .fillMaxHeight()
+            modifier = mod
                 .clip(RoundedCornerShape(18.dp))
                 .background(ui.bgPanel)
                 .border(1.dp, ui.border, RoundedCornerShape(18.dp))
-                .verticalScroll(rememberScrollState())
+                .then(if (isCompact) Modifier else Modifier.verticalScroll(rememberScrollState()))
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -3977,6 +4009,20 @@ private fun SoundSettingsScreen(
             }
         }
     }
+    if (isCompact) {
+        Column(
+            modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            leftSoundPanel(Modifier.fillMaxWidth())
+            rightSoundPanel(Modifier.fillMaxWidth())
+        }
+    } else {
+        Row(modifier = Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            leftSoundPanel(Modifier.weight(1.38f).fillMaxHeight())
+            rightSoundPanel(Modifier.weight(0.85f).fillMaxHeight())
+        }
+    }
 }
 
 @Composable
@@ -4030,16 +4076,15 @@ private fun ToolsScreen(
     val context = LocalContext.current
     // 读取 wheelVersion 确保抓码结果实时刷新
     val wheelTick = wheelVersion
-    Row(modifier = Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    val isCompact = LocalCompactLayout.current
+    val leftToolsPanel: @Composable (Modifier) -> Unit = { mod ->
         // 左侧：上车自启与隐藏工程入口 + 方向盘按键抓码 + ADB 与亮度
         Column(
-            modifier = Modifier
-                .weight(1.12f)
-                .fillMaxHeight()
+            modifier = mod
                 .clip(RoundedCornerShape(18.dp))
                 .background(ui.bgPanel)
                 .border(1.dp, ui.border, RoundedCornerShape(18.dp))
-                .verticalScroll(rememberScrollState())
+                .then(if (isCompact) Modifier else Modifier.verticalScroll(rememberScrollState()))
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -4146,15 +4191,15 @@ private fun ToolsScreen(
             }
         }
 
+    }
+    var onlyShowSelected by remember { mutableStateOf(false) }
+    val filteredApps = remember(installedApps, autoStartPkgs, onlyShowSelected) {
+        if (onlyShowSelected) installedApps.filter { it.packageName in autoStartPkgs } else installedApps
+    }
+    val rightToolsPanel: @Composable (Modifier) -> Unit = { mod ->
         // 右侧：精简清爽版「开机自启与快捷应用」（OBD2 已收纳至顶部「服务状态」弹窗）
-        var onlyShowSelected by remember { mutableStateOf(false) }
-        val filteredApps = remember(installedApps, autoStartPkgs, onlyShowSelected) {
-            if (onlyShowSelected) installedApps.filter { it.packageName in autoStartPkgs } else installedApps
-        }
         Column(
-            modifier = Modifier
-                .weight(0.88f)
-                .fillMaxHeight()
+            modifier = mod
                 .clip(RoundedCornerShape(18.dp))
                 .background(ui.bgPanel)
                 .border(1.dp, ui.border, RoundedCornerShape(18.dp))
@@ -4196,7 +4241,7 @@ private fun ToolsScreen(
             } else {
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(4),
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = if (isCompact) Modifier.fillMaxWidth().height(340.dp) else Modifier.fillMaxSize(),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
@@ -4231,6 +4276,20 @@ private fun ToolsScreen(
                     }
                 }
             }
+        }
+    }
+    if (isCompact) {
+        Column(
+            modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            leftToolsPanel(Modifier.fillMaxWidth())
+            rightToolsPanel(Modifier.fillMaxWidth())
+        }
+    } else {
+        Row(modifier = Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            leftToolsPanel(Modifier.weight(1.12f).fillMaxHeight())
+            rightToolsPanel(Modifier.weight(0.88f).fillMaxHeight())
         }
     }
 }
@@ -4272,7 +4331,7 @@ private fun ImportSkinDialog(ui: UiPalette, onDismiss: () -> Unit, onConfirm: (S
         contentAlignment = Alignment.Center
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth(0.56f).widthIn(max = 520.dp).clip(RoundedCornerShape(22.dp)).clickable(enabled = false) {}.background(ui.bgPanel).border(1.dp, ui.border, RoundedCornerShape(22.dp)).padding(18.dp),
+            modifier = Modifier.fillMaxWidth(if (LocalCompactLayout.current) 0.94f else 0.56f).widthIn(max = 520.dp).clip(RoundedCornerShape(22.dp)).clickable(enabled = false) {}.background(ui.bgPanel).border(1.dp, ui.border, RoundedCornerShape(22.dp)).padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text("把图片做成仪表盘皮肤", color = ui.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
@@ -4310,7 +4369,7 @@ private fun ThemePreviewDialog(
         contentAlignment = Alignment.Center
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth(0.84f).widthIn(max = 880.dp).clickable(enabled = false) {}.clip(RoundedCornerShape(24.dp)).background(ui.bgPanel).border(1.dp, ui.border, RoundedCornerShape(24.dp)).padding(18.dp),
+            modifier = Modifier.fillMaxWidth(if (LocalCompactLayout.current) 0.94f else 0.84f).widthIn(max = 880.dp).clickable(enabled = false) {}.clip(RoundedCornerShape(24.dp)).background(ui.bgPanel).border(1.dp, ui.border, RoundedCornerShape(24.dp)).padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -4374,7 +4433,8 @@ private fun ThemeGalleryScreen(
                 Text("+ 导入图片做仪表", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
             }
         }
-        LazyVerticalGrid(columns = GridCells.Fixed(3), modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        val isCompactGallery = LocalCompactLayout.current
+        LazyVerticalGrid(columns = GridCells.Fixed(if (isCompactGallery) 1 else 3), modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(skins) { skin ->
                 val selected = skin.id == activeSkin.id
                 Column(
@@ -4383,7 +4443,7 @@ private fun ThemeGalleryScreen(
                         .bubbleClickable { onTapCard(skin) }.padding(6.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    ClusterDashboardView(skin, snapshot, clockText, Modifier.fillMaxWidth().height(84.dp), compact = true)
+                    ClusterDashboardView(skin, snapshot, clockText, Modifier.fillMaxWidth().height(if (isCompactGallery) 136.dp else 84.dp), compact = !isCompactGallery)
                     Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             skin.title,
@@ -4430,18 +4490,27 @@ private fun ClusterCastScreen(
 ) {
     var diagText by remember { mutableStateOf<String?>(null) }
     var diagLoading by remember { mutableStateOf(false) }
+    val isCompact = LocalCompactLayout.current
     Box(modifier = Modifier.fillMaxSize()) {
-    Row(modifier = Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Column(modifier = Modifier.weight(1.25f).fillMaxHeight().clip(RoundedCornerShape(18.dp)).background(ui.bgPanel).border(1.dp, ui.border, RoundedCornerShape(18.dp)).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    val castPreviewPanel: @Composable (Modifier) -> Unit = { mod ->
+        Column(modifier = mod.clip(RoundedCornerShape(18.dp)).background(ui.bgPanel).border(1.dp, ui.border, RoundedCornerShape(18.dp)).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("当前投射画面（${activeSkin.title}）", color = ui.textPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-            ClusterDashboardView(activeSkin, snapshot, clockText, Modifier.fillMaxWidth().weight(1f), showSafeZones = true)
+            ClusterDashboardView(
+                activeSkin,
+                snapshot,
+                clockText,
+                if (isCompact) Modifier.fillMaxWidth().height(190.dp) else Modifier.fillMaxWidth().weight(1f),
+                showSafeZones = true
+            )
             Text(
                 if (dimAvailable) "已检测到吉利 DIM 飞屏通道，投射 #2 会自动切主驾全屏" else "请选 #2 主驾仪表屏投射（驻车 P 挡测试）",
                 color = ui.textSecondary,
                 fontSize = 11.sp
             )
         }
-        Column(modifier = Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(18.dp)).background(ui.bgPanel).border(1.dp, ui.border, RoundedCornerShape(18.dp)).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    }
+    val castTargetPanel: @Composable (Modifier) -> Unit = { mod ->
+        Column(modifier = mod.clip(RoundedCornerShape(18.dp)).background(ui.bgPanel).border(1.dp, ui.border, RoundedCornerShape(18.dp)).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text("目标屏幕（推荐 #2 主驾屏）", color = ui.textPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -4455,7 +4524,10 @@ private fun ClusterCastScreen(
                     Text("刷新", color = ui.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.bubbleClickable { onRefreshDisplays() })
                 }
             }
-            Column(modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(
+                modifier = if (isCompact) Modifier.fillMaxWidth() else Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 displays.forEach { d ->
                     val sel = d.displayId == selectedDisplayId
                     val roleTag = when (d.displayId) {
@@ -4513,14 +4585,28 @@ private fun ClusterCastScreen(
             }
         }
     }
+    if (isCompact) {
+        Column(
+            modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            castPreviewPanel(Modifier.fillMaxWidth())
+            castTargetPanel(Modifier.fillMaxWidth())
+        }
+    } else {
+        Row(modifier = Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            castPreviewPanel(Modifier.weight(1.25f).fillMaxHeight())
+            castTargetPanel(Modifier.weight(1f).fillMaxHeight())
+        }
+    }
     if (diagText != null) {
         Box(
-            modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.62f)).clickable { diagText = null },
+            modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.62f)).noRippleClickable { diagText = null },
             contentAlignment = Alignment.Center
         ) {
             Column(
                 modifier = Modifier
-                    .fillMaxWidth(0.76f)
+                    .fillMaxWidth(if (LocalCompactLayout.current) 0.94f else 0.76f)
                     .widthIn(max = 760.dp)
                     .clip(RoundedCornerShape(20.dp))
                     .background(ui.bgPanel)
@@ -4695,7 +4781,7 @@ private fun StartupSelfCheckOverlay(
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth(0.54f)
+                .fillMaxWidth(if (LocalCompactLayout.current) 0.94f else 0.54f)
                 .widthIn(max = 560.dp)
                 .clip(RoundedCornerShape(24.dp))
                 .background(palette.modalBg)
@@ -4836,7 +4922,7 @@ private fun VinEditorOverlay(
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth(0.52f)
+                .fillMaxWidth(if (LocalCompactLayout.current) 0.94f else 0.52f)
                 .widthIn(max = 480.dp)
                 .clip(RoundedCornerShape(22.dp))
                 .background(palette.modalBg)
@@ -4876,8 +4962,14 @@ private fun ServiceStatusGridBody(
     palette: CockpitPalette,
     onRepairClick: () -> Unit
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        cards.chunked(2).forEach { rowItems ->
+    val isCompactGrid = LocalCompactLayout.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (isCompactGrid) Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()) else Modifier),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        cards.chunked(if (isCompactGrid) 1 else 2).forEach { rowItems ->
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 rowItems.forEach { item ->
                     Row(
@@ -5050,7 +5142,7 @@ private fun UnifiedProbeReportOverlay(
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth(0.80f).widthIn(max = 820.dp).clickable(enabled = false) {}
+                .fillMaxWidth(if (LocalCompactLayout.current) 0.94f else 0.80f).widthIn(max = 820.dp).clickable(enabled = false) {}
                 .clip(RoundedCornerShape(20.dp))
                 .background(ui.bgPanel)
                 .border(1.dp, ui.border, RoundedCornerShape(20.dp))
@@ -5145,7 +5237,7 @@ private fun SensorProbeReportOverlay(
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth(0.76f).widthIn(max = 780.dp).clickable(enabled = false) {}
+                .fillMaxWidth(if (LocalCompactLayout.current) 0.94f else 0.76f).widthIn(max = 780.dp).clickable(enabled = false) {}
                 .clip(RoundedCornerShape(20.dp))
                 .background(palette.modalBg)
                 .border(1.dp, palette.border, RoundedCornerShape(20.dp))
@@ -5336,7 +5428,7 @@ private fun ServiceStatusCenterOverlay(
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth(0.78f)
+                .fillMaxWidth(if (LocalCompactLayout.current) 0.94f else 0.78f)
                 .widthIn(max = 820.dp)
                 .heightIn(max = 560.dp)
                 .clickable(enabled = false) {}
@@ -5346,9 +5438,12 @@ private fun ServiceStatusCenterOverlay(
                 .padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            val isCompactSvc = LocalCompactLayout.current
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (isCompactSvc) Modifier.horizontalScroll(rememberScrollState()) else Modifier),
+                horizontalArrangement = if (isCompactSvc) Arrangement.spacedBy(8.dp) else Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {

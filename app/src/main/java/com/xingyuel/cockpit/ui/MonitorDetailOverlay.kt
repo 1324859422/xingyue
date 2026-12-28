@@ -239,8 +239,8 @@ fun MonitorDetailOverlay(
                     modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    modelBox(Modifier.fillMaxWidth().heightIn(min = 240.dp))
-                    curveCol(Modifier.fillMaxWidth().heightIn(min = 260.dp))
+                    modelBox(Modifier.fillMaxWidth().height(290.dp))
+                    curveCol(Modifier.fillMaxWidth().height(290.dp))
                 }
             } else {
                 Row(
