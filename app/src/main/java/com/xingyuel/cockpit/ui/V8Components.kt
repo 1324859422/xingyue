@@ -33,8 +33,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.xingyuel.cockpit.bridge.ApiCallTracker
 import com.xingyuel.cockpit.bridge.MediaNowPlaying
 import com.xingyuel.cockpit.bridge.SteeringKeySlot
@@ -44,6 +42,8 @@ import com.xingyuel.cockpit.car.CarProfileState
 import com.xingyuel.cockpit.car.InterfaceDictionaryStore
 import androidx.compose.ui.platform.LocalContext
 import com.xingyuel.cockpit.car.VehicleSnapshot
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 data class MusicAppEntry(
     val label: String,
@@ -237,7 +237,10 @@ fun InterfaceStatusCenterDialog(
 ) {
     val context = LocalContext.current
     var activeTab by remember { mutableIntStateOf(0) } // 0 = 接口通道, 1 = 已抓取数据字典
-    var expandedId by remember { mutableStateOf<String?>("ecarx") }
+    // 独立多选展开（默认全部收起），点展开/收起任意一项绝不联动折叠上方条目导致列表跳动或最底项消失
+    val expandedIds = remember { mutableStateListOf<String>() }
+    val channelScrollState = rememberScrollState()
+    val uiScope = rememberCoroutineScope()
     var refreshTick by remember { mutableIntStateOf(0) }
     var selectedDictCat by remember { mutableStateOf("全部") }
     var probeHint by remember { mutableStateOf("") }
@@ -331,13 +334,15 @@ fun InterfaceStatusCenterDialog(
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .verticalScroll(rememberScrollState()),
+                        .verticalScroll(channelScrollState)
+                        .padding(bottom = 18.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    ApiCallTracker.channels.forEach { channel ->
+                    val totalChannels = ApiCallTracker.channels.size
+                    ApiCallTracker.channels.forEachIndexed { chIdx, channel ->
                         val isActive = channelActiveMap[channel.id] == true
                         val badgeText = channelStatusTextMap[channel.id] ?: if (isActive) "已就绪" else "未连接"
-                        val isExpanded = expandedId == channel.id
+                        val isExpanded = channel.id in expandedIds
                         val calledCount = channel.apis.count { currentTick >= 0 && ApiCallTracker.isCalled(it.id) }
 
                         Column(
@@ -352,7 +357,19 @@ fun InterfaceStatusCenterDialog(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { expandedId = if (isExpanded) null else channel.id },
+                                    .clickable {
+                                        if (isExpanded) {
+                                            expandedIds.remove(channel.id)
+                                        } else {
+                                            expandedIds.add(channel.id)
+                                            if (chIdx >= totalChannels - 2) {
+                                                uiScope.launch {
+                                                    delay(60)
+                                                    channelScrollState.animateScrollTo(channelScrollState.maxValue)
+                                                }
+                                            }
+                                        }
+                                    },
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -392,8 +409,8 @@ fun InterfaceStatusCenterDialog(
                                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp), modifier = Modifier.weight(1f)) {
                                                 Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(if (called) palette.green else palette.textSecondary.copy(alpha = 0.35f)))
                                                 Column {
-                                                    Text(api.apiName, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary)
-                                                    Text(api.zhDesc, fontSize = 10.sp, color = palette.textSecondary)
+                                                    Text(api.code, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary)
+                                                    Text(api.desc, fontSize = 10.sp, color = palette.textSecondary)
                                                 }
                                             }
                                             Text(
@@ -1279,6 +1296,82 @@ fun SystemStartupAndDebugSection(
             QuickChipBtn("应用管理", false, palette, Modifier.weight(1f)) { onOpenDebugShortcut("apps") }
             QuickChipBtn("显示设置", false, palette, Modifier.weight(1f)) { onOpenDebugShortcut("display") }
             QuickChipBtn("恢复首页默认布局", false, palette, Modifier.weight(1f), onResetHomeLayout)
+        }
+
+        // V13.3 银河/亿咖通系统实时动态 ADB 拨号口令（自动按当前月/日/12小时制时刻计算）
+        val dialCtx = LocalContext.current
+        var dialTick by remember { mutableIntStateOf(0) }
+        LaunchedEffect(Unit) {
+            while (true) {
+                delay(30_000)
+                dialTick++
+            }
+        }
+        val (codePlus10, codePlus5, timeHint) = remember(dialTick) {
+            val cal = java.util.Calendar.getInstance()
+            val mon = cal.get(java.util.Calendar.MONTH) + 1
+            val day = cal.get(java.util.Calendar.DAY_OF_MONTH)
+            val hr12 = cal.get(java.util.Calendar.HOUR).let { if (it == 0) 12 else it }
+            val dayStr = String.format(java.util.Locale.US, "%02d", day)
+            val hrStr = String.format(java.util.Locale.US, "%02d", hr12)
+            Triple(
+                "#*${mon + 10}$dayStr$hrStr",
+                "#*${mon + 5}$dayStr$hrStr",
+                "${mon}月${day}日 ${cal.get(java.util.Calendar.HOUR_OF_DAY)}时"
+            )
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 4.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(palette.bgPanel)
+                .border(1.dp, palette.accent.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("实时动态工程 / WiFi ADB 拨号口令", fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold, color = palette.textPrimary)
+                Text("当前 $timeHint 自动换算", fontSize = 10.sp, color = palette.textSecondary)
+            }
+            Text("电话拨号键盘输入即可打开 WiFi ADB 开关与 U 盘升级（银河/亿咖通通用）", fontSize = 10.sp, color = palette.textSecondary)
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("方案 A (+10)" to codePlus10, "方案 B (+5)" to codePlus5).forEach { (tag, code) ->
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(palette.bgCard)
+                            .border(1.dp, palette.border, RoundedCornerShape(10.dp))
+                            .bubbleClickable {
+                                val opened = runCatching {
+                                    val intent = android.content.Intent(
+                                        android.content.Intent.ACTION_DIAL,
+                                        android.net.Uri.parse("tel:" + android.net.Uri.encode(code))
+                                    ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    dialCtx.startActivity(intent)
+                                    true
+                                }.getOrDefault(false)
+                                val cm = dialCtx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                cm?.setPrimaryClip(android.content.ClipData.newPlainText("adb_dial_code", code))
+                                android.widget.Toast.makeText(
+                                    dialCtx,
+                                    if (opened) "已带入口令 $code 并复制到剪贴板" else "已复制口令 $code，请打开车机拨号盘输入",
+                                    android.widget.Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text(tag, fontSize = 9.5.sp, color = palette.textSecondary)
+                            Text(code, fontSize = 14.sp, fontWeight = FontWeight.Black, fontFamily = FontFamily.Monospace, color = palette.accent)
+                        }
+                        Text("去拨号 ↗", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = palette.accent)
+                    }
+                }
+            }
         }
     }
 }

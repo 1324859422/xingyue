@@ -209,12 +209,15 @@ class LocalAdbClient(context: Context) {
 
     suspend fun openEngineeringMode(): Boolean {
         val candidates = listOf(
+            "com.ecarx.engineeringmodel/.MainActivity",
+            "com.ecarx.engineeringmodel/.EngineeringActivity",
+            "ecarx.debugtools/.tbox.tBoxActMain",
+            "ecarx.debugtools/.MainActivity",
             "com.ecarx.engineer/.MainActivity",
             "com.geely.engineer/.MainActivity",
-            "com.ecarx.debug/.MainActivity",
             "com.ecarx.engmode/.MainActivity",
             "com.geely.engineeringmode/.MainActivity",
-            "com.ecarx.settings/.MainActivity",
+            "com.ecarx.debug/.MainActivity",
             "com.android.settings/.DevelopmentSettings"
         )
         for (comp in candidates) {
@@ -222,6 +225,10 @@ class LocalAdbClient(context: Context) {
             if (r.ok && !r.output.contains("Error", ignoreCase = true) && !r.output.contains("does not exist", ignoreCase = true) && !r.output.contains("Exception", ignoreCase = true)) {
                 return true
             }
+        }
+        for (pkg in listOf("com.ecarx.engineeringmodel", "ecarx.debugtools", "com.ecarx.engineer", "com.geely.engineer")) {
+            val r = execShell("monkey -p $pkg -c android.intent.category.LAUNCHER 1 2>&1")
+            if (r.ok && r.output.contains("Events injected", ignoreCase = true)) return true
         }
         return false
     }

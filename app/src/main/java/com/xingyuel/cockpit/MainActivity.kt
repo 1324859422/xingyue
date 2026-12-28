@@ -110,6 +110,8 @@ import com.xingyuel.cockpit.telemetry.buildTripRoundReport
 import com.xingyuel.cockpit.ui.AppMiniIcon
 import com.xingyuel.cockpit.ui.CarProfileScreen
 import com.xingyuel.cockpit.ui.LiveMonitorScreen
+import com.xingyuel.cockpit.ui.MonitorDetailKind
+import com.xingyuel.cockpit.ui.MonitorDetailOverlay
 import com.xingyuel.cockpit.ui.HomeTpmsCard
 import com.xingyuel.cockpit.ui.HomeSteeringCard
 import com.xingyuel.cockpit.ui.CockpitPalette
@@ -537,6 +539,7 @@ private fun CockpitApp(
     var showPermissionCenter by remember { mutableStateOf(false) }
     var showServiceStatusDialog by remember { mutableStateOf(false) }
     var showUiStylePicker by remember { mutableStateOf(false) }
+    var activeMonitorDetail by remember { mutableStateOf<MonitorDetailKind?>(null) }
     var profileDatePickerMode by remember { mutableStateOf<String?>(null) }
     var showVinEditor by remember { mutableStateOf(false) }
     var vinInputText by remember { mutableStateOf("") }
@@ -660,6 +663,7 @@ private fun CockpitApp(
     }
     var showStartupCheck by remember { mutableStateOf(true) }
     var startupCheckStep by remember { mutableStateOf(0) }
+    var startupAutoCloseSec by remember { mutableStateOf<Int?>(null) }
 
     // 本机 ADB 状态
     var adbConnected by remember { mutableStateOf(adbClient.isConnected) }
@@ -939,14 +943,12 @@ private fun CockpitApp(
         }
     }
 
-    // 首次启动精美系统自检动画（逐项检测，完成后自动淡出消失）
+    // 首次启动系统自检动画（放慢节奏每项 550ms；全部通过后进入 10 秒倒计时自动关闭，有未通过项则停留等待手动点确认）
     LaunchedEffect(Unit) {
         for (step in 1..5) {
-            delay(340)
+            delay(550)
             startupCheckStep = step
         }
-        delay(2200)
-        showStartupCheck = false
     }
 
     // 启动后静默检测 Gitee 国内更新（发现新版自动弹窗提示）
@@ -1224,6 +1226,8 @@ private fun CockpitApp(
                     // 顶栏一键打开「接口状态中心」
                     val activeChannelsCount = listOf(
                         snapshot.ecarxAvailable,
+                        snapshot.ecarxAvailable,
+                        snapshot.ecarxAvailable,
                         adbConnected,
                         autoNaviSnap.active,
                         MediaNotificationStore.isNotificationAccessEnabled(context),
@@ -1243,7 +1247,7 @@ private fun CockpitApp(
                     ) {
                         Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(v8Palette.green))
                         Text(
-                            text = "接口中心 $activeChannelsCount/8",
+                            text = "接口中心 $activeChannelsCount/${ApiCallTracker.channels.size}",
                             color = v8Palette.accent,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold
@@ -1619,12 +1623,14 @@ private fun CockpitApp(
                             )
                             CockpitTab.OVERVIEW -> LiveMonitorScreen(
                                 snapshot = snapshot,
+                                simDriving = simDriving,
                                 bgPanel = ui.bgPanel,
                                 bgCard = ui.bgCard,
                                 border = ui.border,
                                 textPrimary = ui.textPrimary,
                                 textSecondary = ui.textSecondary,
                                 accent = ui.accent,
+                                onSelectDetail = { activeMonitorDetail = it },
                                 onToast = onToast
                             )
                             CockpitTab.THEMES -> ThemeGalleryScreen(
@@ -1974,7 +1980,7 @@ private fun CockpitApp(
             Box(modifier = Modifier.fillMaxSize().background(Color(0x36FF9500)))
         }
 
-        // 首次启动精美系统自检浮层（完成后自动消失，点击可跳过）
+        // 首次启动系统自检浮层（全部通过倒计时 10 秒自动关闭；有未通过项则不自动消失，需点「确认」关闭）
         if (showStartupCheck) {
             val checkEcarx = onBridge.isConnected
             val checkAdb = adbConnected
@@ -1989,17 +1995,34 @@ private fun CockpitApp(
                 Triple("车机多媒体与歌词", if (checkMedia) "已就绪" else "可点服务状态开启", checkMedia)
             )
             val passedCount = checkRows.count { it.third }
+            val allPassed = passedCount == checkRows.size
+            val checkDone = startupCheckStep >= checkRows.size
             val progress = (startupCheckStep / 5f).coerceIn(0f, 1f)
+
+            LaunchedEffect(checkDone, allPassed) {
+                if (checkDone && allPassed) {
+                    for (sec in 10 downTo 1) {
+                        startupAutoCloseSec = sec
+                        delay(1000)
+                    }
+                    startupAutoCloseSec = 0
+                    showStartupCheck = false
+                } else {
+                    startupAutoCloseSec = null
+                }
+            }
+
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.56f))
-                    .clickable { showStartupCheck = false },
+                    .background(Color.Black.copy(alpha = 0.58f))
+                    .clickable(enabled = false) {},
                 contentAlignment = Alignment.Center
             ) {
                 Column(
                     modifier = Modifier
-                        .fillMaxWidth(0.52f)
+                        .fillMaxWidth(0.54f)
+                        .widthIn(max = 560.dp)
                         .clip(RoundedCornerShape(24.dp))
                         .background(v8Palette.modalBg)
                         .border(1.5.dp, v8Palette.accent.copy(alpha = 0.55f), RoundedCornerShape(24.dp))
@@ -2092,22 +2115,48 @@ private fun CockpitApp(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            if (passedCount == 5) "全部系统达标 · 祝您一路顺风" else "未达标项可随时点顶部「服务状态」一键重连",
-                            color = v8Palette.modalTextSecondary,
-                            fontSize = 10.5.sp
+                            text = when {
+                                !checkDone -> "正在逐项检测实车与系统通道..."
+                                allPassed -> "全部 5 项已通过 · ${startupAutoCloseSec ?: 10} 秒后自动关闭"
+                                else -> "有 ${checkRows.size - passedCount} 项未通过，已暂停自动关闭 · 点右侧确认进入"
+                            },
+                            color = if (checkDone && !allPassed) Color(0xFFF59E0B) else v8Palette.modalTextSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = if (checkDone && !allPassed) FontWeight.SemiBold else FontWeight.Normal,
+                            modifier = Modifier.weight(1f).padding(end = 10.dp)
                         )
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(50))
-                                .background(v8Palette.accent)
-                                .clickable { showStartupCheck = false }
-                                .padding(horizontal = 14.dp, vertical = 5.dp)
+                                .background(if (checkDone && !allPassed) Color(0xFFF59E0B) else v8Palette.accent)
+                                .bubbleClickable { showStartupCheck = false }
+                                .padding(horizontal = 18.dp, vertical = 7.dp)
                         ) {
-                            Text("立即进入", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                text = when {
+                                    checkDone && allPassed -> "确认 (${startupAutoCloseSec ?: 10}s)"
+                                    else -> "确认"
+                                },
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
                         }
                     }
                 }
             }
+        }
+
+        activeMonitorDetail?.let { detailKind ->
+            MonitorDetailOverlay(
+                kind = detailKind,
+                snapshot = snapshot,
+                samples = if (roundSamples.size >= 2) roundSamples.toList() else chartSamples,
+                simDriving = simDriving,
+                uiStyle = uiStyle,
+                palette = v8Palette,
+                onDismiss = { activeMonitorDetail = null }
+            )
         }
 
         if (showUiStylePicker) {
@@ -3544,6 +3593,8 @@ private fun V8QuickPill(
     }
 }
 
+private data class HvacQuickBtn(val label: String, val active: Boolean, val onClick: () -> Unit)
+
 @Composable
 private fun ControlScreen(
     snapshot: VehicleSnapshot,
@@ -3774,40 +3825,40 @@ private fun ControlScreen(
 
             // 一排快捷按钮：电源 / A/C / AUTO / 双区同步 / 前除雾 / 后除雾 / 内外循环
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                val quickBtns: List<Triple<String, Boolean, () -> Unit>> = listOf(
-                    Triple(if (hvacPowerOn) "空调：开" else "空调：关", hvacPowerOn) {
+                val quickBtns = listOf(
+                    HvacQuickBtn(if (hvacPowerOn) "空调：开" else "空调：关", hvacPowerOn) {
                         hvacPowerOn = !hvacPowerOn
                         val (_, msg) = onBridge.setHvacDynamic(listOf("POWER"), intValue = if (hvacPowerOn) 1 else 0)
                         hvacHint = msg
                     },
-                    Triple("A/C 制冷", hvacAcOn) {
+                    HvacQuickBtn("A/C 制冷", hvacAcOn) {
                         hvacAcOn = !hvacAcOn
                         val (_, msg) = onBridge.setHvacDynamic(listOf("AC"), intValue = if (hvacAcOn) 1 else 0)
                         hvacHint = msg
                     },
-                    Triple("AUTO", hvacAutoOn) {
+                    HvacQuickBtn("AUTO", hvacAutoOn) {
                         hvacAutoOn = !hvacAutoOn
                         val (_, msg) = onBridge.setHvacDynamic(listOf("AUTO"), intValue = if (hvacAutoOn) 1 else 0)
                         hvacHint = msg
                     },
-                    Triple("双区同步", hvacSyncOn) {
+                    HvacQuickBtn("双区同步", hvacSyncOn) {
                         hvacSyncOn = !hvacSyncOn
                         if (hvacSyncOn) passTemp = driverTemp
                         val (_, msg) = onBridge.setHvacDynamic(listOf("SYNC"), intValue = if (hvacSyncOn) 1 else 0)
                         hvacHint = msg
                     },
-                    Triple("前除雾", hvacFrontDefrost) {
+                    HvacQuickBtn("前除雾", hvacFrontDefrost) {
                         hvacFrontDefrost = !hvacFrontDefrost
                         val (_, msg) = onBridge.setHvacDynamic(listOf("DEFROST", "FRONT"), intValue = if (hvacFrontDefrost) 1 else 0)
                         hvacHint = msg
                     },
-                    Triple("后除雾", snapshot.rearDefrostOn) {
+                    HvacQuickBtn("后除雾", snapshot.rearDefrostOn) {
                         val next = !snapshot.rearDefrostOn
                         onBridge.setToggle(CarProperties.DEFROST_REAR, 0, if (next) 1 else 0)
                         onUpdate(snapshot.copy(rearDefrostOn = next))
                         hvacHint = if (next) "已开启后风挡除雾 (0x10040300)" else "已关闭后风挡除雾"
                     },
-                    Triple(if (snapshot.recirculationOn) "内循环" else "外循环", snapshot.recirculationOn) {
+                    HvacQuickBtn(if (snapshot.recirculationOn) "内循环" else "外循环", snapshot.recirculationOn) {
                         val next = !snapshot.recirculationOn
                         onBridge.setAirCirculation(next)
                         onUpdate(snapshot.copy(recirculationOn = next))
@@ -4468,7 +4519,12 @@ private fun ToolsScreen(
                 onRestoreFactoryLauncher = { onOpenSystemIntent("launcher") },
                 onOpenDebugShortcut = { tag ->
                     if (tag == "engineering") {
-                        onRunAdbAction("探测并打开吉利工程模式") { adbClient.openEngineeringMode() }
+                        val launchedDirect = launchGeelyEngineeringModeDirect(context)
+                        if (launchedDirect) {
+                            onToast("已直接唤起吉利原厂工程模式")
+                        } else {
+                            onRunAdbAction("通过 ADB 唤起吉利工程模式") { adbClient.openEngineeringMode() }
+                        }
                     } else {
                         onOpenSystemIntent(tag)
                     }
@@ -4983,4 +5039,76 @@ private fun SmallToggle(label: String, active: Boolean, ui: UiPalette, modifier:
     ) {
         Text(label, color = if (active) Color.White else ui.textPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
     }
+}
+
+/**
+ * V13.3 免 ADB 直跳吉利 / 亿咖通原厂工程模式：
+ * 1) 优先直启实车常见包名（com.ecarx.engineeringmodel / ecarx.debugtools 等）
+ * 2) 若未命中，自动扫描本机已安装的 engineer / debugtools / engmode 包尝试直跳
+ */
+private fun launchGeelyEngineeringModeDirect(context: Context): Boolean {
+    val pm = context.packageManager
+    val directPkgs = listOf(
+        "com.ecarx.engineeringmodel",
+        "ecarx.debugtools",
+        "com.ecarx.engineer",
+        "com.geely.engineer",
+        "com.ecarx.engmode",
+        "com.geely.engineeringmode",
+        "com.ecarx.debug",
+        "com.geely.debugtools"
+    )
+    for (pkg in directPkgs) {
+        val launch = runCatching { pm.getLaunchIntentForPackage(pkg) }.getOrNull()
+        if (launch != null) {
+            val ok = runCatching {
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(launch)
+                true
+            }.getOrDefault(false)
+            if (ok) return true
+        }
+    }
+    val explicitComponents = listOf(
+        "com.ecarx.engineeringmodel" to "com.ecarx.engineeringmodel.MainActivity",
+        "com.ecarx.engineeringmodel" to "com.ecarx.engineeringmodel.EngineeringActivity",
+        "ecarx.debugtools" to "ecarx.debugtools.tbox.tBoxActMain",
+        "ecarx.debugtools" to "ecarx.debugtools.MainActivity",
+        "com.ecarx.engineer" to "com.ecarx.engineer.MainActivity",
+        "com.geely.engineer" to "com.geely.engineer.MainActivity"
+    )
+    for ((pkg, cls) in explicitComponents) {
+        val ok = runCatching {
+            val intent = Intent().apply {
+                component = android.content.ComponentName(pkg, cls)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
+        if (ok) return true
+    }
+    // 动态扫描本机已安装的工程/调试包
+    val scanned = runCatching {
+        pm.getInstalledPackages(0)
+            .map { it.packageName }
+            .filter { p ->
+                p != context.packageName && (
+                    p.contains("engineering", ignoreCase = true) ||
+                        p.contains("engmode", ignoreCase = true) ||
+                        p.contains("debugtools", ignoreCase = true) ||
+                        p.contains("factorymode", ignoreCase = true)
+                    )
+            }
+    }.getOrDefault(emptyList())
+    for (pkg in scanned) {
+        val launch = runCatching { pm.getLaunchIntentForPackage(pkg) }.getOrNull() ?: continue
+        val ok = runCatching {
+            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(launch)
+            true
+        }.getOrDefault(false)
+        if (ok) return true
+    }
+    return false
 }
