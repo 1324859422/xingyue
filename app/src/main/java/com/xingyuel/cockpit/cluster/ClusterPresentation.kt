@@ -336,6 +336,18 @@ class ClusterNativeView(context: Context) : View(context) {
             canvas.drawRect(0f, 0f, fullW, drawH, bgPaint)
         }
 
+        // V14.6.0 浅色主题顶部 0~13% 叠加柔和深色护眼渐变条，确保原厂白色时间/温度/G-Pilot 锐利清晰
+        if (Color.luminance(skin.bgStart.toArgb()) > 0.55f && bmp == null) {
+            bgPaint.shader = LinearGradient(
+                0f, 0f, 0f, drawH * 0.16f,
+                Color.argb(138, 18, 22, 30),
+                Color.argb(0, 18, 22, 30),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawRect(0f, 0f, fullW, drawH * 0.16f, bgPaint)
+            bgPaint.shader = null
+        }
+
         // 2. 自检扫表进度计算：V14.4.0 配合 2.4 秒动画，优雅渐变后扫表 0 -> 92% -> 实车值
         val realRpmFrac = ((snapshot.rpm ?: 0) / 8000f).coerceIn(0f, 1f)
         val realSpdFrac = ((snapshot.speedKmh ?: 0) / 240f).coerceIn(0f, 1f)
@@ -454,13 +466,13 @@ class ClusterNativeView(context: Context) : View(context) {
 
         // 左右斜切机甲飞翼装饰（避开顶栏 0~13% 和底栏 85~100%）
         val leftWing = Path().apply {
-            moveTo(0f, h * 0.14f)
-            lineTo(w * 0.24f, h * 0.14f)
+            moveTo(0f, h * 0.02f)
+            lineTo(w * 0.24f, h * 0.02f)
             lineTo(w * 0.15f, h * 0.62f)
             lineTo(0f, h * 0.62f)
             close()
         }
-        fillPaint.shader = LinearGradient(0f, h * 0.14f, w * 0.24f, h * 0.62f,
+        fillPaint.shader = LinearGradient(0f, h * 0.02f, w * 0.24f, h * 0.62f,
             Color.argb(46, Color.red(accent), Color.green(accent), Color.blue(accent)),
             Color.argb(10, Color.red(accent), Color.green(accent), Color.blue(accent)),
             Shader.TileMode.CLAMP)
@@ -468,13 +480,13 @@ class ClusterNativeView(context: Context) : View(context) {
         fillPaint.shader = null
 
         val rightWing = Path().apply {
-            moveTo(w, h * 0.14f)
-            lineTo(w * 0.76f, h * 0.14f)
+            moveTo(w, h * 0.02f)
+            lineTo(w * 0.76f, h * 0.02f)
             lineTo(w * 0.85f, h * 0.62f)
             lineTo(w, h * 0.62f)
             close()
         }
-        fillPaint.shader = LinearGradient(w, h * 0.14f, w * 0.76f, h * 0.62f,
+        fillPaint.shader = LinearGradient(w, h * 0.02f, w * 0.76f, h * 0.62f,
             Color.argb(58, Color.red(accent), Color.green(accent), Color.blue(accent)),
             Color.argb(12, Color.red(accent2), Color.green(accent2), Color.blue(accent2)),
             Shader.TileMode.CLAMP)
@@ -484,8 +496,8 @@ class ClusterNativeView(context: Context) : View(context) {
         // 斜切高亮科技边框线
         strokePaint.color = Color.argb(150, Color.red(accent), Color.green(accent), Color.blue(accent))
         strokePaint.strokeWidth = 3f
-        canvas.drawLine(w * 0.24f, h * 0.14f, w * 0.15f, h * 0.62f, strokePaint)
-        canvas.drawLine(w * 0.76f, h * 0.14f, w * 0.85f, h * 0.62f, strokePaint)
+        canvas.drawLine(w * 0.24f, h * 0.02f, w * 0.15f, h * 0.62f, strokePaint)
+        canvas.drawLine(w * 0.76f, h * 0.02f, w * 0.85f, h * 0.62f, strokePaint)
 
         // 左翼：机甲分段斜切 RPM 能量条 (y = 67% ~ 78%，稳稳留在底部 85% 安全区之上)
         drawSlantedEnergyBar(
@@ -791,7 +803,7 @@ class ClusterNativeView(context: Context) : View(context) {
                 val labelR = radius * 0.62f
                 textPaint.color = if (isRed) Color.rgb(239, 68, 68) else textPrimary
                 textPaint.typeface = Typeface.DEFAULT_BOLD
-                textPaint.textSize = radius * 0.145f
+                textPaint.textSize = radius * if (stepLabelMultiplier >= 10) 0.122f else 0.145f
                 canvas.drawText(
                     "${majorIdx * stepLabelMultiplier}",
                     cx + (cos(rad) * labelR).toFloat(),

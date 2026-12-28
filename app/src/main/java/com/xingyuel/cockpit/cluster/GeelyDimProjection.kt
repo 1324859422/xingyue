@@ -65,7 +65,7 @@ object GeelyDimProjection {
                     String::class.java,
                     Boolean::class.javaPrimitiveType
                 )
-                m.invoke(dim, mode, context.packageName, "BinzCockpit", on)
+                m.invoke(dim, if (on) mode else 0, context.packageName, "BinzCockpit", on)
                 ok = true
                 lastChannel = "DimInteraction.setPresentationToDimSwitch"
             }
@@ -206,22 +206,23 @@ object GeelyDimProjection {
     }
 
     fun setProjection(on: Boolean, context: Context? = null, mode: Int = currentMode): Boolean {
-        currentMode = mode.coerceIn(1, 4)
+        val sendMode = if (on) mode.coerceIn(1, 4) else 0
+        if (on) currentMode = sendMode
         lastChannel = ""
         val errs = mutableListOf<String>()
         val channels = mutableListOf<String>()
 
         // V14.4.1 修复：不再因为 DimInteraction 没抛异常就直接 return 而跳过 dimprotocol tx12！
-        val okDim = tryDimInteraction(context, on, currentMode)
+        val okDim = tryDimInteraction(context, on, sendMode)
         if (okDim && lastChannel.isNotBlank()) channels.add(lastChannel)
         if (!okDim && lastError.isNotBlank()) errs.add(lastError)
 
-        val okProto = tryDimProtocolBinder(on, currentMode)
-        if (okProto) channels.add("dimprotocol.setNaviMode($currentMode)")
+        val okProto = tryDimProtocolBinder(on, sendMode)
+        if (okProto) channels.add("dimprotocol.setNaviMode($sendMode)")
         if (!okProto && lastError.isNotBlank()) errs.add(lastError)
 
-        val okNavi = tryDimNaviBinder(on, currentMode)
-        if (okNavi) channels.add("DimNaviService.tx9($currentMode)")
+        val okNavi = tryDimNaviBinder(on, sendMode)
+        if (okNavi) channels.add("DimNaviService.tx9($sendMode)")
         if (!okNavi && lastError.isNotBlank()) errs.add(lastError)
 
         if (channels.isNotEmpty()) {

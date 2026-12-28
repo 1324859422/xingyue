@@ -528,6 +528,15 @@ object MediaNotificationStore {
         val cleanText = text?.trim().orEmpty()
         val cleanTicker = ticker?.trim().orEmpty()
         if (cleanTitle.isBlank() && cleanText.isBlank() && cleanTicker.isBlank()) return
+        // V14.6.0 过滤 Android 系统前台保活垃圾通知（如“QQ音乐”正在运行 / 点按即可了解详情或停止应用。）
+        val combined = "$cleanTitle $cleanText $cleanTicker"
+        if (
+            combined.contains("正在运行") ||
+            combined.contains("点按即可了解详情") ||
+            combined.contains("停止应用") ||
+            combined.contains("is running", ignoreCase = true) ||
+            combined.contains("tap for more information", ignoreCase = true)
+        ) return
         ApiCallTracker.markCalled("notify_media")
         ApiCallTracker.markCalled("notify_active")
         val now = System.currentTimeMillis()

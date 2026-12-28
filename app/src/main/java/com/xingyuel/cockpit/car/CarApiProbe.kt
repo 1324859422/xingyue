@@ -150,6 +150,87 @@ object CarApiProbe {
         ).forEach { clsName ->
             sb.append(dumpStaticIntConstants(clsName, tpmsKw))
         }
+        sb.appendLine("【V14.5.1 扩展胎压/底盘/信息接口深度扫描】")
+        val extraTpmsClasses = listOf(
+            "com.ecarx.xui.adaptapi.car.sensor.ISensorEvent",
+            "com.ecarx.xui.adaptapi.car.vehicle.ISafety",
+            "com.ecarx.xui.adaptapi.car.vehicle.ISetting",
+            "com.ecarx.xui.adaptapi.car.vehicle.IDriveMode",
+            "com.ecarx.xui.adaptapi.car.vehicle.IAdas",
+            "com.ecarx.xui.adaptapi.car.vehicle.IParking",
+            "com.ecarx.xui.adaptapi.car.vehicle.IHybrid",
+            "com.ecarx.xui.adaptapi.car.vehicle.IInfo",
+            "com.ecarx.xui.adaptapi.car.diagnostics.IDiagnostics",
+            "com.ecarx.xui.adaptapi.car.ICarInfo",
+            "com.ecarx.xui.adaptapi.car.privateservice.IPrivateService",
+            "com.ecarx.xui.adaptapi.car.vehicle.ISystem",
+            "com.geely.os.car.GlyCar",
+            "com.geely.os.car.GlyCarInfo",
+            "android.car.hardware.CarSensorManager",
+            "android.car.hardware.CarInfoManager"
+        )
+        extraTpmsClasses.forEach { clsName ->
+            runCatching {
+                val cls = Class.forName(clsName)
+                val fields = cls.fields
+                    .filter { java.lang.reflect.Modifier.isStatic(it.modifiers) && it.type == Int::class.javaPrimitiveType }
+                    .filter { f -> tpmsKw.any { k -> f.name.contains(k, ignoreCase = true) } }
+                    .sortedBy { it.name }
+                val methods = cls.methods
+                    .filter { m -> tpmsKw.any { k -> m.name.contains(k, ignoreCase = true) } }
+                    .map { it.name }
+                    .distinct()
+                    .sorted()
+                if (fields.isNotEmpty() || methods.isNotEmpty()) {
+                    sb.appendLine("• $clsName")
+                    fields.forEach { f ->
+                        val v = runCatching { f.getInt(null) }.getOrNull()
+                        if (v != null) sb.appendLine("  ${f.name} = 0x${Integer.toHexString(v)} ($v)")
+                    }
+                    if (methods.isNotEmpty()) {
+                        sb.appendLine("  methods: ${methods.joinToString(", ")}")
+                    }
+                }
+            }
+        }
+        sb.appendLine("【V14.5.1 DIM 飞屏模式枚举与方法扫描】")
+        val dimClasses = listOf(
+            "com.ecarx.xui.adaptapi.diminteraction.DimInteraction",
+            "com.ecarx.xui.adaptapi.diminteraction.DimInteraction\$IDimMenuInteraction",
+            "com.ecarx.xui.adaptapi.diminteraction.IDimMenuInteraction",
+            "com.ecarx.xui.adaptapi.diminteraction.INaviInteraction",
+            "com.ecarx.xui.adaptapi.diminteraction.IMediaInteraction",
+            "com.ecarx.xui.adaptapi.diminteraction.DimInteraction\$NaviMode",
+            "com.ecarx.xui.adaptapi.diminteraction.DimInteraction\$PresentationType",
+            "ecarx.dimprotocol.IDIMProtocolService",
+            "ecarx.dimprotocol.IDIMProtocolService\$Stub"
+        )
+        val dimKw = listOf("MODE", "NAVI", "DIM", "PRESENT", "CARD", "FULL", "SCREEN", "TYPE", "SWITCH")
+        dimClasses.forEach { clsName ->
+            runCatching {
+                val cls = Class.forName(clsName)
+                val fields = cls.fields
+                    .filter { java.lang.reflect.Modifier.isStatic(it.modifiers) && it.type == Int::class.javaPrimitiveType }
+                    .filter { f -> dimKw.any { k -> f.name.contains(k, ignoreCase = true) } }
+                    .sortedBy { it.name }
+                if (fields.isNotEmpty()) {
+                    sb.appendLine("• $clsName (枚举)")
+                    fields.take(45).forEach { f ->
+                        val v = runCatching { f.getInt(null) }.getOrNull()
+                        if (v != null) sb.appendLine("  ${f.name} = $v (0x${Integer.toHexString(v)})")
+                    }
+                }
+                val methods = cls.declaredMethods
+                    .filter { m -> dimKw.any { k -> m.name.contains(k, ignoreCase = true) } }
+                    .map { "${it.name}(${it.parameterTypes.joinToString(",") { p -> p.simpleName }})" }
+                    .distinct()
+                    .sorted()
+                if (methods.isNotEmpty()) {
+                    sb.appendLine("• $clsName (方法)")
+                    methods.take(30).forEach { sb.appendLine("  $it") }
+                }
+            }
+        }
         sb.appendLine("【ISensor 常用传感器全量】")
         sb.append(dumpStaticIntConstants("com.ecarx.xui.adaptapi.car.sensor.ISensor", kw))
         return sb.toString().trim()

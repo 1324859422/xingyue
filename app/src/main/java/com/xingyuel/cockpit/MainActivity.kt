@@ -466,19 +466,11 @@ class MainActivity : ComponentActivity() {
             return false
         }
         clusterPresentation = pres
-        // 无论投射到哪块屏幕，都在主屏右上角挂一个永远可点的红色「停止投射 ✕」急救按钮
-        ProjectionExitOverlay.show(this) {
-            stopClusterCast()
-            showQuickToast("已停止仪表投射")
-        }
-        if (displayId == 1 || displayId == 2) {
-            val ch = GeelyDimProjection.lastChannel.ifBlank { "DIM" }
-            val tip = if (dimSwitchActive) "已通过 $ch 投射到 #$displayId" else "已投射到 #$displayId，但 DIM 未开启：${GeelyDimProjection.lastError.ifBlank { "未知" }}"
-            showQuickToast(tip)
-        } else if (displayId == 0) {
-            showQuickToast("已投射到中控主屏(#0)，点击右上角红钮可退出")
-        } else {
-            showQuickToast("已投射到 #$displayId，点击右上角红钮可退出")
+        // V14.5.2 移除右上角冗余红色悬浮退出钮：#0/#3 可直接长按画面 3 秒退出，#2 仪表可在投射页内一键关闭
+        ProjectionExitOverlay.dismiss(this)
+        // V14.6.0 去掉星越L上过大的系统 Toast 弹框；仅在 DIM 切换异常时给出简短提示
+        if ((displayId == 1 || displayId == 2) && !dimSwitchActive) {
+            showQuickToast("DIM 未开启，请检查模式")
         }
         return true
     }
@@ -488,10 +480,11 @@ class MainActivity : ComponentActivity() {
         runCatching { clusterPresentation?.dismiss() }
         clusterPresentation = null
         ClusterOverlayConfig.activePresentation = null
-        if (dimSwitchActive) {
-            GeelyDimProjection.setProjection(false, this)
-            dimSwitchActive = false
+        // V14.6.1 无论之前是否记录过 dimSwitchActive，退出投射时强制向 DIM 发送 0，彻底避免仪表盘发黑卡住
+        if (dimSwitchActive || GeelyDimProjection.isAvailable()) {
+            GeelyDimProjection.setProjection(false, this, 0)
         }
+        dimSwitchActive = false
     }
 
     override fun onDestroy() {
@@ -3682,24 +3675,32 @@ private fun ControlScreen(
         var fanLevel by remember { mutableStateOf(0) }
         var hvacHint by remember { mutableStateOf("正在同步实车空调状态...") }
 
-        // V14.3 进入车控界面时立即读取实车空调当前真实状态并同步所有按钮
+        var lastLocalHvacOpMs by remember { mutableStateOf(0L) }
+        // V14.6.0 停留车控界面期间每 2 秒自动检测实车空调状态并同步按钮/温度/风量（刚操作完 2.2s 内不回弹覆盖，保证跟手）
         LaunchedEffect(snapshot.ecarxAvailable) {
-            if (snapshot.ecarxAvailable) {
-                val st = onBridge.readHvacLiveState()
-                st.powerOn?.let { hvacPowerOn = it }
-                st.acOn?.let { hvacAcOn = it }
-                st.autoOn?.let { hvacAutoOn = it }
-                st.frontDefrostOn?.let { hvacFrontDefrost = it }
-                st.fanLevel?.let { fanLevel = it }
-                st.driverTempC?.let { driverTemp = it }
-                st.passTempC?.let { passTemp = it }
-                var nextSnap = snapshot
-                st.rearDefrostOn?.let { nextSnap = nextSnap.copy(rearDefrostOn = it) }
-                st.recirculationOn?.let { nextSnap = nextSnap.copy(recirculationOn = it) }
-                if (nextSnap != snapshot) onUpdate(nextSnap)
-                hvacHint = "已同步实车 · 车内 ${snapshot.indoorTempC?.let { String.format("%.1f°C", it) } ?: "--"} · 车外 ${snapshot.ambientTempC?.let { String.format("%.1f°C", it) } ?: "--"}"
-            } else {
+            if (!snapshot.ecarxAvailable) {
                 hvacHint = "未连接实车 · 车内 ${snapshot.indoorTempC?.let { String.format("%.1f°C", it) } ?: "--"}"
+                return@LaunchedEffect
+            }
+            while (true) {
+                if (System.currentTimeMillis() - lastLocalHvacOpMs > 2200L) {
+                    val st = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        onBridge.readHvacLiveState()
+                    }
+                    st.powerOn?.let { hvacPowerOn = it }
+                    st.acOn?.let { hvacAcOn = it }
+                    st.autoOn?.let { hvacAutoOn = it }
+                    st.frontDefrostOn?.let { hvacFrontDefrost = it }
+                    st.fanLevel?.let { fanLevel = it }
+                    st.driverTempC?.let { driverTemp = it }
+                    st.passTempC?.let { passTemp = it }
+                    var nextSnap = snapshot
+                    st.rearDefrostOn?.let { nextSnap = nextSnap.copy(rearDefrostOn = it) }
+                    st.recirculationOn?.let { nextSnap = nextSnap.copy(recirculationOn = it) }
+                    if (nextSnap != snapshot) onUpdate(nextSnap)
+                    hvacHint = "实时同步 · 车内 ${snapshot.indoorTempC?.let { String.format("%.1f°C", it) } ?: "--"} · 车外 ${snapshot.ambientTempC?.let { String.format("%.1f°C", it) } ?: "--"}"
+                }
+                kotlinx.coroutines.delay(2000L)
             }
         }
 
@@ -3749,6 +3750,7 @@ private fun ControlScreen(
                 ) {
                     Box(
                         modifier = Modifier.size(30.dp).clip(CircleShape).background(ui.bgCard).bubbleClickable {
+                            lastLocalHvacOpMs = System.currentTimeMillis()
                             driverTemp = (driverTemp - 0.5f).coerceIn(16f, 32f)
                             if (hvacSyncOn) passTemp = driverTemp
                             val (_, msg) = onBridge.setHvacTemp(1, driverTemp)
@@ -3762,6 +3764,7 @@ private fun ControlScreen(
                     }
                     Box(
                         modifier = Modifier.size(30.dp).clip(CircleShape).background(ui.accentSoft).bubbleClickable {
+                            lastLocalHvacOpMs = System.currentTimeMillis()
                             driverTemp = (driverTemp + 0.5f).coerceIn(16f, 32f)
                             if (hvacSyncOn) passTemp = driverTemp
                             val (_, msg) = onBridge.setHvacTemp(1, driverTemp)
@@ -3796,6 +3799,7 @@ private fun ControlScreen(
                                     .clip(RoundedCornerShape(6.dp))
                                     .background(if (active) ui.accent else ui.bgCard)
                                     .bubbleClickable {
+                                        lastLocalHvacOpMs = System.currentTimeMillis()
                                         hvacPowerOn = true
                                         fanLevel = lv
                                         val (_, msg) = onBridge.setHvacFanLevel(lv)
@@ -3824,6 +3828,7 @@ private fun ControlScreen(
                     Box(
                         modifier = Modifier.size(30.dp).clip(CircleShape).background(ui.bgCard).bubbleClickable {
                             hvacSyncOn = false
+                            lastLocalHvacOpMs = System.currentTimeMillis()
                             passTemp = (passTemp - 0.5f).coerceIn(16f, 32f)
                             val (_, msg) = onBridge.setHvacTemp(4, passTemp)
                             hvacHint = "副驾 ${String.format("%.1f°C", passTemp)} · $msg"
@@ -3837,6 +3842,7 @@ private fun ControlScreen(
                     Box(
                         modifier = Modifier.size(30.dp).clip(CircleShape).background(ui.accentSoft).bubbleClickable {
                             hvacSyncOn = false
+                            lastLocalHvacOpMs = System.currentTimeMillis()
                             passTemp = (passTemp + 0.5f).coerceIn(16f, 32f)
                             val (_, msg) = onBridge.setHvacTemp(4, passTemp)
                             hvacHint = "副驾 ${String.format("%.1f°C", passTemp)} · $msg"
@@ -3873,16 +3879,19 @@ private fun ControlScreen(
             ) {
                 val quickBtns = listOf(
                     HvacQuickBtn(if (hvacPowerOn) "空调：开" else "空调：关", hvacPowerOn) {
+                        lastLocalHvacOpMs = System.currentTimeMillis()
                         hvacPowerOn = !hvacPowerOn
                         val (_, msg) = onBridge.setHvacPower(hvacPowerOn)
                         hvacHint = msg
                     },
                     HvacQuickBtn("A/C 制冷", hvacAcOn) {
+                        lastLocalHvacOpMs = System.currentTimeMillis()
                         hvacAcOn = !hvacAcOn
                         val (_, msg) = onBridge.setHvacExact(CarProperties.HVAC_FUNC_AC, if (hvacAcOn) 1 else 0)
                         hvacHint = msg
                     },
                     HvacQuickBtn("AUTO", hvacAutoOn) {
+                        lastLocalHvacOpMs = System.currentTimeMillis()
                         hvacAutoOn = !hvacAutoOn
                         val (_, msg) = onBridge.setHvacExact(CarProperties.HVAC_FUNC_AUTO, if (hvacAutoOn) 1 else 0)
                         hvacHint = msg
@@ -3890,11 +3899,13 @@ private fun ControlScreen(
                     HvacQuickBtn("双区同步", false) {
                         // V14.2 单次同步按钮（非开关模式），同步副驾温度到主驾并写 0x10060500 / 0x10010500
                         hvacSyncOn = true
+                        lastLocalHvacOpMs = System.currentTimeMillis()
                         passTemp = driverTemp
                         val (_, msg) = onBridge.syncHvacZones(driverTemp)
                         hvacHint = msg
                     },
                     HvacQuickBtn("前除雾", hvacFrontDefrost) {
+                        lastLocalHvacOpMs = System.currentTimeMillis()
                         hvacFrontDefrost = !hvacFrontDefrost
                         val (_, msg) = onBridge.setHvacExact(CarProperties.HVAC_FUNC_DEFROST_FRONT, if (hvacFrontDefrost) 1 else 0)
                         hvacHint = msg
@@ -5135,6 +5146,18 @@ private fun ClusterCastScreen(
     var liveNaviMode by remember { mutableStateOf(GeelyDimProjection.getStatusInt()) }
     val dimCtx = LocalContext.current
     val isCompact = LocalCompactLayout.current
+    // V14.6.0 每 1.5 秒校验实际投射对象是否仍存活，未成功或外部关闭时自动把按钮同步回「已关闭」
+    LaunchedEffect(casting) {
+        if (casting) {
+            while (true) {
+                kotlinx.coroutines.delay(1500L)
+                if (ClusterOverlayConfig.activePresentation?.get() == null) {
+                    onToggleCast()
+                    break
+                }
+            }
+        }
+    }
     Box(modifier = Modifier.fillMaxSize()) {
     val castPreviewPanel: @Composable (Modifier) -> Unit = { mod ->
         Column(modifier = mod.clip(RoundedCornerShape(18.dp)).background(ui.bgPanel).border(1.dp, ui.border, RoundedCornerShape(18.dp)).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
