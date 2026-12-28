@@ -106,7 +106,7 @@ fun UiStylePickerOverlay(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.62f))
-            .clickable { onDismiss() },
+            .noRippleClickable { onDismiss() },
         contentAlignment = Alignment.Center
     ) {
         Column(
@@ -261,7 +261,7 @@ fun InterfaceStatusCenterDialog(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.62f))
-            .clickable { onDismiss() },
+            .noRippleClickable { onDismiss() },
         contentAlignment = Alignment.Center
     ) {
         Column(
@@ -1852,7 +1852,7 @@ fun ProfileDatePickerOverlay(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.62f))
-            .clickable { onDismiss() },
+            .noRippleClickable { onDismiss() },
         contentAlignment = Alignment.Center
     ) {
         Column(
@@ -2073,7 +2073,7 @@ fun PermissionCheckCenterDialog(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.62f))
-            .clickable { onDismiss() },
+            .noRippleClickable { onDismiss() },
         contentAlignment = Alignment.Center
     ) {
         Column(

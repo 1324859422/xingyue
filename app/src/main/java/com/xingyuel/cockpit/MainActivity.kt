@@ -2,6 +2,8 @@ package com.xingyuel.cockpit
 
 import android.content.Context
 import android.content.Intent
+import android.app.Activity
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -130,6 +132,8 @@ import com.xingyuel.cockpit.ui.UiStylePickerButton
 import com.xingyuel.cockpit.ui.UiStylePickerOverlay
 import com.xingyuel.cockpit.ui.V8TelemetryStrip
 import com.xingyuel.cockpit.ui.bubbleClickable
+import com.xingyuel.cockpit.ui.LocalCompactLayout
+import com.xingyuel.cockpit.ui.noRippleClickable
 import com.xingyuel.cockpit.ui.heatLevelColor
 import com.xingyuel.cockpit.ui.resolveCockpitPalette
 import com.xingyuel.cockpit.ui.ventLevelColor
@@ -412,6 +416,20 @@ class MainActivity : ComponentActivity() {
                 startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                 true
             }.getOrDefault(false)
+            "notify" -> runCatching {
+                startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                true
+            }.getOrElse {
+                runCatching { startActivity(Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS")); true }.getOrDefault(false)
+            }
+            "write_settings" -> runCatching {
+                startActivity(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:$packageName")))
+                true
+            }.getOrDefault(false)
+            "app_info" -> runCatching {
+                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+                true
+            }.getOrDefault(false)
             else -> false
         }
         if (!ok) showQuickToast("当前车机系统未开放该原生入口")
@@ -523,6 +541,15 @@ private fun CockpitApp(
     val prefs = remember { context.getSharedPreferences("xyl_prefs", Context.MODE_PRIVATE) }
 
     var darkMode by remember { mutableStateOf(prefs.getBoolean("dark_mode", false)) }
+    var layoutOrientMode by remember { mutableStateOf(prefs.getString("layout_orient_mode", "auto") ?: "auto") }
+    LaunchedEffect(layoutOrientMode) {
+        val act = context as? Activity ?: return@LaunchedEffect
+        act.requestedOrientation = when (layoutOrientMode) {
+            "port" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            "land" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            else -> ActivityInfo.SCREEN_ORIENTATION_FULL_USER
+        }
+    }
     var eyeCareFilter by remember { mutableStateOf(false) }
     var brightness by remember { mutableStateOf(0.95f) }
     var uiStyle by remember { mutableStateOf(CockpitUiStyle.fromId(prefs.getString("ui_style", "carplay"))) }
@@ -841,9 +868,6 @@ private fun CockpitApp(
         } else {
             // 3. 无 ADB 且未开通知权限时，走 AudioManager + 媒体按键广播
             onSendMediaKeyFallback(keyCode)
-            if (!MediaNotificationStore.isNotificationAccessEnabled(context)) {
-                onToast("已发送切歌指令（若车机音乐未响应，请点「服务状态」开启通知使用权或连 ADB）")
-            }
         }
     }
 
@@ -1222,9 +1246,12 @@ private fun CockpitApp(
         if (casting) onUpdateCast(snapshot, activeSkin)
     }
 
-    Box(modifier = Modifier.fillMaxSize().background(v8Palette.bgBrush)) {
-        Column(modifier = Modifier.fillMaxSize().padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            // 顶栏
+    BoxWithConstraints(modifier = Modifier.fillMaxSize().background(v8Palette.bgBrush)) {
+        val isCompactLayout = maxWidth < 680.dp || maxHeight > maxWidth
+        CompositionLocalProvider(LocalCompactLayout provides isCompactLayout) {
+        Box(modifier = Modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxSize().padding(if (isCompactLayout) 8.dp else 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            // 顶栏（手机竖屏或星越L分屏窄窗时自动支持横向滑动，绝不裁切挤压）
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1232,9 +1259,10 @@ private fun CockpitApp(
                     .clip(RoundedCornerShape(14.dp))
                     .background(ui.bgPanel)
                     .border(1.dp, ui.border, RoundedCornerShape(14.dp))
-                    .padding(horizontal = 14.dp),
+                    .then(if (isCompactLayout) Modifier.horizontalScroll(rememberScrollState()) else Modifier)
+                    .padding(horizontal = if (isCompactLayout) 10.dp else 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = if (isCompactLayout) Arrangement.spacedBy(8.dp) else Arrangement.SpaceBetween
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
@@ -1357,6 +1385,32 @@ private fun CockpitApp(
                             .clip(RoundedCornerShape(50))
                             .background(ui.bgCard)
                             .bubbleClickable {
+                                val next = when (layoutOrientMode) {
+                                    "auto" -> "port"
+                                    "port" -> "land"
+                                    else -> "auto"
+                                }
+                                layoutOrientMode = next
+                                prefs.edit().putString("layout_orient_mode", next).apply()
+                            }
+                            .padding(horizontal = 9.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = when (layoutOrientMode) {
+                                "port" -> "竖屏"
+                                "land" -> "横屏"
+                                else -> "自动"
+                            },
+                            color = ui.accent,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(ui.bgCard)
+                            .bubbleClickable {
                                 darkMode = !darkMode
                                 prefs.edit().putBoolean("dark_mode", darkMode).apply()
                             }
@@ -1403,8 +1457,9 @@ private fun CockpitApp(
                 }
             }
 
-            // 主体区：左侧导航 + 右侧内容
-            Row(modifier = Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            // 主体区：宽屏为左侧导航 + 右侧内容；竖屏/星越L分屏为全宽内容 + 底部胶囊导航
+            Row(modifier = Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (!isCompactLayout) {
                 Column(
                     modifier = Modifier
                         .width(114.dp)
@@ -1517,6 +1572,7 @@ private fun CockpitApp(
                         Text("2021款 · V$verStr", color = ui.textPrimary, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
                         Text("点此检查更新", color = v8Palette.accent, fontSize = 8.5.sp, fontWeight = FontWeight.Medium)
                     }
+                }
                 }
 
                 Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
@@ -2041,6 +2097,21 @@ private fun CockpitApp(
                     }
                 }
             }
+
+            if (isCompactLayout) {
+                BottomCompactNavBar(
+                    tabs = navTabOrder,
+                    activeTab = activeTab,
+                    onSelectTab = { activeTab = it },
+                    onCheckUpdate = { triggerCheckUpdate() },
+                    bgPanel = ui.bgPanel,
+                    border = ui.border,
+                    textPrimary = ui.textPrimary,
+                    navActiveBg = v8Palette.navActiveBg,
+                    navActiveText = v8Palette.navActiveText,
+                    accent = v8Palette.accent
+                )
+            }
         }
 
         // 软件亮度压暗层（无论 ADB 是否连接都即时叠加，确保星越L三屏背光不响应时也能明显调暗！）
@@ -2314,6 +2385,8 @@ private fun CockpitApp(
             )
         }
 
+        }
+        }
     }
 
     previewSkin?.let { skin ->
@@ -2978,47 +3051,62 @@ private fun HomeScreenV9(
         }
     }
 
+    val isCompact = LocalCompactLayout.current
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // 第一行（Slot 0 & Slot 1）
-        Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            renderSlot(0, Modifier.weight(1f).fillMaxHeight())
-            renderSlot(1, Modifier.weight(1f).fillMaxHeight())
-        }
+        if (isCompact) {
+            for (idx in 0..9) {
+                renderSlot(idx, Modifier.fillMaxWidth())
+                if (idx == 1) {
+                    Text(
+                        text = "提示：长按卡片可上下拖动互换 · 系统设置可恢复默认 ↓",
+                        color = ui.textSecondary,
+                        fontSize = 10.5.sp,
+                        modifier = Modifier.align(Alignment.CenterHorizontally)
+                    )
+                }
+            }
+        } else {
+            // 第一行（Slot 0 & Slot 1）
+            Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                renderSlot(0, Modifier.weight(1f).fillMaxHeight())
+                renderSlot(1, Modifier.weight(1f).fillMaxHeight())
+            }
 
-        // 第二行（Slot 2 & Slot 3）
-        Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            renderSlot(2, Modifier.weight(1f).fillMaxHeight())
-            renderSlot(3, Modifier.weight(1f).fillMaxHeight())
-        }
+            // 第二行（Slot 2 & Slot 3）
+            Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                renderSlot(2, Modifier.weight(1f).fillMaxHeight())
+                renderSlot(3, Modifier.weight(1f).fillMaxHeight())
+            }
 
-        Text(
-            text = "提示：长按任意卡片可拖到任意位置（上下左右跨行自由互换）· 系统设置可恢复默认 ↓",
-            color = ui.textSecondary,
-            fontSize = 11.sp,
-            modifier = Modifier.align(Alignment.CenterHorizontally)
-        )
+            Text(
+                text = "提示：长按任意卡片可拖到任意位置（上下左右跨行自由互换）· 系统设置可恢复默认 ↓",
+                color = ui.textSecondary,
+                fontSize = 11.sp,
+                modifier = Modifier.align(Alignment.CenterHorizontally)
+            )
 
-        // 第三行（Slot 4 & Slot 5）
-        Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            renderSlot(4, Modifier.weight(1f).fillMaxHeight())
-            renderSlot(5, Modifier.weight(1f).fillMaxHeight())
-        }
+            // 第三行（Slot 4 & Slot 5）
+            Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                renderSlot(4, Modifier.weight(1f).fillMaxHeight())
+                renderSlot(5, Modifier.weight(1f).fillMaxHeight())
+            }
 
-        // 第四行（Slot 6 & Slot 7）
-        Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            renderSlot(6, Modifier.weight(1f).fillMaxHeight())
-            renderSlot(7, Modifier.weight(1f).fillMaxHeight())
-        }
+            // 第四行（Slot 6 & Slot 7）
+            Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                renderSlot(6, Modifier.weight(1f).fillMaxHeight())
+                renderSlot(7, Modifier.weight(1f).fillMaxHeight())
+            }
 
-        // 第五行（Slot 8 & Slot 9）
-        Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            renderSlot(8, Modifier.weight(1f).fillMaxHeight())
-            renderSlot(9, Modifier.weight(1f).fillMaxHeight())
+            // 第五行（Slot 8 & Slot 9）
+            Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                renderSlot(8, Modifier.weight(1f).fillMaxHeight())
+                renderSlot(9, Modifier.weight(1f).fillMaxHeight())
+            }
         }
     }
 }
@@ -4180,7 +4268,7 @@ private fun ImportSkinDialog(ui: UiPalette, onDismiss: () -> Unit, onConfirm: (S
     var name by remember { mutableStateOf("我的专属仪表") }
     var usePointer by remember { mutableStateOf(true) }
     Box(
-        modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.62f)).clickable { onDismiss() },
+        modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.62f)).noRippleClickable { onDismiss() },
         contentAlignment = Alignment.Center
     ) {
         Column(
@@ -4218,7 +4306,7 @@ private fun ThemePreviewDialog(
     onDelete: (() -> Unit)? = null
 ) {
     Box(
-        modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.62f)).clickable { onDismiss() },
+        modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.62f)).noRippleClickable { onDismiss() },
         contentAlignment = Alignment.Center
     ) {
         Column(
@@ -4743,7 +4831,7 @@ private fun VinEditorOverlay(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.62f))
-            .clickable { onDismiss() },
+            .noRippleClickable { onDismiss() },
         contentAlignment = Alignment.Center
     ) {
         Column(
@@ -4883,12 +4971,12 @@ private fun AutoUpdateOverlay(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.56f))
-            .clickable { onDismiss() },
+            .noRippleClickable { onDismiss() },
         contentAlignment = Alignment.Center
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth(0.48f)
+                .fillMaxWidth(if (LocalCompactLayout.current) 0.90f else 0.48f)
                 .widthIn(max = 520.dp)
                 .clickable(enabled = false) {}
                 .clip(RoundedCornerShape(20.dp))
@@ -4957,7 +5045,7 @@ private fun UnifiedProbeReportOverlay(
     onDismiss: () -> Unit
 ) {
     Box(
-        modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.62f)).clickable { onDismiss() },
+        modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.62f)).noRippleClickable { onDismiss() },
         contentAlignment = Alignment.Center
     ) {
         Column(
@@ -5052,7 +5140,7 @@ private fun SensorProbeReportOverlay(
     onDismiss: () -> Unit
 ) {
     Box(
-        modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.62f)).clickable { onDismiss() },
+        modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.62f)).noRippleClickable { onDismiss() },
         contentAlignment = Alignment.Center
     ) {
         Column(
@@ -5243,7 +5331,7 @@ private fun ServiceStatusCenterOverlay(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.56f))
-            .clickable { onDismiss() },
+            .noRippleClickable { onDismiss() },
         contentAlignment = Alignment.Center
     ) {
         Column(
@@ -5389,6 +5477,76 @@ private fun ServiceStatusCenterOverlay(
                     }
                 )
             }
+        }
+    }
+}
+
+
+@Composable
+private fun BottomCompactNavBar(
+    tabs: List<CockpitTab>,
+    activeTab: CockpitTab,
+    onSelectTab: (CockpitTab) -> Unit,
+    onCheckUpdate: () -> Unit,
+    bgPanel: Color,
+    border: Color,
+    textPrimary: Color,
+    navActiveBg: Color,
+    navActiveText: Color,
+    accent: Color
+) {
+    val context = LocalContext.current
+    val verStr = remember {
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrDefault("13.6.0")
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(bgPanel)
+            .border(1.dp, border, RoundedCornerShape(16.dp))
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        tabs.forEach { tab ->
+            val selected = tab == activeTab
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(11.dp))
+                    .background(if (selected) navActiveBg else Color.Transparent)
+                    .bubbleClickable { onSelectTab(tab) }
+                    .padding(horizontal = 12.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = tab.title,
+                    color = if (selected) navActiveText else textPrimary,
+                    fontSize = 12.5.sp,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    maxLines = 1
+                )
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxHeight()
+                .clip(RoundedCornerShape(11.dp))
+                .background(accent.copy(alpha = 0.14f))
+                .bubbleClickable { onCheckUpdate() }
+                .padding(horizontal = 10.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = "V$verStr 更新",
+                color = accent,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1
+            )
         }
     }
 }

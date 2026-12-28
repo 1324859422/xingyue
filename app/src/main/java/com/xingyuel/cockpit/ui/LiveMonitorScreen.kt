@@ -80,19 +80,15 @@ fun LiveMonitorScreen(
         }
     }
 
-    Row(
-        modifier = Modifier.fillMaxSize(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
+    val isCompact = LocalCompactLayout.current
+    val leftPanel: @Composable (Modifier) -> Unit = { panelMod ->
         // ===== 左半屏：实车核心工况大屏 =====
         Column(
-            modifier = Modifier
-                .weight(1.08f)
-                .fillMaxHeight()
+            modifier = panelMod
                 .clip(RoundedCornerShape(18.dp))
                 .background(bgPanel)
                 .border(1.dp, border, RoundedCornerShape(18.dp))
-                .verticalScroll(rememberScrollState())
+                .then(if (isCompact) Modifier else Modifier.verticalScroll(rememberScrollState()))
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -248,15 +244,15 @@ fun LiveMonitorScreen(
             }
         }
 
+    }
+    val rightPanel: @Composable (Modifier) -> Unit = { panelMod ->
         // ===== 右半屏：8155 车机系统资源检测 =====
         Column(
-            modifier = Modifier
-                .weight(0.95f)
-                .fillMaxHeight()
+            modifier = panelMod
                 .clip(RoundedCornerShape(18.dp))
                 .background(bgPanel)
                 .border(1.dp, border, RoundedCornerShape(18.dp))
-                .verticalScroll(rememberScrollState())
+                .then(if (isCompact) Modifier else Modifier.verticalScroll(rememberScrollState()))
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -358,6 +354,24 @@ fun LiveMonitorScreen(
                 MonitorMiniTile("实时车机网速", netText, Color(0xFF00B4D8), bgCard, border, textSecondary, Modifier.weight(1f))
                 MonitorMiniTile("本次开机时长", sysStats.uptimeText, Color(0xFF34C759), bgCard, border, textSecondary, Modifier.weight(1f))
             }
+        }
+    }
+
+    if (isCompact) {
+        Column(
+            modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            leftPanel(Modifier.fillMaxWidth())
+            rightPanel(Modifier.fillMaxWidth())
+        }
+    } else {
+        Row(
+            modifier = Modifier.fillMaxSize(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            leftPanel(Modifier.weight(1.08f).fillMaxHeight())
+            rightPanel(Modifier.weight(0.95f).fillMaxHeight())
         }
     }
 }

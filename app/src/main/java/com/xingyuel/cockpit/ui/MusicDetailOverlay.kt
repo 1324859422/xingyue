@@ -16,6 +16,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -42,6 +43,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xingyuel.cockpit.bridge.MediaNowPlaying
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * V13.5 沉浸式音乐大屏居中浮层（纯应用内渲染，绝不使用 Android Dialog）：
@@ -67,16 +69,32 @@ fun MusicDetailOverlay(
     onDismiss: () -> Unit
 ) {
     var entered by remember { mutableStateOf(false) }
+    var dismissing by remember { mutableStateOf(false) }
+    val animScope = rememberCoroutineScope()
     LaunchedEffect(Unit) { entered = true }
 
+    fun requestDismiss() {
+        if (dismissing) return
+        dismissing = true
+        entered = false
+        animScope.launch {
+            delay(210L)
+            onDismiss()
+        }
+    }
+
     val panelScale by animateFloatAsState(
-        targetValue = if (entered) 1f else 0.84f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow),
+        targetValue = if (entered) 1f else 0.86f,
+        animationSpec = if (entered) {
+            spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow)
+        } else {
+            tween(durationMillis = 200)
+        },
         label = "music_overlay_scale"
     )
     val panelAlpha by animateFloatAsState(
         targetValue = if (entered) 1f else 0f,
-        animationSpec = tween(durationMillis = 220),
+        animationSpec = tween(durationMillis = if (entered) 220 else 190),
         label = "music_overlay_alpha"
     )
 
@@ -118,15 +136,16 @@ fun MusicDetailOverlay(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.64f * panelAlpha))
-            .clickable { onDismiss() },
+            .noRippleClickable { requestDismiss() },
         contentAlignment = Alignment.Center
     ) {
+        val isCompact = LocalCompactLayout.current
         Column(
             modifier = Modifier
-                .fillMaxWidth(0.84f)
-                .fillMaxHeight(0.84f)
+                .fillMaxWidth(if (isCompact) 0.94f else 0.84f)
+                .fillMaxHeight(if (isCompact) 0.88f else 0.84f)
                 .widthIn(max = 920.dp)
-                .heightIn(max = 520.dp)
+                .heightIn(max = if (isCompact) 820.dp else 520.dp)
                 .graphicsLayer {
                     scaleX = panelScale
                     scaleY = panelScale
@@ -167,32 +186,23 @@ fun MusicDetailOverlay(
                         .clip(RoundedCornerShape(50))
                         .background(mediaChipBg)
                         .border(1.dp, mediaOutline, RoundedCornerShape(50))
-                        .bubbleClickable { onDismiss() }
+                        .bubbleClickable { requestDismiss() }
                         .padding(horizontal = 14.dp, vertical = 6.dp)
                 ) {
                     Text("收起 ✕", color = palette.mediaTextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
             }
 
-            // 主体双栏：左唱片与音源，右大号歌词与精细播控
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            val leftVinylPanel: @Composable (Modifier) -> Unit = { panelMod ->
                 // ===== 左侧：旋转黑胶唱片 + 歌名/歌手 + 播放器切换条 =====
                 Column(
-                    modifier = Modifier
-                        .weight(0.39f)
-                        .fillMaxHeight()
+                    modifier = panelMod
                         .clip(RoundedCornerShape(20.dp))
                         .background(mediaPanelBg)
                         .border(1.dp, mediaOutline, RoundedCornerShape(20.dp))
                         .padding(14.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.SpaceBetween
+                    verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically)
                 ) {
                     // 旋转黑胶唱片
                     Box(
@@ -296,18 +306,18 @@ fun MusicDetailOverlay(
                     }
                 }
 
+            }
+            val rightLyricsPanel: @Composable (Modifier) -> Unit = { panelMod ->
                 // ===== 右侧：大号沉浸歌词舞台 + 进度条 + 大号播控 + 横向音量条 =====
                 Column(
-                    modifier = Modifier
-                        .weight(0.61f)
-                        .fillMaxHeight(),
-                    verticalArrangement = Arrangement.SpaceBetween
+                    modifier = panelMod,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     // 大号多行歌词舞台
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .weight(1f)
+                            .then(if (isCompact) Modifier.heightIn(min = 128.dp) else Modifier.weight(1f))
                             .clip(RoundedCornerShape(20.dp))
                             .background(mediaPanelBg)
                             .border(1.dp, mediaOutline, RoundedCornerShape(20.dp))
@@ -529,6 +539,30 @@ fun MusicDetailOverlay(
                             Text("+", color = palette.mediaTextPrimary, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
                         }
                     }
+                }
+            }
+
+            if (isCompact) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    leftVinylPanel(Modifier.fillMaxWidth())
+                    rightLyricsPanel(Modifier.fillMaxWidth())
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    leftVinylPanel(Modifier.weight(0.39f).fillMaxHeight())
+                    rightLyricsPanel(Modifier.weight(0.61f).fillMaxHeight())
                 }
             }
         }

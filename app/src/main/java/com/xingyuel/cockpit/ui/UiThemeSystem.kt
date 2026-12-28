@@ -8,11 +8,17 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+
+/** 全局自适应紧凑布局标记（手机竖屏或星越L车机分屏窄窗时自动为 true） */
+val LocalCompactLayout = staticCompositionLocalOf { false }
 
 /**
  * 气泡式弹性点击反馈：按下时柔和缩放，松开时带果冻弹簧回弹，无需系统 Toast 弹窗即可感知点中！
@@ -23,25 +29,45 @@ fun Modifier.bubbleClickable(
 ): Modifier = composed {
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
+    val haptic = LocalHapticFeedback.current
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.93f else 1f,
+        targetValue = if (pressed) 0.90f else 1f,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium
+            stiffness = Spring.StiffnessHigh
         ),
         label = "bubble_scale"
+    )
+    val pressAlpha by animateFloatAsState(
+        targetValue = if (pressed) 0.78f else 1f,
+        animationSpec = spring(stiffness = Spring.StiffnessHigh),
+        label = "bubble_alpha"
     )
     this
         .graphicsLayer {
             scaleX = scale
             scaleY = scale
+            alpha = pressAlpha
         }
         .clickable(
             enabled = enabled,
             interactionSource = interactionSource,
             indication = null,
-            onClick = onClick
+            onClick = {
+                runCatching { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
+                onClick()
+            }
         )
+}
+
+/** 无水波纹/无发灰点击（专用于弹窗外部半透明遮罩，彻底消除长按或点击空白处发灰闪烁） */
+fun Modifier.noRippleClickable(onClick: () -> Unit): Modifier = composed {
+    val interactionSource = remember { MutableInteractionSource() }
+    this.clickable(
+        interactionSource = interactionSource,
+        indication = null,
+        onClick = onClick
+    )
 }
 
 /**

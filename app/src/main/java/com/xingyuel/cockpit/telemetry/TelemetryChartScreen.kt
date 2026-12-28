@@ -1,6 +1,15 @@
 package com.xingyuel.cockpit.telemetry
 
 import androidx.compose.animation.animateContentSize
+import com.xingyuel.cockpit.ui.LocalCompactLayout
+import com.xingyuel.cockpit.ui.noRippleClickable
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -493,101 +502,68 @@ fun TelemetryChartScreen(
                 Text("请先在上方点击勾选至少 1 项要查看的数据曲线", color = textSecondary, fontSize = 12.sp)
             }
         } else if (splitMode) {
-            // ===== 分图独立双列瀑布流（折叠任意卡片，下方卡片立即无缝顶上去，绝不留空！） =====
+            val isCompact = LocalCompactLayout.current
             val activeList = CurveMetric.values().filter { it in selectedCurves }
-            val leftMetrics = activeList.filterIndexed { idx, _ -> idx % 2 == 0 }
-            val rightMetrics = activeList.filterIndexed { idx, _ -> idx % 2 == 1 }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.Top
-            ) {
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    leftMetrics.forEach { metric ->
-                        val isCollapsed = metric in collapsedCurves
-                        val overrideMode = cardRangeOverrides[metric]
-                        val activeMode = overrideMode ?: defaultCardMode
-                        val cardRaw = when (overrideMode) {
-                            null -> activeRawSamples
-                            CardRangeMode.LIVE -> roundSamples
-                            CardRangeMode.DAYS_1 -> {
-                                val cutoff = System.currentTimeMillis() - 1L * 86_400_000L
-                                samples.filter { it.ts >= cutoff }
-                            }
-                            CardRangeMode.DAYS_3 -> {
-                                val cutoff = System.currentTimeMillis() - 3L * 86_400_000L
-                                samples.filter { it.ts >= cutoff }
-                            }
-                            CardRangeMode.DAYS_7 -> {
-                                val cutoff = System.currentTimeMillis() - 7L * 86_400_000L
-                                samples.filter { it.ts >= cutoff }
-                            }
-                        }
-                        val cardVisible = downsampleForChart(cardRaw, 120)
-                        SingleMetricSparkCard(
-                            metric = metric,
-                            samples = cardVisible,
-                            activeRangeMode = activeMode,
-                            onSelectRangeMode = { mode ->
-                                cardRangeOverrides = cardRangeOverrides + (metric to mode)
-                            },
-                            collapsed = isCollapsed,
-                            onToggleCollapse = {
-                                collapsedCurves = if (isCollapsed) collapsedCurves - metric else collapsedCurves + metric
-                            },
-                            bgCard = bgCard,
-                            border = border,
-                            textPrimary = textPrimary,
-                            textSecondary = textSecondary,
-                            modifier = Modifier.fillMaxWidth()
-                        )
+            val renderMetricCard: @Composable (CurveMetric) -> Unit = { metric ->
+                val isCollapsed = metric in collapsedCurves
+                val overrideMode = cardRangeOverrides[metric]
+                val activeMode = overrideMode ?: defaultCardMode
+                val cardRaw = when (overrideMode) {
+                    null -> activeRawSamples
+                    CardRangeMode.LIVE -> roundSamples
+                    CardRangeMode.DAYS_1 -> {
+                        val cutoff = System.currentTimeMillis() - 1L * 86_400_000L
+                        samples.filter { it.ts >= cutoff }
+                    }
+                    CardRangeMode.DAYS_3 -> {
+                        val cutoff = System.currentTimeMillis() - 3L * 86_400_000L
+                        samples.filter { it.ts >= cutoff }
+                    }
+                    CardRangeMode.DAYS_7 -> {
+                        val cutoff = System.currentTimeMillis() - 7L * 86_400_000L
+                        samples.filter { it.ts >= cutoff }
                     }
                 }
+                val cardVisible = downsampleForChart(cardRaw, 120)
+                SingleMetricSparkCard(
+                    metric = metric,
+                    samples = cardVisible,
+                    activeRangeMode = activeMode,
+                    onSelectRangeMode = { mode ->
+                        cardRangeOverrides = cardRangeOverrides + (metric to mode)
+                    },
+                    collapsed = isCollapsed,
+                    onToggleCollapse = {
+                        collapsedCurves = if (isCollapsed) collapsedCurves - metric else collapsedCurves + metric
+                    },
+                    bgCard = bgCard,
+                    border = border,
+                    textPrimary = textPrimary,
+                    textSecondary = textSecondary,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+            if (isCompact) {
                 Column(
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    rightMetrics.forEach { metric ->
-                        val isCollapsed = metric in collapsedCurves
-                        val overrideMode = cardRangeOverrides[metric]
-                        val activeMode = overrideMode ?: defaultCardMode
-                        val cardRaw = when (overrideMode) {
-                            null -> activeRawSamples
-                            CardRangeMode.LIVE -> roundSamples
-                            CardRangeMode.DAYS_1 -> {
-                                val cutoff = System.currentTimeMillis() - 1L * 86_400_000L
-                                samples.filter { it.ts >= cutoff }
-                            }
-                            CardRangeMode.DAYS_3 -> {
-                                val cutoff = System.currentTimeMillis() - 3L * 86_400_000L
-                                samples.filter { it.ts >= cutoff }
-                            }
-                            CardRangeMode.DAYS_7 -> {
-                                val cutoff = System.currentTimeMillis() - 7L * 86_400_000L
-                                samples.filter { it.ts >= cutoff }
-                            }
-                        }
-                        val cardVisible = downsampleForChart(cardRaw, 120)
-                        SingleMetricSparkCard(
-                            metric = metric,
-                            samples = cardVisible,
-                            activeRangeMode = activeMode,
-                            onSelectRangeMode = { mode ->
-                                cardRangeOverrides = cardRangeOverrides + (metric to mode)
-                            },
-                            collapsed = isCollapsed,
-                            onToggleCollapse = {
-                                collapsedCurves = if (isCollapsed) collapsedCurves - metric else collapsedCurves + metric
-                            },
-                            bgCard = bgCard,
-                            border = border,
-                            textPrimary = textPrimary,
-                            textSecondary = textSecondary,
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                    activeList.forEach { metric -> renderMetricCard(metric) }
+                }
+            } else {
+                // ===== 分图独立双列瀑布流（折叠任意卡片，下方卡片立即无缝顶上去，绝不留空！） =====
+                val leftMetrics = activeList.filterIndexed { idx, _ -> idx % 2 == 0 }
+                val rightMetrics = activeList.filterIndexed { idx, _ -> idx % 2 == 1 }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        leftMetrics.forEach { metric -> renderMetricCard(metric) }
+                    }
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        rightMetrics.forEach { metric -> renderMetricCard(metric) }
                     }
                 }
             }
@@ -783,7 +759,7 @@ private fun SingleMetricSparkCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable { onToggleCollapse() },
+                .noRippleClickable { onToggleCollapse() },
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -815,7 +791,12 @@ private fun SingleMetricSparkCard(
             }
         }
 
-        if (!collapsed) {
+        AnimatedVisibility(
+            visible = !collapsed,
+            enter = expandVertically(animationSpec = tween(260, easing = FastOutSlowInEasing)) + fadeIn(tween(220)),
+            exit = shrinkVertically(animationSpec = tween(240, easing = FastOutSlowInEasing)) + fadeOut(tween(180))
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             // 左侧三档直观数值刻度 + 右侧发光折线图
             Row(
                 modifier = Modifier.fillMaxWidth().height(98.dp),
@@ -908,6 +889,7 @@ private fun SingleMetricSparkCard(
                         }
                     }
                 }
+            }
             }
         }
     }

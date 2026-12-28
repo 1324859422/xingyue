@@ -12,10 +12,22 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.Spring
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -97,18 +109,54 @@ fun MonitorDetailOverlay(
         label = "wave"
     )
 
+    var entered by remember { mutableStateOf(false) }
+    var dismissing by remember { mutableStateOf(false) }
+    val animScope = rememberCoroutineScope()
+    LaunchedEffect(Unit) { entered = true }
+
+    fun requestDismiss() {
+        if (dismissing) return
+        dismissing = true
+        entered = false
+        animScope.launch {
+            delay(200L)
+            onDismiss()
+        }
+    }
+
+    val panelScale by animateFloatAsState(
+        targetValue = if (entered) 1f else 0.88f,
+        animationSpec = if (entered) {
+            spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMediumLow)
+        } else {
+            tween(durationMillis = 190)
+        },
+        label = "monitor_overlay_scale"
+    )
+    val panelAlpha by animateFloatAsState(
+        targetValue = if (entered) 1f else 0f,
+        animationSpec = tween(durationMillis = if (entered) 200 else 180),
+        label = "monitor_overlay_alpha"
+    )
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.62f))
-            .clickable { onDismiss() },
+            .background(Color.Black.copy(alpha = 0.62f * panelAlpha))
+            .noRippleClickable { requestDismiss() },
         contentAlignment = Alignment.Center
     ) {
+        val isCompact = LocalCompactLayout.current
         Column(
             modifier = Modifier
-                .fillMaxWidth(0.88f)
-                .fillMaxHeight(0.84f)
+                .fillMaxWidth(if (isCompact) 0.94f else 0.88f)
+                .fillMaxHeight(if (isCompact) 0.88f else 0.84f)
                 .widthIn(max = 960.dp)
+                .graphicsLayer {
+                    scaleX = panelScale
+                    scaleY = panelScale
+                    alpha = panelAlpha
+                }
                 .clip(RoundedCornerShape(24.dp))
                 .background(palette.modalBg)
                 .border(1.5.dp, primaryGlow.copy(alpha = 0.5f), RoundedCornerShape(24.dp))
@@ -141,23 +189,16 @@ fun MonitorDetailOverlay(
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
                         .background(palette.danger)
-                        .bubbleClickable { onDismiss() }
+                        .bubbleClickable { requestDismiss() }
                         .padding(horizontal = 15.dp, vertical = 6.dp)
                 ) {
                     Text("关闭 ✕", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                 }
             }
 
-            // 主内容区：左半动态建模 | 右半实时数据曲线
-            Row(
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                // ===== 左半边：实时动态建模 =====
+            val modelBox: @Composable (Modifier) -> Unit = { boxMod ->
                 Box(
-                    modifier = Modifier
-                        .weight(0.95f)
-                        .fillMaxHeight()
+                    modifier = boxMod
                         .clip(RoundedCornerShape(18.dp))
                         .background(palette.modalItemBg)
                         .border(1.dp, palette.border, RoundedCornerShape(18.dp))
@@ -175,12 +216,10 @@ fun MonitorDetailOverlay(
                         MonitorDetailKind.TPMS -> TpmsChassisModel(snapshot, simDriving, isKawaii, primaryGlow, palette)
                     }
                 }
-
-                // ===== 右半边：实时数据曲线 & 统计 =====
+            }
+            val curveCol: @Composable (Modifier) -> Unit = { colMod ->
                 Column(
-                    modifier = Modifier
-                        .weight(1.05f)
-                        .fillMaxHeight()
+                    modifier = colMod
                         .clip(RoundedCornerShape(18.dp))
                         .background(palette.modalItemBg)
                         .border(1.dp, palette.border, RoundedCornerShape(18.dp))
@@ -192,6 +231,24 @@ fun MonitorDetailOverlay(
                     } else {
                         LiveMetricCurvePanel(kind, snapshot, samples, primaryGlow, secondaryGlow, palette)
                     }
+                }
+            }
+            // 主内容区：宽屏左右双栏 | 竖屏/分屏上下堆叠滚动
+            if (isCompact) {
+                Column(
+                    modifier = Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    modelBox(Modifier.fillMaxWidth().heightIn(min = 240.dp))
+                    curveCol(Modifier.fillMaxWidth().heightIn(min = 260.dp))
+                }
+            } else {
+                Row(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    modelBox(Modifier.weight(0.95f).fillMaxHeight())
+                    curveCol(Modifier.weight(1.05f).fillMaxHeight())
                 }
             }
         }
@@ -771,16 +828,20 @@ private fun TpmsChassisModel(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceEvenly,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(26.dp), horizontalAlignment = Alignment.End) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
                 TpmsWheelPill("左前 FL", flBar, flStyle, palette)
                 TpmsWheelPill("左后 RL", rlBar, rlStyle, palette)
             }
 
-            // 中央星越L SUV 俯视立体底盘建模 + 四轮独立胎压色深渲染
-            Canvas(modifier = Modifier.width(108.dp).height(184.dp)) {
+            // 中央星越L SUV 俯视立体底盘建模 + 四轮独立胎压色深渲染（锁定固定宽度，绝不被左右卡片挤压）
+            Canvas(modifier = Modifier.width(106.dp).height(176.dp)) {
                 val cx = size.width / 2f
                 val bodyLeft = 20.dp.toPx()
                 val bodyW = size.width - 40.dp.toPx()
@@ -909,7 +970,11 @@ private fun TpmsChassisModel(
                 }
             }
 
-            Column(verticalArrangement = Arrangement.spacedBy(26.dp), horizontalAlignment = Alignment.Start) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
                 TpmsWheelPill("右前 FR", frBar, frStyle, palette)
                 TpmsWheelPill("右后 RR", rrBar, rrStyle, palette)
             }
@@ -947,7 +1012,7 @@ private fun TpmsChassisModel(
 private fun TpmsWheelPill(name: String, bar: Float?, style: TpmsWheelStyle, palette: CockpitPalette) {
     Column(
         modifier = Modifier
-            .widthIn(min = 84.dp)
+            .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .background(palette.bgCard)
             .border(1.2.dp, style.color.copy(alpha = 0.65f), RoundedCornerShape(12.dp))

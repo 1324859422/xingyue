@@ -1,5 +1,7 @@
 package com.xingyuel.cockpit.telemetry
 
+import com.xingyuel.cockpit.ui.noRippleClickable
+
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -221,7 +223,7 @@ fun TripRoundReportOverlay(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.62f))
-            .clickable { onDismiss() },
+            .noRippleClickable { onDismiss() },
         contentAlignment = Alignment.Center
     ) {
         Column(
@@ -265,7 +267,7 @@ fun TripRoundReportOverlay(
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
                         .background(accent)
-                        .clickable { onDismiss() }
+                        .noRippleClickable { onDismiss() }
                         .padding(horizontal = 14.dp, vertical = 6.dp)
                 ) {
                     Text("我知道了", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
