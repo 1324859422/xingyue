@@ -962,7 +962,19 @@ private fun CockpitApp(
         }
     }
 
-    // 1 秒实车传感器 + 换挡音效 + 温控自动化 + 网速采样循环
+    // V13.4 高频轻量实车刷新：实时监控 / 仪表投射 / 动态建模浮层 = 100ms (10Hz) 丝滑刷新；其余页面 250ms (4Hz)
+    LaunchedEffect(simDriving, tab, activeMonitorDetail) {
+        val fastMode = tab == CockpitTab.OVERVIEW || tab == CockpitTab.CLUSTER || activeMonitorDetail != null
+        val intervalMs = if (fastMode) 100L else 250L
+        while (true) {
+            if (!simDriving && onBridge.isConnected) {
+                snapshot = onBridge.readFastDrivingTelemetry(snapshot)
+            }
+            delay(intervalMs)
+        }
+    }
+
+        // 1 秒实车传感器 + 换挡音效 + 温控自动化 + 网速采样循环
     LaunchedEffect(simDriving) {
         val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
         val dateFmt = SimpleDateFormat("MM月dd日 EEEE", Locale.CHINA)
@@ -1516,16 +1528,25 @@ private fun CockpitApp(
                                 ui = ui,
                                 onSelectMusicSource = { name, pkg ->
                                     selectedMusicSource = name
-                                    prefs.edit().putString("music_src", name).apply()
+                                    prefs.edit().putString("music_src", name).putString("music_pkg", pkg).apply()
                                     if (pkg.isNotBlank()) {
                                         if (adbConnected) {
                                             scope.launch {
                                                 adbClient.launchAppInBackground(pkg, context.packageName)
-                                                onToast("已在后台唤醒 $name（不跳转打扰）")
+                                                onToast("已切换并在后台唤醒 $name")
                                             }
                                         } else {
-                                            onToast("已切换音源为 $name（连接 ADB 可后台静默启动）")
+                                            val launch = context.packageManager.getLaunchIntentForPackage(pkg)
+                                            if (launch != null) {
+                                                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                runCatching { context.startActivity(launch) }
+                                                onToast("已切换到 $name")
+                                            } else {
+                                                onToast("已切换音源为 $name")
+                                            }
                                         }
+                                    } else {
+                                        onToast("已切换音源为 $name")
                                     }
                                 },
                                 onMediaPrev = { sendMediaKeySmart(KeyEvent.KEYCODE_MEDIA_PREVIOUS) },
@@ -1670,6 +1691,25 @@ private fun CockpitApp(
                                         hardBrakeCount = roundHardBrake,
                                         triggerLabel = if (engineRunning) "发动机运行中 · 当前回合实时报告" else "本回合行程总结"
                                     )
+                                },
+                                onOpenTripReport = { tripSamples, titleLabel ->
+                                    if (tripSamples.size >= 2) {
+                                        val hAccel = tripSamples.count { it.throttlePercent >= 65f }
+                                        val hBrake = tripSamples.count { it.brakePercent >= 50f }
+                                        val avgFuel = tripSamples.map { it.coolantC }.filter { it > 0.5f }
+                                            .takeIf { it.isNotEmpty() }?.average()?.toFloat()
+                                        activeTripReport = buildTripRoundReport(
+                                            startMs = tripSamples.first().ts,
+                                            endMs = tripSamples.last().ts,
+                                            startOdoKm = null,
+                                            endOdoKm = null,
+                                            samples = tripSamples,
+                                            avgFuelL100 = avgFuel,
+                                            hardAccelCount = hAccel,
+                                            hardBrakeCount = hBrake,
+                                            triggerLabel = titleLabel
+                                        )
+                                    }
                                 },
                                 selectedCurves = selectedCurves,
                                 onToggleCurve = { metric ->
@@ -4620,7 +4660,7 @@ private fun SmallToggle(label: String, active: Boolean, ui: UiPalette, modifier:
 }
 
 /**
- * V13.3 免 ADB 直跳吉利 / 亿咖通原厂工程模式：
+ * V13.4 免 ADB 直跳吉利 / 亿咖通原厂工程模式：
  * 1) 优先直启实车常见包名（com.ecarx.engineeringmodel / ecarx.debugtools 等）
  * 2) 若未命中，自动扫描本机已安装的 engineer / debugtools / engmode 包尝试直跳
  */

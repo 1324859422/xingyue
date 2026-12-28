@@ -58,6 +58,10 @@ class VehicleBridge(private val context: Context) {
     companion object {
         // 已在星越L 开源项目验证的 ECARX ISensor ID
         private const val SENSOR_CAR_SPEED = 0x100100
+        private const val SENSOR_CAR_SPEED_IPK = 0x101A00
+        private const val SENSOR_COOLANT_KX11 = 0x100F00
+        private const val SENSOR_ACCEL_G = 0x101700
+        private const val SENSOR_PM25_INDOOR = 0x100300
         private const val SENSOR_RPM_KX11 = 0x100900           // 2021款星越L实车验证发动机转速 (816 -> 750 rpm)
         private const val SENSOR_RPM = 0x100200                // 旧版兼容兜底
         private const val SENSOR_ODO = 0x100700                // 2021款星越L实车验证总里程 km (24401)
@@ -131,15 +135,78 @@ class VehicleBridge(private val context: Context) {
         return v
     }
 
+    /** 对比 0x101A00（仪表直读车速）与 0x100100（轮速 m/s），自动识别单位，让表显车速与原厂仪表 1:1 对齐 */
+    private fun readClusterMatchedSpeedKmh(car: IGlyCar): Float? {
+        val baseMs = safeSensor(car, SENSOR_CAR_SPEED, 0f, 90f)
+            ?: readAaosFloat(AAOS_PERF_VEHICLE_SPEED)?.takeIf { it in 0f..90f }
+        val ipkRaw = safeSensor(car, SENSOR_CAR_SPEED_IPK, 0f, 300f)
+        if (ipkRaw != null) {
+            val ipkKmh = when {
+                baseMs != null && baseMs >= 1.0f -> {
+                    // 若 ipkRaw 远大于 m/s 基准值，说明固件已直接输出 km/h；否则按 m/s × 3.6 换算
+                    if (ipkRaw > baseMs * 2.1f) ipkRaw else ipkRaw * 3.6f
+                }
+                ipkRaw > 90f -> ipkRaw
+                else -> ipkRaw * 3.6f
+            }
+            return ipkKmh.coerceIn(0f, 300f)
+        }
+        return baseMs?.let { (it * 3.6f).coerceIn(0f, 300f) }
+    }
+
+    private fun readRealGear(car: IGlyCar, fallback: String): String {
+        val ev = runCatching { car.getSensorEvent(SENSOR_GEAR) }.getOrDefault(0)
+        return when (ev) {
+            0x200230 -> "P"
+            0x200240 -> "R"
+            0x200210 -> "N"
+            0x200220 -> "D"
+            in 0x200201..0x20020A -> "M${ev - 0x200200}"
+            else -> when (ev and 0xFF) {
+                0x30, 1 -> "P"
+                0x40, 2 -> "R"
+                0x10, 3 -> "N"
+                0x20, 4 -> "D"
+                else -> fallback
+            }
+        }
+    }
+
+    /**
+     * V13.4 高频轻量刷新（100ms / 10Hz 丝滑模式）：
+     * 仅读取车速、转速、油门、刹车、方向盘转角与挡位，耗时 <2ms，让实时监控与动态建模跟原厂仪表一样丝滑
+     */
+    fun readFastDrivingTelemetry(prev: VehicleSnapshot): VehicleSnapshot {
+        val car = glyCar
+        if (car == null || !car.isConnected) return prev
+        val speedRaw = readClusterMatchedSpeedKmh(car)
+        val rpmRaw = safeSensor(car, SENSOR_RPM_KX11, 0f, 9000f)
+            ?: readAaosFloat(AAOS_ENGINE_RPM)?.takeIf { it in 0f..9000f }
+        val steeringRaw = safeSensor(car, SENSOR_STEERING_CAND, -15f, 15f)?.let { Math.toDegrees(it.toDouble()).toFloat() }
+        val brakeRaw = safeSensor(car, SENSOR_BRAKE_DEPTH, 0f, 100f)?.let { raw ->
+            if (raw <= 1.5f) 0f else ((raw - 1.5f) / (48f - 1.5f) * 100f).coerceIn(0f, 100f)
+        }
+        val accelRaw = safeSensor(car, SENSOR_ACCEL_DEPTH, 0f, 100f)
+        val gearStr = readRealGear(car, prev.gear)
+        return prev.copy(
+            ecarxAvailable = true,
+            speedKmh = speedRaw?.let { kotlin.math.round(it).toInt() } ?: prev.speedKmh,
+            rpm = rpmRaw?.toInt() ?: prev.rpm,
+            steeringAngleRaw = steeringRaw ?: prev.steeringAngleRaw,
+            brakePercent = brakeRaw ?: prev.brakePercent,
+            accelPercent = accelRaw ?: prev.accelPercent,
+            gear = gearStr
+        )
+    }
+
     fun readLiveTelemetry(prev: VehicleSnapshot): VehicleSnapshot {
         val car = glyCar
         if (car == null || !car.isConnected) return prev
 
         val (pct, liters) = readFuel(prev.fuelPercent)
 
-        // 车速：ECARX 优先，AAOS 兜底（AAOS 单位 m/s -> km/h）
-        val speedRaw = safeSensor(car, SENSOR_CAR_SPEED, 0f, 90f)?.let { (it * 3.6f).coerceIn(0f, 300f) }
-            ?: readAaosFloat(AAOS_PERF_VEHICLE_SPEED)?.let { (it * 3.6f).coerceIn(0f, 300f) }
+        // 车速：优先读取 0x101A00 仪表表显车速（与原厂仪表 1:1 一致），自动对比 0x100100 识别 m/s 或 km/h
+        val speedRaw = readClusterMatchedSpeedKmh(car)
         if (speedRaw != null) ApiCallTracker.markCalled("ecarx_speed")
 
         // 转速：优先读取 2021 款星越L 实车已验证的 0x100900，AAOS 与旧 ID 兜底
@@ -154,8 +221,9 @@ class VehicleBridge(private val context: Context) {
             ?: safeSensor(car, SENSOR_MAINT_HOURS_ALT, 1f, 20000f)
         val steeringRaw = safeSensor(car, SENSOR_STEERING_CAND, -15f, 15f)?.let { Math.toDegrees(it.toDouble()).toFloat() }
 
-        // 水温
-        val coolantRaw = safeSensor(car, SENSOR_COOLANT_TEMP, -30f, 150f)
+        // 水温（优先 2021 款星越L 实车已验证的 0x100F00）
+        val coolantRaw = safeSensor(car, SENSOR_COOLANT_KX11, -30f, 150f)
+            ?: safeSensor(car, SENSOR_COOLANT_TEMP, -30f, 150f)
             ?: readAaosFloat(AAOS_COOLANT_TEMP)?.takeIf { it in -30f..150f }
 
         // 室内 / 室外温度
@@ -192,15 +260,8 @@ class VehicleBridge(private val context: Context) {
             else -> prev.recirculationOn
         }
 
-        // 挡位解码（如果有值）
-        val gearEvent = runCatching { car.getSensorEvent(SENSOR_GEAR) }.getOrDefault(0)
-        val gearStr = when (gearEvent and 0xFF) {
-            1 -> "P"
-            2 -> "R"
-            3 -> "N"
-            4 -> "D"
-            else -> prev.gear
-        }
+        // 挡位解码（2021款星越L实车精确值：0x200230=P, 0x200240=R, 0x200210=N, 0x200220=D, 0x200201~0A=M1~M10）
+        val gearStr = readRealGear(car, prev.gear)
 
         if (rpmRaw != null) ApiCallTracker.markCalled("ecarx_rpm")
         if (accelRaw != null) ApiCallTracker.markCalled("ecarx_accel")
@@ -215,7 +276,7 @@ class VehicleBridge(private val context: Context) {
         return prev.copy(
             ecarxAvailable = true,
             statusMessage = "ECARX 实车已连",
-            speedKmh = speedRaw?.toInt() ?: prev.speedKmh,
+            speedKmh = speedRaw?.let { kotlin.math.round(it).toInt() } ?: prev.speedKmh,
             rpm = rpmRaw?.toInt() ?: prev.rpm,
             coolantC = coolantRaw?.toInt() ?: prev.coolantC,
             indoorTempC = indoorRaw ?: prev.indoorTempC,

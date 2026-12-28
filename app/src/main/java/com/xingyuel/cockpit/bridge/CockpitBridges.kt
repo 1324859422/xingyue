@@ -59,10 +59,14 @@ data class AutoNaviSnapshot(
 data class MediaNowPlaying(
     val sourceName: String = "原车蓝牙音乐",
     val packageName: String = "",
-    val title: String = "点击左上选音源 · 同步车机播放",
-    val lyricCurrent: String = "♪ 授权通知监听后自动同步歌名与歌词",
-    val lyricNext: String = "Binz小助手 · 媒体控制已就绪",
+    val title: String = "等待同步车机音乐",
+    val artist: String = "",
+    val lyricCurrent: String = "♪ 开启播放器通知/桌面歌词后自动同步",
+    val lyricNext: String = "点击左上角可切换车机播放器",
     val fromNotification: Boolean = false,
+    val lastLyricAtMs: Long = 0L,
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
     val updatedAtMs: Long = 0L
 )
 
@@ -496,11 +500,15 @@ object MediaNotificationStore {
         return enabled.contains(context.packageName)
     }
 
-    fun onNotificationPosted(pkg: String, title: String?, text: String?) {
+    fun onNotificationPosted(pkg: String, title: String?, text: String?, ticker: String? = null) {
         val label = musicPackages[pkg] ?: if (
             pkg.contains("music", ignoreCase = true) ||
             pkg.contains("audio", ignoreCase = true) ||
-            pkg.contains("radio", ignoreCase = true)
+            pkg.contains("radio", ignoreCase = true) ||
+            pkg.contains("kugou", ignoreCase = true) ||
+            pkg.contains("kuwo", ignoreCase = true) ||
+            pkg.contains("luna", ignoreCase = true) ||
+            pkg.contains("ximalaya", ignoreCase = true)
         ) {
             "车载音乐"
         } else {
@@ -508,18 +516,35 @@ object MediaNotificationStore {
         }
         val cleanTitle = title?.trim().orEmpty()
         val cleanText = text?.trim().orEmpty()
-        if (cleanTitle.isBlank() && cleanText.isBlank()) return
+        val cleanTicker = ticker?.trim().orEmpty()
+        if (cleanTitle.isBlank() && cleanText.isBlank() && cleanTicker.isBlank()) return
         ApiCallTracker.markCalled("notify_media")
         ApiCallTracker.markCalled("notify_active")
+        val now = System.currentTimeMillis()
         val prev = nowPlaying
+        // 优先使用状态栏滚动歌词 tickerText（QQ音乐/网易云/酷狗/汽水车机版标准歌词通道）
+        val incomingLyric = when {
+            cleanTicker.isNotBlank() && cleanTicker != cleanTitle -> cleanTicker
+            cleanText.isNotBlank() && cleanText != cleanTitle -> cleanText
+            else -> ""
+        }
+        val prevLyricPlain = prev.lyricCurrent.removePrefix("♪ ").trim()
+        val hasFreshLyric = incomingLyric.isNotBlank()
+        val nextLine = when {
+            hasFreshLyric && prevLyricPlain.isNotBlank() && prevLyricPlain != incomingLyric && !prevLyricPlain.startsWith("开启播放器") ->
+                prevLyricPlain
+            cleanTitle.isNotBlank() && cleanTitle != prev.title -> "正在播放 · $label"
+            else -> prev.lyricNext
+        }
         nowPlaying = prev.copy(
             sourceName = label,
             packageName = pkg,
             title = cleanTitle.ifBlank { prev.title },
-            lyricCurrent = if (cleanText.isNotBlank()) "♪ $cleanText" else prev.lyricCurrent,
-            lyricNext = if (cleanTitle.isNotBlank() && cleanTitle != prev.title) "正在播放 · $label" else prev.lyricNext,
+            lyricCurrent = if (hasFreshLyric) "♪ $incomingLyric" else prev.lyricCurrent,
+            lyricNext = nextLine,
             fromNotification = true,
-            updatedAtMs = System.currentTimeMillis()
+            lastLyricAtMs = if (hasFreshLyric) now else prev.lastLyricAtMs,
+            updatedAtMs = now
         )
     }
 
@@ -558,26 +583,43 @@ object MediaNotificationStore {
         }.getOrDefault(false)
     }
 
-    /** 定时从活跃 MediaController 同步歌名、歌手与真实播放状态（弥补部分车机音乐不发通知栏的问题） */
+    /** 定时从活跃 MediaController 同步歌名、歌手、进度与播放状态（绝不覆盖通知栏实时滚动歌词） */
     fun syncFromActiveMediaSessions(context: Context): Boolean? {
         val ctrl = findBestMediaController(context) ?: return null
         return runCatching {
             val meta = ctrl.metadata
             val title = meta?.getString(MediaMetadata.METADATA_KEY_TITLE)?.trim().orEmpty()
             val artist = meta?.getString(MediaMetadata.METADATA_KEY_ARTIST)?.trim().orEmpty()
+            val subtitle = meta?.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)?.trim().orEmpty()
+            val album = meta?.getString(MediaMetadata.METADATA_KEY_ALBUM)?.trim().orEmpty()
+            val durationMs = meta?.getLong(MediaMetadata.METADATA_KEY_DURATION)?.coerceAtLeast(0L) ?: 0L
+            val positionMs = ctrl.playbackState?.position?.coerceAtLeast(0L) ?: 0L
             val pkg = ctrl.packageName.orEmpty()
             val label = musicPackages[pkg] ?: "车载音乐"
             val playing = ctrl.playbackState?.state == PlaybackState.STATE_PLAYING
-            if (title.isNotBlank() || artist.isNotBlank()) {
+            val now = System.currentTimeMillis()
+            if (title.isNotBlank() || artist.isNotBlank() || subtitle.isNotBlank()) {
                 val prev = nowPlaying
+                val songChanged = title.isNotBlank() && title != prev.title
+                val keepLiveLyric = !songChanged && prev.lastLyricAtMs > 0L && (now - prev.lastLyricAtMs) < 15_000L
+                val fallbackLine = when {
+                    subtitle.isNotBlank() && subtitle != title -> "♪ $subtitle"
+                    artist.isNotBlank() && album.isNotBlank() -> "♪ $artist · $album"
+                    artist.isNotBlank() -> "♪ $artist"
+                    else -> prev.lyricCurrent
+                }
                 nowPlaying = prev.copy(
                     sourceName = label,
                     packageName = pkg,
                     title = title.ifBlank { prev.title },
-                    lyricCurrent = if (artist.isNotBlank()) "♪ $artist" else prev.lyricCurrent,
-                    lyricNext = if (playing) "正在播放 · $label" else "已暂停 · $label",
+                    artist = artist.ifBlank { prev.artist },
+                    lyricCurrent = if (keepLiveLyric) prev.lyricCurrent else fallbackLine,
+                    lyricNext = if (keepLiveLyric) prev.lyricNext else if (playing) "正在播放 · $label" else "已暂停 · $label",
                     fromNotification = true,
-                    updatedAtMs = System.currentTimeMillis()
+                    lastLyricAtMs = if (songChanged) 0L else prev.lastLyricAtMs,
+                    positionMs = positionMs,
+                    durationMs = durationMs,
+                    updatedAtMs = now
                 )
             }
             playing
@@ -599,10 +641,14 @@ class CockpitNotificationListener : NotificationListenerService() {
     }
 
     private fun inspectSbn(sbn: StatusBarNotification) {
-        val extras = sbn.notification?.extras ?: return
-        val title = extras.getCharSequence("android.title")?.toString()
-        val text = extras.getCharSequence("android.text")?.toString()
-        MediaNotificationStore.onNotificationPosted(sbn.packageName, title, text)
+        val notif = sbn.notification ?: return
+        val extras = notif.extras
+        val title = extras?.getCharSequence("android.title")?.toString()
+        val text = extras?.getCharSequence("android.text")?.toString()
+            ?: extras?.getCharSequence("android.bigText")?.toString()
+            ?: extras?.getCharSequence("android.subText")?.toString()
+        val ticker = notif.tickerText?.toString()
+        MediaNotificationStore.onNotificationPosted(sbn.packageName, title, text, ticker)
     }
 }
 

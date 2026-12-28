@@ -1,6 +1,7 @@
 package com.xingyuel.cockpit.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -21,7 +22,12 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.ImageBitmap
@@ -503,9 +509,16 @@ fun RedesignedMediaCard(
     onVolumeSet: (targetPercent: Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var sourceMenuOpen by remember { mutableStateOf(false) }
+    // 纯卡内切换面板（彻底弃用 DropdownMenu，避免车机 Android 9 弹窗无响应）
+    var sourcePickerOpen by remember { mutableStateOf(false) }
     var trackHeightPx by remember { mutableIntStateOf(120) }
-    val currentAppEntry = musicApps.firstOrNull { it.label == selectedSource } ?: musicApps.firstOrNull()
+    val currentAppEntry = musicApps.firstOrNull { it.label == selectedSource }
+        ?: musicApps.firstOrNull { it.packageName.isNotBlank() && it.packageName == nowPlaying.packageName }
+        ?: musicApps.firstOrNull()
+    val hasLiveLyric = nowPlaying.lastLyricAtMs > 0L
+    val progressFrac = if (nowPlaying.durationMs > 0L) {
+        (nowPlaying.positionMs.toFloat() / nowPlaying.durationMs.toFloat()).coerceIn(0f, 1f)
+    } else if (isPlaying) 0.35f else 0f
 
     Row(
         modifier = modifier
@@ -513,164 +526,310 @@ fun RedesignedMediaCard(
             .clip(RoundedCornerShape(palette.cardCornerDp.dp))
             .background(palette.mediaCardBrush)
             .border(1.dp, palette.border, RoundedCornerShape(palette.cardCornerDp.dp))
-            .padding(14.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+            .padding(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // 左侧主体：带真实图标的蓝色下拉菜单 + 歌词区 + 播放控制
+        // 左侧主体：播放器切换 + 唱片/歌词区 + 现代矢量播控按钮
         Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight(),
+            verticalArrangement = Arrangement.SpaceBetween
         ) {
+            // 顶栏：播放器切换胶囊 + 状态指示
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box {
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(Color(0xFF007AFF))
-                            .bubbleClickable { sourceMenuOpen = true }
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        AppMiniIcon(icon = currentAppEntry?.icon, sizeDp = 18)
-                        Text(
-                            text = "${currentAppEntry?.label ?: selectedSource} ▾",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(
+                            if (sourcePickerOpen) palette.accent
+                            else palette.mediaBtnBg.copy(alpha = 0.85f)
                         )
-                    }
+                        .border(
+                            1.dp,
+                            if (sourcePickerOpen) palette.accent else palette.border.copy(alpha = 0.6f),
+                            RoundedCornerShape(999.dp)
+                        )
+                        .bubbleClickable { sourcePickerOpen = !sourcePickerOpen }
+                        .padding(horizontal = 9.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    AppMiniIcon(icon = currentAppEntry?.icon, sizeDp = 16)
+                    Text(
+                        text = if (sourcePickerOpen) "收起列表 ▴"
+                        else "${currentAppEntry?.label ?: selectedSource} ▾",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (sourcePickerOpen) Color.White else palette.mediaTextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
 
-                    DropdownMenu(
-                        expanded = sourceMenuOpen,
-                        onDismissRequest = { sourceMenuOpen = false },
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(
+                            if (isPlaying) palette.accent.copy(alpha = 0.18f)
+                            else palette.mediaBtnBg.copy(alpha = 0.5f)
+                        )
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Box(
                         modifier = Modifier
-                            .background(palette.bgPanel)
-                            .width(210.dp)
-                    ) {
-                        musicApps.forEach { app ->
-                            val isSel = app.label == selectedSource
-                            DropdownMenuItem(
-                                text = {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        AppMiniIcon(icon = app.icon, sizeDp = 22)
-                                        Text(
-                                            text = app.label,
-                                            fontSize = 13.sp,
-                                            fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal,
-                                            color = palette.textPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        if (isSel) {
-                                            Text("✓", color = palette.accent, fontWeight = FontWeight.Bold)
-                                        }
-                                    }
-                                },
-                                onClick = {
-                                    sourceMenuOpen = false
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(if (isPlaying) Color(0xFF34C759) else palette.mediaTextSecondary.copy(alpha = 0.5f))
+                    )
+                    Text(
+                        text = when {
+                            hasLiveLyric && isPlaying -> "歌词同步中"
+                            isPlaying -> "正在播放"
+                            else -> "已暂停"
+                        },
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (isPlaying) palette.mediaLyricActive else palette.mediaTextSecondary
+                    )
+                }
+            }
+
+            if (sourcePickerOpen) {
+                // ===== 卡内播放器直选列表（100% 响应，彻底告别无反应的下拉弹窗） =====
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .padding(top = 6.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(
+                            if (palette.style == CockpitUiStyle.AURORA) Color.Black.copy(alpha = 0.45f)
+                            else palette.mediaBtnBg.copy(alpha = 0.45f)
+                        )
+                        .border(1.dp, palette.border.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                        .verticalScroll(rememberScrollState())
+                        .padding(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "选择车机音乐播放器（共 ${musicApps.size} 个）",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.mediaTextSecondary,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                    )
+                    musicApps.forEach { app ->
+                        val isSel = app.label == selectedSource
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(
+                                    if (isSel) palette.accent.copy(alpha = 0.24f)
+                                    else Color.Transparent
+                                )
+                                .border(
+                                    width = if (isSel) 1.dp else 0.dp,
+                                    color = if (isSel) palette.accent.copy(alpha = 0.7f) else Color.Transparent,
+                                    shape = RoundedCornerShape(9.dp)
+                                )
+                                .clickable {
+                                    sourcePickerOpen = false
                                     onSelectSource(app.label, app.packageName)
                                 }
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            AppMiniIcon(icon = app.icon, sizeDp = 20)
+                            Text(
+                                text = app.label,
+                                fontSize = 12.sp,
+                                fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                                color = palette.mediaTextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
                             )
+                            if (isSel) {
+                                Text("当前 ✓", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = palette.mediaLyricActive)
+                            } else {
+                                Text("切换", fontSize = 10.sp, color = palette.mediaTextSecondary)
+                            }
                         }
                     }
                 }
-
-                Text(
-                    text = if (nowPlaying.fromNotification) "歌词同步中" else if (isPlaying) "播放中" else "已暂停",
-                    fontSize = 11.sp,
-                    color = palette.mediaTextSecondary
-                )
-            }
-
-            // 中间歌词滚动展示区
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(if (palette.style == CockpitUiStyle.AURORA) Color.Black.copy(alpha = 0.42f) else palette.mediaBtnBg.copy(alpha = 0.55f))
-                    .padding(horizontal = 12.dp, vertical = 9.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp)
-            ) {
-                Text(
-                    text = nowPlaying.title,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = palette.mediaTextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = nowPlaying.lyricCurrent,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = palette.mediaLyricActive,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = nowPlaying.lyricNext,
-                    fontSize = 11.sp,
-                    color = palette.mediaTextSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            // 底部三个媒体按钮（气泡弹性反馈）
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Box(
+            } else {
+                // ===== 精致唱片封面 + 歌名 + 双行高亮歌词 + 进度条 =====
+                Column(
                     modifier = Modifier
+                        .fillMaxWidth()
                         .weight(1f)
-                        .height(38.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(palette.mediaBtnBg)
-                        .bubbleClickable { onPrev() },
-                    contentAlignment = Alignment.Center
+                        .padding(vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Text("上一首", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = palette.mediaTextPrimary)
+                    // 唱片图标 + 歌名 / 歌手
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(9.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    Brush.sweepGradient(
+                                        listOf(
+                                            Color(0xFF1C2333),
+                                            palette.accent.copy(alpha = 0.55f),
+                                            Color(0xFF121826),
+                                            palette.accent.copy(alpha = 0.35f),
+                                            Color(0xFF1C2333)
+                                        )
+                                    )
+                                )
+                                .border(1.5.dp, palette.accent.copy(alpha = if (isPlaying) 0.85f else 0.35f), CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(13.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isPlaying) palette.accent else palette.mediaTextSecondary.copy(alpha = 0.5f))
+                                    .border(2.dp, Color(0xFF0E1420), CircleShape)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            Text(
+                                text = nowPlaying.title,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = palette.mediaTextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = nowPlaying.artist.ifBlank { nowPlaying.sourceName },
+                                fontSize = 10.5.sp,
+                                color = palette.mediaTextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    // 独立发光歌词条（左侧渐变竖条 + 主歌词 + 副歌词）
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(
+                                if (palette.style == CockpitUiStyle.AURORA) Color.Black.copy(alpha = 0.38f)
+                                else palette.mediaBtnBg.copy(alpha = 0.48f)
+                            )
+                            .padding(horizontal = 9.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(3.dp)
+                                .height(28.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(palette.mediaLyricActive)
+                        )
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = nowPlaying.lyricCurrent,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = palette.mediaLyricActive,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = nowPlaying.lyricNext,
+                                fontSize = 10.sp,
+                                color = palette.mediaTextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    // 纤细进度条
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(palette.mediaBtnBg.copy(alpha = 0.6f))
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(progressFrac.coerceIn(0.03f, 1f))
+                                .fillMaxHeight()
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(palette.mediaLyricActive)
+                        )
+                    }
                 }
-                Box(
-                    modifier = Modifier
-                        .weight(1.25f)
-                        .height(38.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(palette.mediaPrimaryBtnBg)
-                        .bubbleClickable { onPlayPause() },
-                    contentAlignment = Alignment.Center
+
+                // ===== 现代感矢量播控栏（纯 Canvas 矢量图标，精致圆角磨砂按钮） =====
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = if (isPlaying) "暂停" else "播放",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = palette.mediaPrimaryBtnText
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(38.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(palette.mediaBtnBg)
-                        .bubbleClickable { onNext() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text("下一首", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = palette.mediaTextPrimary)
+                    // 上一首 |◀◀
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(36.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(palette.mediaBtnBg.copy(alpha = 0.72f))
+                            .border(1.dp, palette.border.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+                            .bubbleClickable { onPrev() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        MediaSkipIcon(isNext = false, color = palette.mediaTextPrimary)
+                    }
+
+                    // 播放 / 暂停（主高光胶囊按钮）
+                    Box(
+                        modifier = Modifier
+                            .weight(1.35f)
+                            .height(38.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(palette.mediaPrimaryBtnBg)
+                            .bubbleClickable { onPlayPause() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        MediaPlayPauseIcon(isPlaying = isPlaying, color = palette.mediaPrimaryBtnText)
+                    }
+
+                    // 下一首 ▶▶|
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(36.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(palette.mediaBtnBg.copy(alpha = 0.72f))
+                            .border(1.dp, palette.border.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+                            .bubbleClickable { onNext() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        MediaSkipIcon(isNext = true, color = palette.mediaTextPrimary)
+                    }
                 }
             }
         }
@@ -678,7 +837,7 @@ fun RedesignedMediaCard(
         // 右侧竖向苹果控制中心音量柱（顶部 + / 中间上下滑动 / 底部 −）
         Column(
             modifier = Modifier
-                .width(46.dp)
+                .width(44.dp)
                 .fillMaxHeight()
                 .heightIn(min = 152.dp)
                 .clip(RoundedCornerShape(16.dp))
@@ -691,13 +850,13 @@ fun RedesignedMediaCard(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(28.dp)
+                    .height(26.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(palette.mediaBtnBg)
                     .bubbleClickable { onVolumeStep(+7) },
                 contentAlignment = Alignment.Center
             ) {
-                Text("+", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = palette.mediaTextPrimary)
+                Text("+", fontSize = 15.sp, fontWeight = FontWeight.ExtraBold, color = palette.mediaTextPrimary)
             }
 
             Box(
@@ -732,7 +891,7 @@ fun RedesignedMediaCard(
                 )
                 Text(
                     text = "$volumePercent%",
-                    fontSize = 10.sp,
+                    fontSize = 9.5.sp,
                     fontWeight = FontWeight.ExtraBold,
                     color = Color.White,
                     modifier = Modifier.align(Alignment.Center)
@@ -742,14 +901,79 @@ fun RedesignedMediaCard(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(28.dp)
+                    .height(26.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(palette.mediaBtnBg)
                     .bubbleClickable { onVolumeStep(-7) },
                 contentAlignment = Alignment.Center
             ) {
-                Text("−", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = palette.mediaTextPrimary)
+                Text("−", fontSize = 15.sp, fontWeight = FontWeight.ExtraBold, color = palette.mediaTextPrimary)
             }
+        }
+    }
+}
+
+@Composable
+private fun MediaPlayPauseIcon(isPlaying: Boolean, color: Color) {
+    Canvas(modifier = Modifier.size(18.dp)) {
+        val w = size.width
+        val h = size.height
+        if (isPlaying) {
+            val barW = w * 0.24f
+            val r = CornerRadius(barW * 0.45f, barW * 0.45f)
+            drawRoundRect(color = color, topLeft = Offset(w * 0.18f, h * 0.12f), size = Size(barW, h * 0.76f), cornerRadius = r)
+            drawRoundRect(color = color, topLeft = Offset(w * 0.58f, h * 0.12f), size = Size(barW, h * 0.76f), cornerRadius = r)
+        } else {
+            val path = Path().apply {
+                moveTo(w * 0.24f, h * 0.12f)
+                lineTo(w * 0.86f, h * 0.50f)
+                lineTo(w * 0.24f, h * 0.88f)
+                close()
+            }
+            drawPath(path = path, color = color)
+        }
+    }
+}
+
+@Composable
+private fun MediaSkipIcon(isNext: Boolean, color: Color) {
+    Canvas(modifier = Modifier.size(18.dp)) {
+        val w = size.width
+        val h = size.height
+        val barW = w * 0.13f
+        val r = CornerRadius(barW * 0.5f, barW * 0.5f)
+        if (isNext) {
+            val p1 = Path().apply {
+                moveTo(w * 0.14f, h * 0.20f)
+                lineTo(w * 0.52f, h * 0.50f)
+                lineTo(w * 0.14f, h * 0.80f)
+                close()
+            }
+            val p2 = Path().apply {
+                moveTo(w * 0.44f, h * 0.20f)
+                lineTo(w * 0.78f, h * 0.50f)
+                lineTo(w * 0.44f, h * 0.80f)
+                close()
+            }
+            drawPath(p1, color = color)
+            drawPath(p2, color = color)
+            drawRoundRect(color = color, topLeft = Offset(w * 0.78f, h * 0.20f), size = Size(barW, h * 0.60f), cornerRadius = r)
+        } else {
+            drawRoundRect(color = color, topLeft = Offset(w * 0.09f, h * 0.20f), size = Size(barW, h * 0.60f), cornerRadius = r)
+            val p1 = Path().apply {
+                moveTo(w * 0.56f, h * 0.20f)
+                lineTo(w * 0.22f, h * 0.50f)
+                lineTo(w * 0.56f, h * 0.80f)
+                close()
+            }
+            val p2 = Path().apply {
+                moveTo(w * 0.86f, h * 0.20f)
+                lineTo(w * 0.48f, h * 0.50f)
+                lineTo(w * 0.86f, h * 0.80f)
+                close()
+            }
+            drawPath(p1, color = color)
+            drawPath(p2, color = color)
         }
     }
 }
@@ -1298,7 +1522,7 @@ fun SystemStartupAndDebugSection(
             QuickChipBtn("恢复首页默认布局", false, palette, Modifier.weight(1f), onResetHomeLayout)
         }
 
-        // V13.3 银河/亿咖通系统实时动态 ADB 拨号口令（自动按当前月/日/12小时制时刻计算）
+        // V13.4 银河/亿咖通系统实时动态 ADB 拨号口令（自动按当前月/日/12小时制时刻计算）
         val dialCtx = LocalContext.current
         var dialTick by remember { mutableIntStateOf(0) }
         LaunchedEffect(Unit) {

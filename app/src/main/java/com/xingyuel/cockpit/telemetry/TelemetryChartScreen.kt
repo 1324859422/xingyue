@@ -28,15 +28,109 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
 
 /**
- * V12.7 小白秒懂版数据曲线页：
- * - 新增：油门开合度、方向盘转角、车外温度
- * - 每张曲线卡片带大白话状态标签（如「停车怠速 / 轻踩省油 / 已回正」）+ 合理默认量程，不再出现难懂的 1/0/0 刻度
- * - 支持点击卡片标题栏一键折叠成紧凑小长条，再点展开，支持「全部折叠 / 全部展开」
+ * 历史行程分段实体：当两次采样间隔 >= 5 分钟（熄火/停车）时自动切分为独立行程，
+ * 让用户在下午也能一键点选今天早晨或前几天的某一次行程完整回看曲线与行程报告。
+ */
+private enum class CardRangeMode(val label: String) {
+    LIVE("实时"),
+    DAYS_3("近3天"),
+    DAYS_7("近7天")
+}
+
+data class HistoryTripSegment(
+    val id: String,
+    val startMs: Long,
+    val endMs: Long,
+    val samples: List<TelemetrySample>,
+    val shortLabel: String,
+    val detailLabel: String,
+    val durationMin: Int,
+    val maxSpeedKmh: Int
+)
+
+private fun segmentHistoryTrips(
+    samples: List<TelemetrySample>,
+    gapMs: Long = 5 * 60_000L
+): List<HistoryTripSegment> {
+    if (samples.isEmpty()) return emptyList()
+    val sorted = samples.sortedBy { it.ts }
+    val groups = mutableListOf<MutableList<TelemetrySample>>()
+    var current = mutableListOf(sorted.first())
+    for (i in 1 until sorted.size) {
+        val prev = sorted[i - 1]
+        val cur = sorted[i]
+        if (cur.ts - prev.ts >= gapMs) {
+            groups.add(current)
+            current = mutableListOf(cur)
+        } else {
+            current.add(cur)
+        }
+    }
+    groups.add(current)
+
+    val nowCal = Calendar.getInstance()
+    val todayYear = nowCal.get(Calendar.YEAR)
+    val todayDay = nowCal.get(Calendar.DAY_OF_YEAR)
+    val hmFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
+    val mdFmt = SimpleDateFormat("MM-dd", Locale.getDefault())
+
+    return groups
+        .filter { it.size >= 2 }
+        .map { seg ->
+            val start = seg.first().ts
+            val end = seg.last().ts
+            val cal = Calendar.getInstance().apply { timeInMillis = start }
+            val dayPrefix = when {
+                cal.get(Calendar.YEAR) == todayYear && cal.get(Calendar.DAY_OF_YEAR) == todayDay -> "今天"
+                cal.get(Calendar.YEAR) == todayYear && cal.get(Calendar.DAY_OF_YEAR) == todayDay - 1 -> "昨天"
+                else -> mdFmt.format(Date(start))
+            }
+            val startHm = hmFmt.format(Date(start))
+            val endHm = hmFmt.format(Date(end))
+            val durMin = (((end - start) / 60_000L).toInt()).coerceAtLeast(1)
+            val maxSpd = seg.maxOfOrNull { it.speedKmh.toInt() } ?: 0
+            val shortLabel = "$dayPrefix $startHm~$endHm"
+            val detailLabel = "$dayPrefix $startHm~$endHm · ${durMin}分 · 极速${maxSpd}"
+            HistoryTripSegment(
+                id = "${start}_${end}",
+                startMs = start,
+                endMs = end,
+                samples = seg,
+                shortLabel = shortLabel,
+                detailLabel = detailLabel,
+                durationMin = durMin,
+                maxSpeedKmh = maxSpd
+            )
+        }
+        .reversed() // 最新行程排在最前面，方便一点即看
+}
+
+/** 均匀抽样到最多 maxPoints 个点（保留首尾），确保一整段 30~60 分钟的行程都能完整画在屏上，不再只截最后 60 秒 */
+private fun downsampleForChart(
+    list: List<TelemetrySample>,
+    maxPoints: Int = 120
+): List<TelemetrySample> {
+    if (list.size <= maxPoints || maxPoints < 2) return list
+    val out = ArrayList<TelemetrySample>(maxPoints)
+    val step = (list.size - 1).toDouble() / (maxPoints - 1).toDouble()
+    for (i in 0 until maxPoints) {
+        val idx = (i * step).toInt().coerceIn(0, list.lastIndex)
+        out.add(list[idx])
+    }
+    return out
+}
+
+/**
+ * V13.4 车辆数据曲线页：
+ * - 支持「本回合」实时曲线 与 「留1天 / 留3天 / 留7天」多天历史行程回放
+ * - 切到历史模式时，顶部自动按停车熄火间隔分段列出每一次行程（如「今天 08:12~08:38 · 26分」），一键点击完整回看该段曲线与行程报告
+ * - 全程自动等距抽样完整绘制，不再只截最后 60 秒
  */
 @Composable
 fun TelemetryChartScreen(
@@ -45,6 +139,7 @@ fun TelemetryChartScreen(
     showRoundOnly: Boolean = true,
     onToggleRoundOnly: (Boolean) -> Unit = {},
     onOpenRoundReport: () -> Unit = {},
+    onOpenTripReport: ((List<TelemetrySample>, String) -> Unit)? = null,
     selectedCurves: Set<CurveMetric>,
     onToggleCurve: (CurveMetric) -> Unit,
     retentionDays: Int,
@@ -58,11 +153,68 @@ fun TelemetryChartScreen(
     textSecondary: Color,
     accent: Color
 ) {
-    val displaySamples = if (showRoundOnly) roundSamples else samples
-    val latest = displaySamples.lastOrNull()
+    val historyTrips = remember(samples) { segmentHistoryTrips(samples) }
+    // null 表示查看「全部历史」；否则为某个历史行程的 id
+    var selectedTripId by remember { mutableStateOf<String?>(null) }
+
+    // 首次进入历史模式或当前选中行程被清理时，默认自动选中最近一段历史行程（若有多段）
+    LaunchedEffect(showRoundOnly, historyTrips.size) {
+        if (!showRoundOnly && historyTrips.isNotEmpty()) {
+            if (selectedTripId != null && selectedTripId != "ALL" && historyTrips.none { it.id == selectedTripId }) {
+                selectedTripId = historyTrips.first().id
+            } else if (selectedTripId == null) {
+                selectedTripId = historyTrips.first().id
+            }
+        }
+    }
+
+    val selectedTrip = remember(historyTrips, selectedTripId) {
+        if (selectedTripId == null || selectedTripId == "ALL") null
+        else historyTrips.firstOrNull { it.id == selectedTripId }
+    }
+
+    val activeRawSamples = remember(showRoundOnly, roundSamples, samples, selectedTrip) {
+        when {
+            showRoundOnly -> roundSamples
+            selectedTrip != null -> selectedTrip.samples
+            else -> samples
+        }
+    }
+
+    val visibleSamples = remember(activeRawSamples, showRoundOnly) {
+        if (showRoundOnly) {
+            // 本回合：<= 120 点全量绘制，超过后等距抽样看整趟趋势
+            downsampleForChart(activeRawSamples, 120)
+        } else {
+            downsampleForChart(activeRawSamples, 120)
+        }
+    }
+
+    val latest = activeRawSamples.lastOrNull()
     val timeFmt = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
+    val dateTimeFmt = remember { SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()) }
     var splitMode by remember { mutableStateOf(true) }
     var collapsedCurves by remember { mutableStateOf(setOf<CurveMetric>()) }
+    // 每张卡片底部独立的「实时 / 近3天 / 近7天」快捷切换
+    var cardRangeOverrides by remember { mutableStateOf<Map<CurveMetric, CardRangeMode>>(emptyMap()) }
+    LaunchedEffect(showRoundOnly, retentionDays, selectedTripId) {
+        cardRangeOverrides = emptyMap()
+    }
+    val defaultCardMode = when {
+        showRoundOnly -> CardRangeMode.LIVE
+        retentionDays >= 7 -> CardRangeMode.DAYS_7
+        else -> CardRangeMode.DAYS_3
+    }
+
+    val timeSpanLabel = remember(activeRawSamples, showRoundOnly) {
+        if (activeRawSamples.size < 2) ""
+        else {
+            val s = activeRawSamples.first().ts
+            val e = activeRawSamples.last().ts
+            if (showRoundOnly) "${timeFmt.format(Date(s))} ~ ${timeFmt.format(Date(e))}"
+            else "${dateTimeFmt.format(Date(s))} ~ ${timeFmt.format(Date(e))}"
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -73,19 +225,26 @@ fun TelemetryChartScreen(
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // 顶栏：标题 + 分图/叠加切换 + 折叠全部 + 自动清理周期
+        // 顶栏：标题 + 分图/叠加切换 + 折叠全部 + 本回合/留1-3-7天 + 行程报告
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column {
-                Text("车辆数据曲线（点卡片标题可折叠）", color = textPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                Text(
+                    if (showRoundOnly) "车辆数据曲线（点卡片标题可折叠）"
+                    else if (selectedTrip != null) "历史回放 · ${selectedTrip.detailLabel}"
+                    else "历史曲线 · 近 ${retentionDays} 天全部行程",
+                    color = textPrimary,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp
+                )
                 Text(
                     if (showRoundOnly) {
                         "本回合临时记录 ${roundSamples.size} 条 · 下电或下次点火自动清零"
                     } else {
-                        "永久历史 ${samples.size} 条 · 约 ${storageKb}KB · 超过 ${retentionDays} 天自动清理"
+                        "永久历史 ${samples.size} 点（共 ${historyTrips.size} 段行程）· 约 ${storageKb}KB · 超 ${retentionDays} 天自动清理"
                     },
                     color = textSecondary,
                     fontSize = 10.sp
@@ -164,19 +323,99 @@ fun TelemetryChartScreen(
                         .clip(RoundedCornerShape(50))
                         .background(accent.copy(alpha = 0.14f))
                         .border(1.dp, accent.copy(alpha = 0.5f), RoundedCornerShape(50))
-                        .clickable { onOpenRoundReport() }
+                        .clickable {
+                            if (!showRoundOnly && activeRawSamples.size >= 2 && onOpenTripReport != null) {
+                                val title = selectedTrip?.let { "历史行程回放 · ${it.shortLabel}" }
+                                    ?: "近 ${retentionDays} 天全部历史汇总"
+                                onOpenTripReport(activeRawSamples, title)
+                            } else {
+                                onOpenRoundReport()
+                            }
+                        }
                         .padding(horizontal = 9.dp, vertical = 4.dp)
                 ) {
-                    Text("行程报告", color = accent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        if (!showRoundOnly && selectedTrip != null) "该段报告" else "行程报告",
+                        color = accent,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
                         .background(Color(0x1FFF3B30))
-                        .clickable { onClearHistory() }
+                        .clickable {
+                            selectedTripId = null
+                            onClearHistory()
+                        }
                         .padding(horizontal = 9.dp, vertical = 4.dp)
                 ) {
                     Text("清空", color = Color(0xFFFF3B30), fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+
+        // ===== 历史行程分段点选条（切到 留1天 / 留3天 / 留7天 时展示，方便直接点选早晨或前几天的行程） =====
+        if (!showRoundOnly) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(bgCard)
+                    .border(1.dp, accent.copy(alpha = 0.30f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "历史行程(${historyTrips.size}段)：",
+                    color = accent,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold
+                )
+                if (historyTrips.isEmpty()) {
+                    Text(
+                        "暂无历史记录（行车过程中每 5 秒自动存档，熄火停车超过 5 分钟自动分为独立一段）",
+                        color = textSecondary,
+                        fontSize = 10.5.sp
+                    )
+                } else {
+                    val allSelected = selectedTripId == "ALL"
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(if (allSelected) accent else bgPanel)
+                            .border(1.dp, if (allSelected) accent else border, RoundedCornerShape(50))
+                            .clickable { selectedTripId = "ALL" }
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            "全部历史 (${samples.size}点)",
+                            color = if (allSelected) Color.White else textPrimary,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    historyTrips.forEach { trip ->
+                        val active = selectedTrip?.id == trip.id
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(if (active) accent else bgPanel)
+                                .border(1.dp, if (active) accent else border, RoundedCornerShape(50))
+                                .clickable { selectedTripId = trip.id }
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                trip.detailLabel,
+                                color = if (active) Color.White else textPrimary,
+                                fontSize = 10.5.sp,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -212,7 +451,7 @@ fun TelemetryChartScreen(
         }
 
         // 主曲线显示区
-        if (displaySamples.size < 2) {
+        if (visibleSamples.size < 2) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -222,7 +461,12 @@ fun TelemetryChartScreen(
                     .border(1.dp, border, RoundedCornerShape(14.dp)),
                 contentAlignment = Alignment.Center
             ) {
-                Text("正在采集实时数据（约 3 秒后绘制直观曲线）...", color = textSecondary, fontSize = 12.sp)
+                Text(
+                    if (showRoundOnly) "正在采集实时数据（约 3 秒后绘制直观曲线）..."
+                    else "所选时间段暂无足够历史点，行车 10 秒后将自动保存到本地",
+                    color = textSecondary,
+                    fontSize = 12.sp
+                )
             }
         } else if (selectedCurves.isEmpty()) {
             Box(
@@ -238,7 +482,6 @@ fun TelemetryChartScreen(
             }
         } else if (splitMode) {
             // ===== 分图独立双列瀑布流（折叠任意卡片，下方卡片立即无缝顶上去，绝不留空！） =====
-            val visible = displaySamples.takeLast(60)
             val activeList = CurveMetric.values().filter { it in selectedCurves }
             val leftMetrics = activeList.filterIndexed { idx, _ -> idx % 2 == 0 }
             val rightMetrics = activeList.filterIndexed { idx, _ -> idx % 2 == 1 }
@@ -256,9 +499,28 @@ fun TelemetryChartScreen(
                 ) {
                     leftMetrics.forEach { metric ->
                         val isCollapsed = metric in collapsedCurves
+                        val overrideMode = cardRangeOverrides[metric]
+                        val activeMode = overrideMode ?: defaultCardMode
+                        val cardRaw = when (overrideMode) {
+                            null -> activeRawSamples
+                            CardRangeMode.LIVE -> roundSamples
+                            CardRangeMode.DAYS_3 -> {
+                                val cutoff = System.currentTimeMillis() - 3L * 86_400_000L
+                                samples.filter { it.ts >= cutoff }
+                            }
+                            CardRangeMode.DAYS_7 -> {
+                                val cutoff = System.currentTimeMillis() - 7L * 86_400_000L
+                                samples.filter { it.ts >= cutoff }
+                            }
+                        }
+                        val cardVisible = downsampleForChart(cardRaw, 120)
                         SingleMetricSparkCard(
                             metric = metric,
-                            samples = visible,
+                            samples = cardVisible,
+                            activeRangeMode = activeMode,
+                            onSelectRangeMode = { mode ->
+                                cardRangeOverrides = cardRangeOverrides + (metric to mode)
+                            },
                             collapsed = isCollapsed,
                             onToggleCollapse = {
                                 collapsedCurves = if (isCollapsed) collapsedCurves - metric else collapsedCurves + metric
@@ -277,9 +539,28 @@ fun TelemetryChartScreen(
                 ) {
                     rightMetrics.forEach { metric ->
                         val isCollapsed = metric in collapsedCurves
+                        val overrideMode = cardRangeOverrides[metric]
+                        val activeMode = overrideMode ?: defaultCardMode
+                        val cardRaw = when (overrideMode) {
+                            null -> activeRawSamples
+                            CardRangeMode.LIVE -> roundSamples
+                            CardRangeMode.DAYS_3 -> {
+                                val cutoff = System.currentTimeMillis() - 3L * 86_400_000L
+                                samples.filter { it.ts >= cutoff }
+                            }
+                            CardRangeMode.DAYS_7 -> {
+                                val cutoff = System.currentTimeMillis() - 7L * 86_400_000L
+                                samples.filter { it.ts >= cutoff }
+                            }
+                        }
+                        val cardVisible = downsampleForChart(cardRaw, 120)
                         SingleMetricSparkCard(
                             metric = metric,
-                            samples = visible,
+                            samples = cardVisible,
+                            activeRangeMode = activeMode,
+                            onSelectRangeMode = { mode ->
+                                cardRangeOverrides = cardRangeOverrides + (metric to mode)
+                            },
                             collapsed = isCollapsed,
                             onToggleCollapse = {
                                 collapsedCurves = if (isCollapsed) collapsedCurves - metric else collapsedCurves + metric
@@ -295,10 +576,9 @@ fun TelemetryChartScreen(
             }
         } else {
             // ===== 叠加对比模式（每条曲线独立归一化 + 车机安全折线 + 完整数值刻度） =====
-            val visible = displaySamples.takeLast(60)
             val activeList = CurveMetric.values().filter { it in selectedCurves }
             val primaryMetric = activeList.first()
-            val primaryVals = visible.map { it.valueOf(primaryMetric) }
+            val primaryVals = visibleSamples.map { it.valueOf(primaryMetric) }
             val (pMin, pMax) = friendlyRange(primaryMetric, primaryVals)
             val pMid = (pMin + pMax) * 0.5f
 
@@ -319,7 +599,7 @@ fun TelemetryChartScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     activeList.forEach { metric ->
-                        val vals = visible.map { it.valueOf(metric) }
+                        val vals = visibleSamples.map { it.valueOf(metric) }
                         val c = Color(metric.colorHex)
                         val cur = vals.lastOrNull() ?: 0f
                         val status = metricStatusTag(metric, cur)
@@ -378,12 +658,12 @@ fun TelemetryChartScreen(
                             )
                         }
 
-                        val stepX = if (visible.size > 1) w / (visible.size - 1) else w
+                        val stepX = if (visibleSamples.size > 1) w / (visibleSamples.size - 1) else w
                         val drawFill = activeList.size == 1
 
                         activeList.forEach { metric ->
                             val c = Color(metric.colorHex)
-                            val vals = visible.map { it.valueOf(metric) }
+                            val vals = visibleSamples.map { it.valueOf(metric) }
                             val (dMin, dMax) = friendlyRange(metric, vals)
                             val dSpan = (dMax - dMin).coerceAtLeast(1f)
 
@@ -425,9 +705,25 @@ fun TelemetryChartScreen(
                     modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text(timeFmt.format(Date(visible.first().ts)), color = textSecondary, fontSize = 10.sp)
-                    Text("主刻度：${primaryMetric.label} · 实车实时趋势", color = textSecondary, fontSize = 9.5.sp)
-                    Text("现在 ${timeFmt.format(Date(visible.last().ts))}", color = accent, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        if (showRoundOnly) timeFmt.format(Date(visibleSamples.first().ts))
+                        else dateTimeFmt.format(Date(visibleSamples.first().ts)),
+                        color = textSecondary,
+                        fontSize = 10.sp
+                    )
+                    Text(
+                        if (showRoundOnly) "主刻度：${primaryMetric.label} · 本回合全程趋势"
+                        else "主刻度：${primaryMetric.label} · 历史行程回放（${activeRawSamples.size}点）",
+                        color = textSecondary,
+                        fontSize = 9.5.sp
+                    )
+                    Text(
+                        if (showRoundOnly) "现在 ${timeFmt.format(Date(visibleSamples.last().ts))}"
+                        else "结束 ${timeFmt.format(Date(visibleSamples.last().ts))}",
+                        color = accent,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
                 }
             }
         }
@@ -438,6 +734,8 @@ fun TelemetryChartScreen(
 private fun SingleMetricSparkCard(
     metric: CurveMetric,
     samples: List<TelemetrySample>,
+    activeRangeMode: CardRangeMode,
+    onSelectRangeMode: (CardRangeMode) -> Unit,
     collapsed: Boolean,
     onToggleCollapse: () -> Unit,
     bgCard: Color,
@@ -556,18 +854,44 @@ private fun SingleMetricSparkCard(
                             color = c,
                             style = Stroke(width = 3.4f, cap = StrokeCap.Round, join = StrokeJoin.Round)
                         )
-                        // 当前实时点高亮光晕
                         drawCircle(color = c.copy(alpha = 0.25f), radius = 8.5f, center = pts.last())
                         drawCircle(color = c, radius = 4.4f, center = pts.last())
                     }
                 }
             }
 
-            // 底部小白友好摘要：最低 / 平均 / 最高
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("最低 ${formatMetricValue(metric, minV)}${metric.unit}", color = textSecondary, fontSize = 10.sp)
-                Text("均值 ${formatMetricValue(metric, avgV)}${metric.unit}", color = textSecondary, fontSize = 10.sp)
-                Text("最高 ${formatMetricValue(metric, maxV)}${metric.unit}", color = textSecondary, fontSize = 10.sp)
+            // 底部小白友好摘要 + 该卡片独立「实时 / 近3天 / 近7天」一键切换条
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    if (samples.size < 2) "暂无该时段记录"
+                    else "低 ${formatMetricValue(metric, minV)} · 均 ${formatMetricValue(metric, avgV)} · 高 ${formatMetricValue(metric, maxV)}${metric.unit}",
+                    color = textSecondary,
+                    fontSize = 9.5.sp
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    CardRangeMode.values().forEach { mode ->
+                        val on = mode == activeRangeMode
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(if (on) c.copy(alpha = 0.20f) else Color.Transparent)
+                                .border(1.dp, if (on) c else border.copy(alpha = 0.7f), RoundedCornerShape(50))
+                                .clickable { onSelectRangeMode(mode) }
+                                .padding(horizontal = 7.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = mode.label,
+                                color = if (on) c else textSecondary,
+                                fontSize = 9.5.sp,
+                                fontWeight = if (on) FontWeight.Bold else FontWeight.Medium
+                            )
+                        }
+                    }
+                }
             }
         }
     }
