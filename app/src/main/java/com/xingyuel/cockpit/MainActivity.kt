@@ -769,46 +769,6 @@ private fun CockpitApp(
 
     var simDriving by remember { mutableStateOf(false) }
     var casting by remember { mutableStateOf(false) }
-
-    // V14.7.1 注册悬浮小白点快捷菜单回调（仪表投射 / 空调开关）
-    val fbCastState by rememberUpdatedState(casting)
-    val fbDisplayId by rememberUpdatedState(selectedDisplayId)
-    val fbSkin by rememberUpdatedState(activeSkin)
-    val fbSnapshot by rememberUpdatedState(snapshot)
-    DisposableEffect(Unit) {
-        FloatingBallActions.isCasting = { fbCastState || ClusterOverlayConfig.activePresentation?.get() != null }
-        FloatingBallActions.onToggleCast = {
-            if (fbCastState || ClusterOverlayConfig.activePresentation?.get() != null) {
-                onStopCast()
-                casting = false
-                onToast("已关闭仪表投射")
-            } else {
-                val targetId = if (fbDisplayId >= 0) fbDisplayId else 2
-                val ok = onStartCast(targetId, fbSkin, fbSnapshot)
-                casting = ok
-                if (!ok) onToast("投射失败，请检查屏幕与悬浮窗权限")
-            }
-        }
-        FloatingBallActions.isHvacOn = {
-            if (onBridge.isConnected) onBridge.readHvacLiveState().powerOn else null
-        }
-        FloatingBallActions.onToggleHvac = {
-            if (!onBridge.isConnected) {
-                onToast("未连接实车车辆接口")
-            } else {
-                val curOn = onBridge.readHvacLiveState().powerOn ?: false
-                val target = !curOn
-                val (_, msg) = onBridge.setHvacPower(target)
-                onToast(if (msg.isNotBlank()) msg else if (target) "已开启空调" else "已关闭空调")
-            }
-        }
-        onDispose {
-            FloatingBallActions.isCasting = null
-            FloatingBallActions.onToggleCast = null
-            FloatingBallActions.isHvacOn = null
-            FloatingBallActions.onToggleHvac = null
-        }
-    }
     var floatingBallOn by remember { mutableStateOf(false) }
     var clock by remember { mutableStateOf("00:00:00") }
     var dateText by remember { mutableStateOf("12月27日 星期日") }
@@ -862,6 +822,46 @@ private fun CockpitApp(
     var prevSpeed by remember { mutableStateOf(0) }
     var prevGear by remember { mutableStateOf(snapshot.gear) }
     var prevBytes by remember { mutableStateOf(TrafficStats.getTotalRxBytes() + TrafficStats.getTotalTxBytes()) }
+
+    // V14.7.1 注册悬浮小白点快捷菜单回调（仪表投射 / 空调开关）
+    val fbCastState by rememberUpdatedState(casting)
+    val fbDisplayId by rememberUpdatedState(selectedDisplayId)
+    val fbSkin by rememberUpdatedState(activeSkin)
+    val fbSnapshot by rememberUpdatedState(snapshot)
+    DisposableEffect(Unit) {
+        FloatingBallActions.isCasting = { fbCastState || ClusterOverlayConfig.activePresentation?.get() != null }
+        FloatingBallActions.onToggleCast = {
+            if (fbCastState || ClusterOverlayConfig.activePresentation?.get() != null) {
+                onStopCast()
+                casting = false
+                onToast("已关闭仪表投射")
+            } else {
+                val targetId = if (fbDisplayId >= 0) fbDisplayId else 2
+                val ok = onStartCast(targetId, fbSkin, fbSnapshot)
+                casting = ok
+                if (!ok) onToast("投射失败，请检查屏幕与悬浮窗权限")
+            }
+        }
+        FloatingBallActions.isHvacOn = {
+            if (onBridge.isConnected) onBridge.readHvacLiveState().powerOn else null
+        }
+        FloatingBallActions.onToggleHvac = {
+            if (!onBridge.isConnected) {
+                onToast("未连接实车车辆接口")
+            } else {
+                val curOn = onBridge.readHvacLiveState().powerOn ?: false
+                val target = !curOn
+                val (_, msg) = onBridge.setHvacPower(target)
+                onToast(if (msg.isNotBlank()) msg else if (target) "已开启空调" else "已关闭空调")
+            }
+        }
+        onDispose {
+            FloatingBallActions.isCasting = null
+            FloatingBallActions.onToggleCast = null
+            FloatingBallActions.isHvacOn = null
+            FloatingBallActions.onToggleHvac = null
+        }
+    }
 
     fun autoRepairPermissionsViaAdb() {
         scope.launch {
@@ -3653,7 +3653,7 @@ private data class HvacQuickBtn(
 
 @Composable
 private fun AirCirculationIcon(inner: Boolean, tint: Color, modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier) {
+    androidx.compose.foundation.Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
         val stroke = Stroke(width = (h * 0.095f).coerceAtLeast(1.8f), cap = StrokeCap.Round, join = StrokeJoin.Round)
