@@ -205,41 +205,59 @@ fun TelemetryChartScreen(
                 Text("请先在上方点击勾选至少 1 项要查看的数据曲线", color = textSecondary, fontSize = 12.sp)
             }
         } else if (splitMode) {
-            // ===== 分图独立小卡模式（支持单卡点击折叠成小长方块 + 直观状态解读） =====
+            // ===== 分图独立双列瀑布流（折叠任意卡片，下方卡片立即无缝顶上去，绝不留空！） =====
             val visible = samples.takeLast(60)
             val activeList = CurveMetric.values().filter { it in selectedCurves }
-            Column(
+            val leftMetrics = activeList.filterIndexed { idx, _ -> idx % 2 == 0 }
+            val rightMetrics = activeList.filterIndexed { idx, _ -> idx % 2 == 1 }
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.Top
             ) {
-                activeList.chunked(2).forEach { pair ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.Top
-                    ) {
-                        pair.forEach { metric ->
-                            val isCollapsed = metric in collapsedCurves
-                            SingleMetricSparkCard(
-                                metric = metric,
-                                samples = visible,
-                                collapsed = isCollapsed,
-                                onToggleCollapse = {
-                                    collapsedCurves = if (isCollapsed) collapsedCurves - metric else collapsedCurves + metric
-                                },
-                                bgCard = bgCard,
-                                border = border,
-                                textPrimary = textPrimary,
-                                textSecondary = textSecondary,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                        if (pair.size == 1) {
-                            Spacer(modifier = Modifier.weight(1f))
-                        }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    leftMetrics.forEach { metric ->
+                        val isCollapsed = metric in collapsedCurves
+                        SingleMetricSparkCard(
+                            metric = metric,
+                            samples = visible,
+                            collapsed = isCollapsed,
+                            onToggleCollapse = {
+                                collapsedCurves = if (isCollapsed) collapsedCurves - metric else collapsedCurves + metric
+                            },
+                            bgCard = bgCard,
+                            border = border,
+                            textPrimary = textPrimary,
+                            textSecondary = textSecondary,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    rightMetrics.forEach { metric ->
+                        val isCollapsed = metric in collapsedCurves
+                        SingleMetricSparkCard(
+                            metric = metric,
+                            samples = visible,
+                            collapsed = isCollapsed,
+                            onToggleCollapse = {
+                                collapsedCurves = if (isCollapsed) collapsedCurves - metric else collapsedCurves + metric
+                            },
+                            bgCard = bgCard,
+                            border = border,
+                            textPrimary = textPrimary,
+                            textSecondary = textSecondary,
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
                 }
             }

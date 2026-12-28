@@ -106,6 +106,7 @@ import com.xingyuel.cockpit.telemetry.TelemetryHistoryStore
 import com.xingyuel.cockpit.telemetry.TelemetrySample
 import com.xingyuel.cockpit.ui.AppMiniIcon
 import com.xingyuel.cockpit.ui.CarProfileScreen
+import com.xingyuel.cockpit.ui.LiveMonitorScreen
 import com.xingyuel.cockpit.ui.HomeTpmsCard
 import com.xingyuel.cockpit.ui.HomeSteeringCard
 import com.xingyuel.cockpit.ui.CockpitPalette
@@ -471,7 +472,7 @@ private data class InteractiveSvcRow(
 
 private enum class CockpitTab(val title: String) {
     HOME("首页看板"),
-    OVERVIEW("全屏仪表"),
+    OVERVIEW("实时监控"),
     THEMES("仪表切换"),
     CHARTS("数据曲线"),
     CLUSTER("仪表投射"),
@@ -1516,11 +1517,15 @@ private fun CockpitApp(
                                     }
                                 }
                             )
-                            CockpitTab.OVERVIEW -> ClusterDashboardView(
-                                skin = activeSkin,
+                            CockpitTab.OVERVIEW -> LiveMonitorScreen(
                                 snapshot = snapshot,
-                                clockText = clock,
-                                modifier = Modifier.fillMaxSize()
+                                bgPanel = ui.bgPanel,
+                                bgCard = ui.bgCard,
+                                border = ui.border,
+                                textPrimary = ui.textPrimary,
+                                textSecondary = ui.textSecondary,
+                                accent = ui.accent,
+                                onToast = onToast
                             )
                             CockpitTab.THEMES -> ThemeGalleryScreen(
                                 skins = skins,
@@ -1982,6 +1987,506 @@ private fun CockpitApp(
                 }
             }
         }
+
+        if (showServiceStatusDialog) {
+            var activeTab by remember { mutableStateOf(0) } // 0 = 后台服务状态, 1 = 权限状态, 2 = 蓝牙 OBD2
+            val tick = permTick
+            val svcA11y = tick >= 0 && MediaNotificationStore.isAccessibilityEnabled(context)
+            val svcNotify = tick >= 0 && MediaNotificationStore.isNotificationAccessEnabled(context)
+            val svcOverlay = tick >= 0 && (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(context))
+            val svcWrite = tick >= 0 && (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.System.canWrite(context))
+            val svcStorage = tick >= 0 && (
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.R ||
+                    context.checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            )
+            val serviceCards = listOf(
+                InteractiveSvcRow(
+                    "ECARX 硬件信号监听",
+                    "读取车速、转速、油量、续航、保养、机油等实车数据",
+                    onBridge.isConnected,
+                    if (onBridge.isConnected) "刷新读数" else "重新连接"
+                ) {
+                    val ok = onBridge.tryConnect()
+                    if (ok) {
+                        snapshot = onBridge.readLiveTelemetry(snapshot)
+                    }
+                    permTick++
+                    onToast(if (ok) "ECARX 实车总线已重连并刷新" else "暂未检测到原厂 ECARX 服务（请确认在车机运行）")
+                },
+                InteractiveSvcRow(
+                    "本机无线 ADB 通道",
+                    "免 Root 静默授权、系统亮度、切歌与工程模式控制",
+                    adbConnected,
+                    if (adbConnected) "重新校准" else "立即连接"
+                ) {
+                    connectLocalAdb(silent = false)
+                },
+                InteractiveSvcRow(
+                    "无障碍按键服务",
+                    "接收方向盘自定义按键事件与抓码学习",
+                    svcA11y,
+                    if (svcA11y) "已正常" else if (adbConnected) "一键开启" else "去开启"
+                ) {
+                    if (adbConnected) {
+                        scope.launch {
+                            adbClient.grantAccessibilityService(context.packageName, "com.xingyuel.cockpit.bridge.CockpitAccessibilityService")
+                            delay(300)
+                            permTick++
+                            onToast("已通过 ADB 重新启用无障碍服务")
+                        }
+                    } else {
+                        onOpenSystemIntent("a11y")
+                    }
+                },
+                InteractiveSvcRow(
+                    "多媒体 / 歌词与播控",
+                    "直接控制 QQ 音乐 / 网易云切歌播放并同步歌词",
+                    svcNotify,
+                    if (svcNotify) "刷新状态" else if (adbConnected) "一键开启" else "去开启"
+                ) {
+                    if (adbConnected && !svcNotify) {
+                        scope.launch {
+                            adbClient.grantNotificationListener(context.packageName, "com.xingyuel.cockpit.bridge.CockpitNotificationListener")
+                            delay(300)
+                            permTick++
+                            onToast("已通过 ADB 开启多媒体通知使用权")
+                        }
+                    } else if (!svcNotify) {
+                        onOpenSystemIntent("notify")
+                    } else {
+                        MediaNotificationStore.syncFromActiveMediaSessions(context)
+                        permTick++
+                        onToast("已刷新车机媒体播放状态")
+                    }
+                },
+                InteractiveSvcRow(
+                    "吉利仪表投射 (DIM)",
+                    "探测并连接原车仪表副屏投射通道",
+                    GeelyDimProjection.isAvailable(),
+                    "一键探测"
+                ) {
+                    showServiceStatusDialog = false
+                    launchUnifiedProbe(0)
+                },
+                InteractiveSvcRow(
+                    "高德导航 / 红绿灯",
+                    "监听实时导航与路口红绿灯倒计时",
+                    autoNaviSnap.active,
+                    if (autoNaviSnap.active) "运行中" else "唤醒高德"
+                ) {
+                    onLaunchApp("com.autonavi.remap")
+                    onToast("正在唤醒车机高德地图...")
+                }
+            )
+            val permCards = listOf(
+                InteractiveSvcRow("无障碍服务", "拦截方向盘按键与自动化辅助", svcA11y, if (svcA11y) "已授权" else "修复/开启") {
+                    if (adbConnected) {
+                        scope.launch {
+                            adbClient.grantAccessibilityService(context.packageName, "com.xingyuel.cockpit.bridge.CockpitAccessibilityService")
+                            delay(250); permTick++; onToast("已通过 ADB 授权无障碍服务")
+                        }
+                    } else onOpenSystemIntent("a11y")
+                },
+                InteractiveSvcRow("通知使用权（控歌/歌词）", "直接控制播放器并同步歌名歌词", svcNotify, if (svcNotify) "已授权" else "修复/开启") {
+                    if (adbConnected) {
+                        scope.launch {
+                            adbClient.grantNotificationListener(context.packageName, "com.xingyuel.cockpit.bridge.CockpitNotificationListener")
+                            delay(250); permTick++; onToast("已通过 ADB 授权通知使用权")
+                        }
+                    } else onOpenSystemIntent("notify")
+                },
+                InteractiveSvcRow("悬浮窗权限", "仪表投射退出钮与小白点常驻显示", svcOverlay, if (svcOverlay) "已授权" else "修复/开启") {
+                    if (adbConnected) {
+                        scope.launch {
+                            adbClient.grantOverlayPermission(context.packageName)
+                            delay(250); permTick++; onToast("已通过 ADB 授权悬浮窗权限")
+                        }
+                    } else onOpenSystemIntent("overlay")
+                },
+                InteractiveSvcRow("修改系统设置", "配合 ADB 调节车机全局亮度", svcWrite, if (svcWrite) "已授权" else "修复/开启") {
+                    if (adbConnected) {
+                        scope.launch {
+                            adbClient.grantWriteSettings(context.packageName)
+                            delay(250); permTick++; onToast("已通过 ADB 授权修改系统设置")
+                        }
+                    } else onOpenSystemIntent("write_settings")
+                },
+                InteractiveSvcRow("存储权限", "读写提示音素材与传感器探测日志", svcStorage, if (svcStorage) "已授权" else "去授权") {
+                    onOpenSystemIntent("app_info")
+                },
+                InteractiveSvcRow("本机无线 ADB", "解锁一键静默授权与免 Root 控制", adbConnected, if (adbConnected) "重新连接" else "连接 ADB") {
+                    connectLocalAdb(silent = false)
+                }
+            )
+            val missingCount = permCards.count { !it.ok }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.56f))
+                    .clickable { showServiceStatusDialog = false },
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth(0.78f)
+                        .widthIn(max = 820.dp)
+                        .heightIn(max = 560.dp)
+                        .clickable(enabled = false) {}
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(v8Palette.modalBg)
+                        .border(1.dp, v8Palette.border, RoundedCornerShape(22.dp))
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            listOf("后台服务（点项重连）", "权限状态", "蓝牙 OBD2").forEachIndexed { idx, label ->
+                                val selected = activeTab == idx
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(if (selected) v8Palette.accent else v8Palette.bgCard)
+                                        .bubbleClickable { activeTab = idx }
+                                        .padding(horizontal = 13.dp, vertical = 6.dp)
+                                ) {
+                                    Text(
+                                        text = label,
+                                        color = if (selected) Color.White else v8Palette.modalTextPrimary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(v8Palette.bgCard)
+                                    .bubbleClickable {
+                                        permTick++
+                                        onToast("已刷新全部服务与权限状态")
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 5.dp)
+                            ) {
+                                Text("刷新", color = v8Palette.modalTextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(Color(0xFFEF4444))
+                                    .bubbleClickable { showServiceStatusDialog = false }
+                                    .padding(horizontal = 12.dp, vertical = 5.dp)
+                            ) {
+                                Text("关闭 ✕", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+
+                    if (activeTab == 2) {
+                        // ===== 蓝牙 OBD2 独立交互页（从系统设置收纳至此） =====
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(v8Palette.bgCard)
+                                .border(1.dp, v8Palette.border, RoundedCornerShape(16.dp))
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text("外接蓝牙 OBD2（备用扩展通道）", color = v8Palette.modalTextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                    Text("当前状态：$obdStatus · 2021款星越L 已原生直连 ECARX，一般无需额外插 OBD2", color = v8Palette.modalTextSecondary, fontSize = 11.sp)
+                                }
+                                if (obdJob?.isActive == true) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .background(Color(0xFFEF4444))
+                                            .bubbleClickable {
+                                                obdJob?.cancel()
+                                                obdJob = null
+                                                obd2.disconnect()
+                                                obdStatus = "已断开蓝牙 OBD2"
+                                            }
+                                            .padding(horizontal = 14.dp, vertical = 7.dp)
+                                    ) {
+                                        Text("断开连接", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .background(v8Palette.accent)
+                                            .bubbleClickable {
+                                                btDevices = obd2.listPairedDevices()
+                                                if (btDevices.isEmpty()) onToast("未找到已配对蓝牙设备，请先在系统蓝牙配对 ELM327")
+                                            }
+                                            .padding(horizontal = 14.dp, vertical = 7.dp)
+                                    ) {
+                                        Text("扫描已配对蓝牙", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                            if (btDevices.isNotEmpty() && obdJob?.isActive != true) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                                    btDevices.take(5).forEach { dev ->
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(50))
+                                                .background(v8Palette.accentSoft)
+                                                .border(1.dp, v8Palette.accent, RoundedCornerShape(50))
+                                                .bubbleClickable {
+                                                    obdJob?.cancel()
+                                                    simDriving = false
+                                                    obdStatus = "正在连接 ${dev.name}..."
+                                                    obdJob = scope.launch {
+                                                        obd2.connectAndPoll(
+                                                            address = dev.address,
+                                                            onStatus = { st -> obdStatus = st },
+                                                            onData = { data ->
+                                                                snapshot = snapshot.copy(
+                                                                    speedKmh = data.speedKmh ?: snapshot.speedKmh,
+                                                                    rpm = data.rpm ?: snapshot.rpm,
+                                                                    coolantC = data.coolantC ?: snapshot.coolantC,
+                                                                    voltage = data.voltage ?: snapshot.voltage
+                                                                )
+                                                                if (casting) onUpdateCast(snapshot, activeSkin)
+                                                            }
+                                                        )
+                                                    }
+                                                }
+                                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                                        ) {
+                                            Text("连 ${dev.name}", color = v8Palette.accent, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        val cards = if (activeTab == 0) serviceCards else permCards
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            cards.chunked(2).forEach { rowItems ->
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    rowItems.forEach { item ->
+                                        Row(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .background(v8Palette.bgCard)
+                                                .border(
+                                                    1.dp,
+                                                    if (item.ok) Color(0x4428A745) else Color(0x55EF4444),
+                                                    RoundedCornerShape(14.dp)
+                                                )
+                                                .bubbleClickable { item.onAction() }
+                                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(9.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(26.dp)
+                                                    .clip(CircleShape)
+                                                    .background(if (item.ok) Color(0x2428A745) else Color(0x22EF4444)),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    text = if (item.ok) "✓" else "!",
+                                                    color = if (item.ok) Color(0xFF28A745) else Color(0xFFEF4444),
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.ExtraBold
+                                                )
+                                            }
+                                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                Text(
+                                                    text = item.title,
+                                                    color = v8Palette.modalTextPrimary,
+                                                    fontSize = 12.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = item.desc,
+                                                    color = v8Palette.modalTextSecondary,
+                                                    fontSize = 10.sp,
+                                                    lineHeight = 13.sp,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(50))
+                                                    .background(if (item.ok) Color(0x1E28A745) else v8Palette.accent)
+                                                    .padding(horizontal = 9.dp, vertical = 4.dp)
+                                            ) {
+                                                Text(
+                                                    text = item.actionLabel,
+                                                    color = if (item.ok) Color(0xFF28A745) else Color.White,
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (rowItems.size == 1) {
+                                        Spacer(modifier = Modifier.weight(1f))
+                                    }
+                                }
+                            }
+                        }
+
+                        if (activeTab == 1) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (adbConnected) v8Palette.accent else Color(0xFFFF9500))
+                                    .bubbleClickable {
+                                        if (!adbConnected) {
+                                            connectLocalAdb(silent = false)
+                                        } else {
+                                            scope.launch {
+                                                adbClient.grantAccessibilityService(context.packageName, "com.xingyuel.cockpit.bridge.CockpitAccessibilityService")
+                                                adbClient.grantNotificationListener(context.packageName, "com.xingyuel.cockpit.bridge.CockpitNotificationListener")
+                                                adbClient.grantOverlayPermission(context.packageName)
+                                                adbClient.grantWriteSettings(context.packageName)
+                                                delay(300)
+                                                permTick++
+                                                onToast("已完成 ADB 一键修复！")
+                                            }
+                                        }
+                                    }
+                                    .padding(vertical = 10.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = if (!adbConnected) "请先点击连接本机无线 ADB" else if (missingCount == 0) "全部权限已就绪（点击重新校准）" else "一键修复（当前缺少 $missingCount 项）",
+                                    color = Color.White,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+
+        availableUpdate?.let { upd ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.56f))
+                    .clickable { if (!updateBusy) availableUpdate = null },
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth(0.48f)
+                        .widthIn(max = 520.dp)
+                        .clickable(enabled = false) {}
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(v8Palette.modalBg)
+                        .border(1.dp, v8Palette.border, RoundedCornerShape(20.dp))
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text("发现新版本 V${upd.versionName}", color = v8Palette.modalTextPrimary, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
+                    Text(
+                        "当前版本：V${AutoUpdater.localVersionName(context)}  →  最新：V${upd.versionName}",
+                        color = v8Palette.accent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(upd.changelog, color = v8Palette.modalTextSecondary, fontSize = 12.sp)
+                    if (updateStatusText.isNotBlank()) {
+                        Text(updateStatusText, color = v8Palette.modalTextPrimary, fontSize = 11.5.sp)
+                    }
+                    if (updateBusy || updateProgress > 0) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(8.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(v8Palette.bgCard)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth((updateProgress / 100f).coerceIn(0.02f, 1f))
+                                    .fillMaxHeight()
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(v8Palette.accent)
+                            )
+                        }
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedButton(
+                            onClick = { if (!updateBusy) availableUpdate = null },
+                            enabled = !updateBusy,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("稍后", color = v8Palette.modalTextPrimary)
+                        }
+                        Button(
+                            onClick = {
+                                if (updateBusy) return@Button
+                                updateBusy = true
+                                updateProgress = 0
+                                updateStatusText = "正在从 Gitee 国内直连下载安装包..."
+                                scope.launch {
+                                    AutoUpdater.downloadApk(context, upd.apkUrl, upd.fallbackApkUrl) { pct ->
+                                        updateProgress = pct
+                                        updateStatusText = "正在下载安装包：$pct%"
+                                    }.onSuccess { apkFile ->
+                                        if (adbConnected) {
+                                            updateStatusText = "检测到车机 ADB，正在静默覆盖安装并自动重启..."
+                                            val (ok, out) = AutoUpdater.installViaAdb(adbClient, apkFile)
+                                            updateBusy = false
+                                            if (ok) {
+                                                updateStatusText = "安装成功！正在重启新版本..."
+                                                onToast("ADB 静默更新成功！")
+                                            } else {
+                                                updateStatusText = "ADB 安装未成功：$out"
+                                                onToast("ADB 安装失败，请查看弹窗提示")
+                                            }
+                                        } else {
+                                            // 手机端 / 未连 ADB：自动拉起安卓系统安装界面
+                                            val (ok, msg) = AutoUpdater.installViaSystemUi(context, apkFile)
+                                            updateBusy = false
+                                            updateStatusText = msg
+                                            onToast(msg)
+                                        }
+                                    }.onFailure { e ->
+                                        updateBusy = false
+                                        updateStatusText = "下载失败：${e.message ?: "请检查网络"}"
+                                    }
+                                }
+                            },
+                            enabled = !updateBusy,
+                            modifier = Modifier.weight(1.4f),
+                            colors = ButtonDefaults.buttonColors(containerColor = v8Palette.accent)
+                        ) {
+                            Text(if (updateBusy) "更新中..." else if (adbConnected) "下载并 ADB 静默安装" else "下载并安装", color = Color.White, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+
     }
 
     previewSkin?.let { skin ->
@@ -2031,397 +2536,6 @@ private fun CockpitApp(
     }
 
 
-    if (showServiceStatusDialog) {
-        var activeTab by remember { mutableStateOf(0) } // 0 = 后台服务状态, 1 = 权限状态, 2 = 蓝牙 OBD2
-        val tick = permTick
-        val svcA11y = tick >= 0 && MediaNotificationStore.isAccessibilityEnabled(context)
-        val svcNotify = tick >= 0 && MediaNotificationStore.isNotificationAccessEnabled(context)
-        val svcOverlay = tick >= 0 && (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(context))
-        val svcWrite = tick >= 0 && (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.System.canWrite(context))
-        val svcStorage = tick >= 0 && (
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R ||
-                context.checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) == android.content.pm.PackageManager.PERMISSION_GRANTED
-        )
-        val serviceCards = listOf(
-            InteractiveSvcRow(
-                "ECARX 硬件信号监听",
-                "读取车速、转速、油量、续航、保养、机油等实车数据",
-                onBridge.isConnected,
-                if (onBridge.isConnected) "刷新读数" else "重新连接"
-            ) {
-                val ok = onBridge.tryConnect()
-                if (ok) {
-                    snapshot = onBridge.readLiveTelemetry(snapshot)
-                }
-                permTick++
-                onToast(if (ok) "ECARX 实车总线已重连并刷新" else "暂未检测到原厂 ECARX 服务（请确认在车机运行）")
-            },
-            InteractiveSvcRow(
-                "本机无线 ADB 通道",
-                "免 Root 静默授权、系统亮度、切歌与工程模式控制",
-                adbConnected,
-                if (adbConnected) "重新校准" else "立即连接"
-            ) {
-                connectLocalAdb(silent = false)
-            },
-            InteractiveSvcRow(
-                "无障碍按键服务",
-                "接收方向盘自定义按键事件与抓码学习",
-                svcA11y,
-                if (svcA11y) "已正常" else if (adbConnected) "一键开启" else "去开启"
-            ) {
-                if (adbConnected) {
-                    scope.launch {
-                        adbClient.grantAccessibilityService(context.packageName, "com.xingyuel.cockpit.bridge.CockpitAccessibilityService")
-                        delay(300)
-                        permTick++
-                        onToast("已通过 ADB 重新启用无障碍服务")
-                    }
-                } else {
-                    onOpenSystemIntent("a11y")
-                }
-            },
-            InteractiveSvcRow(
-                "多媒体 / 歌词与播控",
-                "直接控制 QQ 音乐 / 网易云切歌播放并同步歌词",
-                svcNotify,
-                if (svcNotify) "刷新状态" else if (adbConnected) "一键开启" else "去开启"
-            ) {
-                if (adbConnected && !svcNotify) {
-                    scope.launch {
-                        adbClient.grantNotificationListener(context.packageName, "com.xingyuel.cockpit.bridge.CockpitNotificationListener")
-                        delay(300)
-                        permTick++
-                        onToast("已通过 ADB 开启多媒体通知使用权")
-                    }
-                } else if (!svcNotify) {
-                    onOpenSystemIntent("notify")
-                } else {
-                    MediaNotificationStore.syncFromActiveMediaSessions(context)
-                    permTick++
-                    onToast("已刷新车机媒体播放状态")
-                }
-            },
-            InteractiveSvcRow(
-                "吉利仪表投射 (DIM)",
-                "探测并连接原车仪表副屏投射通道",
-                GeelyDimProjection.isAvailable(),
-                "一键探测"
-            ) {
-                showServiceStatusDialog = false
-                launchUnifiedProbe(0)
-            },
-            InteractiveSvcRow(
-                "高德导航 / 红绿灯",
-                "监听实时导航与路口红绿灯倒计时",
-                autoNaviSnap.active,
-                if (autoNaviSnap.active) "运行中" else "唤醒高德"
-            ) {
-                onLaunchApp("com.autonavi.remap")
-                onToast("正在唤醒车机高德地图...")
-            }
-        )
-        val permCards = listOf(
-            InteractiveSvcRow("无障碍服务", "拦截方向盘按键与自动化辅助", svcA11y, if (svcA11y) "已授权" else "修复/开启") {
-                if (adbConnected) {
-                    scope.launch {
-                        adbClient.grantAccessibilityService(context.packageName, "com.xingyuel.cockpit.bridge.CockpitAccessibilityService")
-                        delay(250); permTick++; onToast("已通过 ADB 授权无障碍服务")
-                    }
-                } else onOpenSystemIntent("a11y")
-            },
-            InteractiveSvcRow("通知使用权（控歌/歌词）", "直接控制播放器并同步歌名歌词", svcNotify, if (svcNotify) "已授权" else "修复/开启") {
-                if (adbConnected) {
-                    scope.launch {
-                        adbClient.grantNotificationListener(context.packageName, "com.xingyuel.cockpit.bridge.CockpitNotificationListener")
-                        delay(250); permTick++; onToast("已通过 ADB 授权通知使用权")
-                    }
-                } else onOpenSystemIntent("notify")
-            },
-            InteractiveSvcRow("悬浮窗权限", "仪表投射退出钮与小白点常驻显示", svcOverlay, if (svcOverlay) "已授权" else "修复/开启") {
-                if (adbConnected) {
-                    scope.launch {
-                        adbClient.grantOverlayPermission(context.packageName)
-                        delay(250); permTick++; onToast("已通过 ADB 授权悬浮窗权限")
-                    }
-                } else onOpenSystemIntent("overlay")
-            },
-            InteractiveSvcRow("修改系统设置", "配合 ADB 调节车机全局亮度", svcWrite, if (svcWrite) "已授权" else "修复/开启") {
-                if (adbConnected) {
-                    scope.launch {
-                        adbClient.grantWriteSettings(context.packageName)
-                        delay(250); permTick++; onToast("已通过 ADB 授权修改系统设置")
-                    }
-                } else onOpenSystemIntent("write_settings")
-            },
-            InteractiveSvcRow("存储权限", "读写提示音素材与传感器探测日志", svcStorage, if (svcStorage) "已授权" else "去授权") {
-                onOpenSystemIntent("app_info")
-            },
-            InteractiveSvcRow("本机无线 ADB", "解锁一键静默授权与免 Root 控制", adbConnected, if (adbConnected) "重新连接" else "连接 ADB") {
-                connectLocalAdb(silent = false)
-            }
-        )
-        val missingCount = permCards.count { !it.ok }
-        Dialog(
-            onDismissRequest = { showServiceStatusDialog = false },
-            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth(0.82f)
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(v8Palette.modalBg)
-                    .border(1.dp, v8Palette.border, RoundedCornerShape(22.dp))
-                    .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        listOf("后台服务（点项重连）", "权限状态", "蓝牙 OBD2").forEachIndexed { idx, label ->
-                            val selected = activeTab == idx
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .background(if (selected) v8Palette.accent else v8Palette.bgCard)
-                                    .bubbleClickable { activeTab = idx }
-                                    .padding(horizontal = 13.dp, vertical = 6.dp)
-                            ) {
-                                Text(
-                                    text = label,
-                                    color = if (selected) Color.White else v8Palette.modalTextPrimary,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(v8Palette.bgCard)
-                                .bubbleClickable {
-                                    permTick++
-                                    onToast("已刷新全部服务与权限状态")
-                                }
-                                .padding(horizontal = 12.dp, vertical = 5.dp)
-                        ) {
-                            Text("刷新", color = v8Palette.modalTextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                        }
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(Color(0xFFEF4444))
-                                .bubbleClickable { showServiceStatusDialog = false }
-                                .padding(horizontal = 12.dp, vertical = 5.dp)
-                        ) {
-                            Text("关闭 ✕", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-
-                if (activeTab == 2) {
-                    // ===== 蓝牙 OBD2 独立交互页（从系统设置收纳至此） =====
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(v8Palette.bgCard)
-                            .border(1.dp, v8Palette.border, RoundedCornerShape(16.dp))
-                            .padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text("外接蓝牙 OBD2（备用扩展通道）", color = v8Palette.modalTextPrimary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                                Text("当前状态：$obdStatus · 2021款星越L 已原生直连 ECARX，一般无需额外插 OBD2", color = v8Palette.modalTextSecondary, fontSize = 11.sp)
-                            }
-                            if (obdJob?.isActive == true) {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(50))
-                                        .background(Color(0xFFEF4444))
-                                        .bubbleClickable {
-                                            obdJob?.cancel()
-                                            obdJob = null
-                                            obd2.disconnect()
-                                            obdStatus = "已断开蓝牙 OBD2"
-                                        }
-                                        .padding(horizontal = 14.dp, vertical = 7.dp)
-                                ) {
-                                    Text("断开连接", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                }
-                            } else {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(50))
-                                        .background(v8Palette.accent)
-                                        .bubbleClickable {
-                                            btDevices = obd2.listPairedDevices()
-                                            if (btDevices.isEmpty()) onToast("未找到已配对蓝牙设备，请先在系统蓝牙配对 ELM327")
-                                        }
-                                        .padding(horizontal = 14.dp, vertical = 7.dp)
-                                ) {
-                                    Text("扫描已配对蓝牙", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                }
-                            }
-                        }
-                        if (btDevices.isNotEmpty() && obdJob?.isActive != true) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
-                                btDevices.take(5).forEach { dev ->
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(50))
-                                            .background(v8Palette.accentSoft)
-                                            .border(1.dp, v8Palette.accent, RoundedCornerShape(50))
-                                            .bubbleClickable {
-                                                obdJob?.cancel()
-                                                simDriving = false
-                                                obdStatus = "正在连接 ${dev.name}..."
-                                                obdJob = scope.launch {
-                                                    obd2.connectAndPoll(
-                                                        address = dev.address,
-                                                        onStatus = { st -> obdStatus = st },
-                                                        onData = { data ->
-                                                            snapshot = snapshot.copy(
-                                                                speedKmh = data.speedKmh ?: snapshot.speedKmh,
-                                                                rpm = data.rpm ?: snapshot.rpm,
-                                                                coolantC = data.coolantC ?: snapshot.coolantC,
-                                                                voltage = data.voltage ?: snapshot.voltage
-                                                            )
-                                                            if (casting) onUpdateCast(snapshot, activeSkin)
-                                                        }
-                                                    )
-                                                }
-                                            }
-                                            .padding(horizontal = 12.dp, vertical = 6.dp)
-                                    ) {
-                                        Text("连 ${dev.name}", color = v8Palette.accent, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    val cards = if (activeTab == 0) serviceCards else permCards
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        cards.chunked(2).forEach { rowItems ->
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                rowItems.forEach { item ->
-                                    Row(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .background(v8Palette.bgCard)
-                                            .border(
-                                                1.dp,
-                                                if (item.ok) Color(0x4428A745) else Color(0x55EF4444),
-                                                RoundedCornerShape(14.dp)
-                                            )
-                                            .bubbleClickable { item.onAction() }
-                                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(9.dp)
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(26.dp)
-                                                .clip(CircleShape)
-                                                .background(if (item.ok) Color(0x2428A745) else Color(0x22EF4444)),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Text(
-                                                text = if (item.ok) "✓" else "!",
-                                                color = if (item.ok) Color(0xFF28A745) else Color(0xFFEF4444),
-                                                fontSize = 13.sp,
-                                                fontWeight = FontWeight.ExtraBold
-                                            )
-                                        }
-                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                            Text(
-                                                text = item.title,
-                                                color = v8Palette.modalTextPrimary,
-                                                fontSize = 12.5.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = item.desc,
-                                                color = v8Palette.modalTextSecondary,
-                                                fontSize = 10.sp,
-                                                lineHeight = 13.sp,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(50))
-                                                .background(if (item.ok) Color(0x1E28A745) else v8Palette.accent)
-                                                .padding(horizontal = 9.dp, vertical = 4.dp)
-                                        ) {
-                                            Text(
-                                                text = item.actionLabel,
-                                                color = if (item.ok) Color(0xFF28A745) else Color.White,
-                                                fontSize = 10.sp,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                        }
-                                    }
-                                }
-                                if (rowItems.size == 1) {
-                                    Spacer(modifier = Modifier.weight(1f))
-                                }
-                            }
-                        }
-                    }
-
-                    if (activeTab == 1) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(if (adbConnected) v8Palette.accent else Color(0xFFFF9500))
-                                .bubbleClickable {
-                                    if (!adbConnected) {
-                                        connectLocalAdb(silent = false)
-                                    } else {
-                                        scope.launch {
-                                            adbClient.grantAccessibilityService(context.packageName, "com.xingyuel.cockpit.bridge.CockpitAccessibilityService")
-                                            adbClient.grantNotificationListener(context.packageName, "com.xingyuel.cockpit.bridge.CockpitNotificationListener")
-                                            adbClient.grantOverlayPermission(context.packageName)
-                                            adbClient.grantWriteSettings(context.packageName)
-                                            delay(300)
-                                            permTick++
-                                            onToast("已完成 ADB 一键修复！")
-                                        }
-                                    }
-                                }
-                                .padding(vertical = 10.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = if (!adbConnected) "请先点击连接本机无线 ADB" else if (missingCount == 0) "全部权限已就绪（点击重新校准）" else "一键修复（当前缺少 $missingCount 项）",
-                                color = Color.White,
-                                fontSize = 13.5.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     if (showPermissionCenter) {
         val dummyTick = permTick
         val a11yOk = dummyTick >= 0 && MediaNotificationStore.isAccessibilityEnabled(context)
@@ -2469,99 +2583,6 @@ private fun CockpitApp(
             onRefresh = { permTick++ },
             onDismiss = { showPermissionCenter = false }
         )
-    }
-
-    availableUpdate?.let { upd ->
-        Dialog(onDismissRequest = { if (!updateBusy) availableUpdate = null }) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(v8Palette.modalBg)
-                    .border(1.dp, v8Palette.border, RoundedCornerShape(20.dp))
-                    .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text("发现新版本 V${upd.versionName}", color = v8Palette.modalTextPrimary, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
-                Text(
-                    "当前版本：V${AutoUpdater.localVersionName(context)}  →  最新：V${upd.versionName}",
-                    color = v8Palette.accent,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Text(upd.changelog, color = v8Palette.modalTextSecondary, fontSize = 12.sp)
-                if (updateStatusText.isNotBlank()) {
-                    Text(updateStatusText, color = v8Palette.modalTextPrimary, fontSize = 11.5.sp)
-                }
-                if (updateBusy || updateProgress > 0) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(8.dp)
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(v8Palette.bgCard)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth((updateProgress / 100f).coerceIn(0.02f, 1f))
-                                .fillMaxHeight()
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(v8Palette.accent)
-                        )
-                    }
-                }
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedButton(
-                        onClick = { if (!updateBusy) availableUpdate = null },
-                        enabled = !updateBusy,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text("稍后", color = v8Palette.modalTextPrimary)
-                    }
-                    Button(
-                        onClick = {
-                            if (updateBusy) return@Button
-                            updateBusy = true
-                            updateProgress = 0
-                            updateStatusText = "正在从 Gitee 国内直连下载安装包..."
-                            scope.launch {
-                                AutoUpdater.downloadApk(context, upd.apkUrl) { pct ->
-                                    updateProgress = pct
-                                    updateStatusText = "正在下载安装包：$pct%"
-                                }.onSuccess { apkFile ->
-                                    if (adbConnected) {
-                                        updateStatusText = "检测到车机 ADB，正在静默覆盖安装并自动重启..."
-                                        val (ok, out) = AutoUpdater.installViaAdb(adbClient, apkFile)
-                                        updateBusy = false
-                                        if (ok) {
-                                            updateStatusText = "安装成功！正在重启新版本..."
-                                            onToast("ADB 静默更新成功！")
-                                        } else {
-                                            updateStatusText = "ADB 安装未成功：$out"
-                                            onToast("ADB 安装失败，请查看弹窗提示")
-                                        }
-                                    } else {
-                                        // 手机端 / 未连 ADB：自动拉起安卓系统安装界面
-                                        val (ok, msg) = AutoUpdater.installViaSystemUi(context, apkFile)
-                                        updateBusy = false
-                                        updateStatusText = msg
-                                        onToast(msg)
-                                    }
-                                }.onFailure { e ->
-                                    updateBusy = false
-                                    updateStatusText = "下载失败：${e.message ?: "请检查网络"}"
-                                }
-                            }
-                        },
-                        enabled = !updateBusy,
-                        modifier = Modifier.weight(1.4f),
-                        colors = ButtonDefaults.buttonColors(containerColor = v8Palette.accent)
-                    ) {
-                        Text(if (updateBusy) "更新中..." else if (adbConnected) "下载并 ADB 静默安装" else "下载并安装", color = Color.White, fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
-        }
     }
 
     unifiedProbeReport?.let { rep ->

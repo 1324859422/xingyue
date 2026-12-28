@@ -17,7 +17,8 @@ data class RemoteUpdateInfo(
     val versionCode: Int,
     val versionName: String,
     val apkUrl: String,
-    val changelog: String
+    val changelog: String,
+    val fallbackApkUrl: String = ""
 )
 
 object AutoUpdater {
@@ -78,10 +79,11 @@ object AutoUpdater {
             val remoteCode = json.optInt("versionCode", 0)
             val remoteName = json.optString("versionName", "")
             val apkUrl = json.optString("apkUrl", "https://gitee.com/byteing/bin/raw/master/Binz-latest.apk")
+            val fallbackUrl = json.optString("fallbackApkUrl", "")
             val changelog = json.optString("changelog", "发现新版本，支持自动更新安装")
             val curCode = localVersionCode(context)
             if (remoteCode > curCode && remoteName.isNotBlank() && apkUrl.isNotBlank()) {
-                RemoteUpdateInfo(remoteCode, remoteName, apkUrl, changelog)
+                RemoteUpdateInfo(remoteCode, remoteName, apkUrl, changelog, fallbackUrl)
             } else {
                 null
             }
@@ -89,6 +91,17 @@ object AutoUpdater {
     }
 
     suspend fun downloadApk(
+        context: Context,
+        apkUrl: String,
+        fallbackApkUrl: String = "",
+        onProgress: (Int) -> Unit
+    ): Result<File> = withContext(Dispatchers.IO) {
+        val primary = downloadSingleApk(context, apkUrl, onProgress)
+        if (primary.isSuccess || fallbackApkUrl.isBlank()) return@withContext primary
+        downloadSingleApk(context, fallbackApkUrl, onProgress)
+    }
+
+    private suspend fun downloadSingleApk(
         context: Context,
         apkUrl: String,
         onProgress: (Int) -> Unit

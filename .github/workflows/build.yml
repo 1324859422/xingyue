@@ -8,6 +8,8 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: 拉取代码
         uses: actions/checkout@v4
@@ -33,15 +35,12 @@ jobs:
           name: XingyueLCockpit-debug-apk
           path: app/build/outputs/apk/debug/*.apk
 
-      - name: 发布 APK 到 Gitee Releases 并更新 version.json
+      - name: 发布 GitHub Release 直链并同步 Gitee version.json（双通道兜底）
         continue-on-error: true
         env:
+          GH_TOKEN: ${{ github.token }}
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
         run: |
-          if [ -z "$GITEE_TOKEN" ]; then
-            echo "未配置 GITEE_TOKEN，跳过 Gitee 同步"
-            exit 0
-          fi
           OWNER="byteing"
           REPO="bin"
           BRANCH="master"
@@ -49,72 +48,54 @@ jobs:
           VCODE=$(grep -oP 'versionCode\s*=\s*\K[0-9]+' app/build.gradle.kts | head -n1)
           VNAME=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts | head -n1)
           TAG="v${VNAME}"
-          echo "准备发布: V${VNAME} (code=${VCODE}) -> ${APK_PATH} ($(du -h "$APK_PATH" | cut -f1))"
-
-          # 1. 创建（或复用）Gitee Release
-          REL_CREATE_CODE=$(curl -sS --http1.1 --max-time 30 -o /tmp/rel_resp.json -w "%{http_code}" \
-            -X POST "https://gitee.com/api/v5/repos/${OWNER}/${REPO}/releases" \
-            -H "Content-Type: application/json" \
-            -d "{\"access_token\":\"${GITEE_TOKEN}\",\"tag_name\":\"${TAG}\",\"name\":\"Binz小助手 V${VNAME}\",\"body\":\"Binz小助手 V${VNAME} (code=${VCODE}) 自动发布\",\"target_commitish\":\"${BRANCH}\"}" || echo "000")
-          echo "创建 Release (${TAG}) -> HTTP ${REL_CREATE_CODE}"
-          REL_ID=$(python3 -c "import json; d=json.load(open('/tmp/rel_resp.json')); print(d.get('id','') if isinstance(d,dict) else '')" 2>/dev/null || echo "")
-
-          if [ -z "$REL_ID" ]; then
-            echo "尝试按 tag 查询已有 Release..."
-            curl -sS --http1.1 --max-time 30 -o /tmp/rel_get.json \
-              "https://gitee.com/api/v5/repos/${OWNER}/${REPO}/releases/tags/${TAG}?access_token=${GITEE_TOKEN}" || true
-            REL_ID=$(python3 -c "import json; d=json.load(open('/tmp/rel_get.json')); print(d.get('id','') if isinstance(d,dict) else '')" 2>/dev/null || echo "")
-          fi
-
-          if [ -z "$REL_ID" ]; then
-            echo "错误：未获取到 Gitee Release ID，跳过更新 version.json"
-            cat /tmp/rel_resp.json 2>/dev/null || true
-            exit 1
-          fi
-
-          # 2. 直接用 multipart 上传 APK 附件（不走 base64，不占仓库体积）
           ATTACH_NAME="Binz-V${VNAME}.apk"
           cp "$APK_PATH" "/tmp/${ATTACH_NAME}"
-          ATTACH_CODE=$(curl -sS --http1.1 --max-time 180 -o /tmp/attach_resp.json -w "%{http_code}" \
-            -X POST "https://gitee.com/api/v5/repos/${OWNER}/${REPO}/releases/${REL_ID}/attach_files" \
-            -F "access_token=${GITEE_TOKEN}" \
-            -F "file=@/tmp/${ATTACH_NAME}" || echo "000")
-          echo "上传附件 ${ATTACH_NAME} -> HTTP ${ATTACH_CODE}"
+          echo "准备发布: V${VNAME} (code=${VCODE}) -> ${APK_PATH} ($(du -h "$APK_PATH" | cut -f1))"
 
-          APK_URL=$(python3 -c "import json; d=json.load(open('/tmp/attach_resp.json')); print(d.get('browser_download_url','') if isinstance(d,dict) else '')" 2>/dev/null || echo "")
-          if [ "$ATTACH_CODE" != "200" ] && [ "$ATTACH_CODE" != "201" ]; then
-            echo "错误：APK 附件上传失败 (HTTP ${ATTACH_CODE})，不更新 version.json！"
-            cat /tmp/attach_resp.json 2>/dev/null || true
-            exit 1
+          # 1. 先发 GitHub Release（同机房 2 秒必成功，拿到稳定永久直链）
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "/tmp/${ATTACH_NAME}" --clobber
+          else
+            gh release create "${TAG}" "/tmp/${ATTACH_NAME}" \
+              --title "Binz小助手 V${VNAME}" \
+              --notes "Binz小助手 V${VNAME} (code=${VCODE}) 自动发布"
           fi
-          if [ -z "$APK_URL" ]; then
-            APK_URL="https://gitee.com/${OWNER}/${REPO}/releases/download/${TAG}/${ATTACH_NAME}"
-          fi
-          echo "APK 下载直链: ${APK_URL}"
+          GH_RAW_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}/${ATTACH_NAME}"
+          GH_MIRROR_URL="https://gh-proxy.com/${GH_RAW_URL}"
+          echo "GitHub Release 直链就绪: ${GH_RAW_URL}"
 
-          # 3. 只有 APK 上传成功后，才更新 version.json
-          python3 - << PYEOF
-          import base64, json
+          if [ -z "$GITEE_TOKEN" ]; then
+            echo "未配置 GITEE_TOKEN，跳过 Gitee 同步"
+            exit 0
+          fi
+
+          update_version_json() {
+            local PRIMARY_URL="$1"
+            local FALLBACK_URL="$2"
+            local NOTE="$3"
+            python3 - << PYEOF
+          import json
           ver = {
               "versionCode": int("${VCODE}"),
               "versionName": "${VNAME}",
-              "apkUrl": "${APK_URL}",
+              "apkUrl": "${PRIMARY_URL}",
+              "fallbackApkUrl": "${FALLBACK_URL}",
               "changelog": "Binz小助手 V${VNAME} 自动发布"
           }
           with open("/tmp/version.json", "w") as f:
               json.dump(ver, f, ensure_ascii=False, indent=2)
           PYEOF
-
-          API_URL="https://gitee.com/api/v5/repos/${OWNER}/${REPO}/contents/version.json"
-          SHA=$(curl -sS --http1.1 --max-time 20 "${API_URL}?access_token=${GITEE_TOKEN}&ref=${BRANCH}" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('sha','') if isinstance(d,dict) else '')" 2>/dev/null || echo "")
-          python3 - << PYEOF
+            local API_URL="https://gitee.com/api/v5/repos/${OWNER}/${REPO}/contents/version.json"
+            local SHA
+            SHA=$(curl -sS --http1.1 --max-time 25 "${API_URL}?access_token=${GITEE_TOKEN}&ref=${BRANCH}" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('sha','') if isinstance(d,dict) else '')" 2>/dev/null || echo "")
+            python3 - << PYEOF
           import base64, json
           with open("/tmp/version.json", "rb") as f:
               b64 = base64.b64encode(f.read()).decode("ascii")
           payload = {
               "access_token": "${GITEE_TOKEN}",
               "content": b64,
-              "message": "release: V${VNAME} (${VCODE}) version",
+              "message": "release: V${VNAME} (${VCODE}) ${NOTE}",
               "branch": "${BRANCH}"
           }
           if "${SHA}":
@@ -122,11 +103,41 @@ jobs:
           with open("/tmp/ver_payload.json", "w") as out:
               json.dump(payload, out)
           PYEOF
-          METHOD="POST"
-          [ -n "$SHA" ] && METHOD="PUT"
-          VER_CODE=$(curl -sS --http1.1 --max-time 30 -o /tmp/ver_resp.txt -w "%{http_code}" -X "$METHOD" -H "Content-Type: application/json" --data @/tmp/ver_payload.json "$API_URL" || echo "000")
-          echo "更新 version.json (${METHOD}) -> HTTP ${VER_CODE}"
-          if [ "$VER_CODE" != "200" ] && [ "$VER_CODE" != "201" ]; then
-            cat /tmp/ver_resp.txt 2>/dev/null || true
-            exit 1
+            local METHOD="POST"
+            [ -n "$SHA" ] && METHOD="PUT"
+            local VER_CODE
+            VER_CODE=$(curl -sS --http1.1 --max-time 30 -o /tmp/ver_resp.txt -w "%{http_code}" -X "$METHOD" -H "Content-Type: application/json" --data @/tmp/ver_payload.json "$API_URL" || echo "000")
+            echo "同步 version.json (${NOTE}, ${METHOD}) -> HTTP ${VER_CODE}"
+          }
+
+          # 2. 先把 GitHub 国内加速直链 + 版本号立刻同步到 Gitee version.json 保底（绝不超时断更）
+          update_version_json "${GH_MIRROR_URL}" "${GH_RAW_URL}" "gh-mirror"
+
+          # 3. 再尝试上传 APK 到 Gitee Releases，若上传成功则升级为 Gitee 国内直链
+          REL_CREATE_CODE=$(curl -sS --http1.1 --max-time 30 -o /tmp/rel_resp.json -w "%{http_code}" \
+            -X POST "https://gitee.com/api/v5/repos/${OWNER}/${REPO}/releases" \
+            -H "Content-Type: application/json" \
+            -d "{\"access_token\":\"${GITEE_TOKEN}\",\"tag_name\":\"${TAG}\",\"name\":\"Binz小助手 V${VNAME}\",\"body\":\"Binz小助手 V${VNAME} (code=${VCODE}) 自动发布\",\"target_commitish\":\"${BRANCH}\"}" || echo "000")
+          echo "创建 Gitee Release (${TAG}) -> HTTP ${REL_CREATE_CODE}"
+          REL_ID=$(python3 -c "import json; d=json.load(open('/tmp/rel_resp.json')); print(d.get('id','') if isinstance(d,dict) else '')" 2>/dev/null || echo "")
+
+          if [ -z "$REL_ID" ]; then
+            curl -sS --http1.1 --max-time 30 -o /tmp/rel_get.json \
+              "https://gitee.com/api/v5/repos/${OWNER}/${REPO}/releases/tags/${TAG}?access_token=${GITEE_TOKEN}" || true
+            REL_ID=$(python3 -c "import json; d=json.load(open('/tmp/rel_get.json')); print(d.get('id','') if isinstance(d,dict) else '')" 2>/dev/null || echo "")
+          fi
+
+          if [ -n "$REL_ID" ]; then
+            ATTACH_CODE=$(curl -sS --http1.1 --max-time 240 -o /tmp/attach_resp.json -w "%{http_code}" \
+              -X POST "https://gitee.com/api/v5/repos/${OWNER}/${REPO}/releases/${REL_ID}/attach_files" \
+              -F "access_token=${GITEE_TOKEN}" \
+              -F "file=@/tmp/${ATTACH_NAME}" || echo "000")
+            echo "上传 Gitee 附件 ${ATTACH_NAME} -> HTTP ${ATTACH_CODE}"
+            if [ "$ATTACH_CODE" = "200" ] || [ "$ATTACH_CODE" = "201" ]; then
+              GITEE_URL=$(python3 -c "import json; d=json.load(open('/tmp/attach_resp.json')); print(d.get('browser_download_url','') if isinstance(d,dict) else '')" 2>/dev/null || echo "")
+              [ -z "$GITEE_URL" ] && GITEE_URL="https://gitee.com/${OWNER}/${REPO}/releases/download/${TAG}/${ATTACH_NAME}"
+              update_version_json "${GITEE_URL}" "${GH_MIRROR_URL}" "gitee-direct"
+            else
+              echo "Gitee 附件上传超时/失败，已保留 GitHub 国内加速直链兜底，不影响车机更新！"
+            fi
           fi
