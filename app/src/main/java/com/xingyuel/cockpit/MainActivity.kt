@@ -963,8 +963,8 @@ private fun CockpitApp(
     }
 
     // V13.4 高频轻量实车刷新：实时监控 / 仪表投射 / 动态建模浮层 = 100ms (10Hz) 丝滑刷新；其余页面 250ms (4Hz)
-    LaunchedEffect(simDriving, tab, activeMonitorDetail) {
-        val fastMode = tab == CockpitTab.OVERVIEW || tab == CockpitTab.CLUSTER || activeMonitorDetail != null
+    LaunchedEffect(simDriving, selectedTab, activeMonitorDetail) {
+        val fastMode = selectedTab == CockpitTab.OVERVIEW || selectedTab == CockpitTab.CLUSTER || activeMonitorDetail != null
         val intervalMs = if (fastMode) 100L else 250L
         while (true) {
             if (!simDriving && onBridge.isConnected) {
