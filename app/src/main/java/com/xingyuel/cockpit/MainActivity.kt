@@ -445,13 +445,13 @@ class MainActivity : ComponentActivity() {
     private fun startClusterCast(displayId: Int, skin: ClusterSkin, snapshot: VehicleSnapshot): Boolean {
         stopClusterCast()
         val display = listDisplays().firstOrNull { it.displayId == displayId } ?: return false
-        if (displayId == 2) {
-            dimSwitchActive = GeelyDimProjection.setProjection(true)
+        if (displayId == 1 || displayId == 2) {
+            dimSwitchActive = GeelyDimProjection.setProjection(true, this)
         }
         val pres = ClusterPresentation.createAndShow(this, display, skin, snapshot)
         if (pres == null) {
             if (dimSwitchActive) {
-                GeelyDimProjection.setProjection(false)
+                GeelyDimProjection.setProjection(false, this)
                 dimSwitchActive = false
             }
             showQuickToast("投射失败：请先在「权限自检」授予悬浮窗权限")
@@ -463,8 +463,9 @@ class MainActivity : ComponentActivity() {
             stopClusterCast()
             showQuickToast("已停止仪表投射")
         }
-        if (displayId == 2) {
-            val tip = if (dimSwitchActive) "已开启 DIM 通道并投射主驾仪表(#2)" else "已投射到 #2，但 DIM 未开启：${GeelyDimProjection.lastError.ifBlank { "未知" }}"
+        if (displayId == 1 || displayId == 2) {
+            val ch = GeelyDimProjection.lastChannel.ifBlank { "DIM" }
+            val tip = if (dimSwitchActive) "已通过 $ch 投射到 #$displayId" else "已投射到 #$displayId，但 DIM 未开启：${GeelyDimProjection.lastError.ifBlank { "未知" }}"
             showQuickToast(tip)
         } else if (displayId == 0) {
             showQuickToast("已投射到中控主屏(#0)，点击右上角红钮可退出")
@@ -479,7 +480,7 @@ class MainActivity : ComponentActivity() {
         runCatching { clusterPresentation?.dismiss() }
         clusterPresentation = null
         if (dimSwitchActive) {
-            GeelyDimProjection.setProjection(false)
+            GeelyDimProjection.setProjection(false, this)
             dimSwitchActive = false
         }
     }
@@ -634,11 +635,15 @@ private fun CockpitApp(
             } else {
                 "【ADB 未连接】连上本机 ADB 后点此可同步拉取系统服务与屏幕详情。"
             }
+            val fullVehTab = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                CarApiProbe.probeFullVehicleInterfaces(context)
+            }
             val fullText = buildString {
                 appendLine("=== 1. 飞屏接口 ===\n$cTab\n")
                 appendLine("=== 2. 挡位与门控 ===\n$gTab\n")
                 appendLine("=== 3. 胎压与传感器 ===\n$tTab\n")
                 appendLine("=== 4. ADB 原始 ===\n$aTab\n")
+                appendLine("=== 5. 空调/驾驶模式/遮阳帘/座椅/保养 全量真实属性 ===\n$fullVehTab\n")
             }
             val saved = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 CarApiProbe.saveFullReport(context, fullText)
@@ -667,6 +672,7 @@ private fun CockpitApp(
     var doorAlertSec by remember { mutableStateOf(soundManager.doorAlertSeconds) }
     var prevDoorOpen by remember { mutableStateOf(false) }
     var doorOpenTicks by remember { mutableStateOf(0) }
+    var doorPollReadyCount by remember { mutableStateOf(0) }
 
     // 左侧菜单栏也支持长按上下拖动排序并持久化
     val defaultNavOrder = remember { CockpitTab.values().toList() }
@@ -755,7 +761,7 @@ private fun CockpitApp(
     var selectedDisplayId by remember {
         val savedId = prefs.getInt("cast_display_id", -1)
         val preferred = displays.firstOrNull { it.displayId == savedId }?.displayId
-            ?: displays.firstOrNull { it.displayId == 2 }?.displayId
+            ?: displays.firstOrNull { it.displayId == 1 }?.displayId
             ?: displays.firstOrNull { it.displayId != Display.DEFAULT_DISPLAY }?.displayId
             ?: 0
         mutableStateOf(preferred)
@@ -1080,20 +1086,26 @@ private fun CockpitApp(
                 }
             }
 
-            // 车门开关与未关门定时提醒音效
-            if (snapshot.doorOpen && !prevDoorOpen) {
-                soundManager.play(SoundEvent.DOOR_OPEN)
+            // 车门开关与未关门定时提醒音效（开机前 3 次采样静音防误报）
+            if (doorPollReadyCount < 3) {
+                doorPollReadyCount++
+                prevDoorOpen = snapshot.doorOpen
                 doorOpenTicks = 0
-            } else if (!snapshot.doorOpen && prevDoorOpen) {
-                soundManager.play(SoundEvent.DOOR_CLOSE)
-                doorOpenTicks = 0
-            } else if (snapshot.doorOpen) {
-                doorOpenTicks++
-                if (doorOpenTicks == doorAlertSec) {
-                    soundManager.play(SoundEvent.DOOR_ALERT)
+            } else {
+                if (snapshot.doorOpen && !prevDoorOpen) {
+                    soundManager.play(SoundEvent.DOOR_OPEN)
+                    doorOpenTicks = 0
+                } else if (!snapshot.doorOpen && prevDoorOpen) {
+                    soundManager.play(SoundEvent.DOOR_CLOSE)
+                    doorOpenTicks = 0
+                } else if (snapshot.doorOpen) {
+                    doorOpenTicks++
+                    if (doorOpenTicks == doorAlertSec) {
+                        soundManager.play(SoundEvent.DOOR_ALERT)
+                    }
                 }
+                prevDoorOpen = snapshot.doorOpen
             }
-            prevDoorOpen = snapshot.doorOpen
 
             // 同步高德广播与通知栏歌词 + 自动行程/加油识别
             autoNaviSnap = autoNaviBridge.latest
@@ -4992,7 +5004,7 @@ private fun ClusterCastScreen(
                 showSafeZones = true
             )
             Text(
-                if (dimAvailable) "已检测到吉利 DIM 飞屏通道，投射 #2 会自动切主驾全屏" else "请选 #2 主驾仪表屏投射（驻车 P 挡测试）",
+                if (dimAvailable) "已检测到 dimprotocol / DimInteraction 飞屏通道，优先推荐 #1 主驾仪表屏" else "实车推荐选 #1 主驾仪表屏（1920×720，无触控）测试",
                 color = ui.textSecondary,
                 fontSize = 11.sp
             )
@@ -5001,7 +5013,7 @@ private fun ClusterCastScreen(
     val castTargetPanel: @Composable (Modifier) -> Unit = { mod ->
         Column(modifier = mod.clip(RoundedCornerShape(18.dp)).background(ui.bgPanel).border(1.dp, ui.border, RoundedCornerShape(18.dp)).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("目标屏幕（推荐 #2 主驾屏）", color = ui.textPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                Text("目标屏幕（实车推荐 #1 主驾仪表）", color = ui.textPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         "一键探测",
@@ -5021,9 +5033,9 @@ private fun ClusterCastScreen(
                     val sel = d.displayId == selectedDisplayId
                     val roleTag = when (d.displayId) {
                         0 -> "中控主屏"
-                        1 -> "中控扩展层"
-                        2 -> "主驾仪表屏"
-                        3 -> "副驾娱乐屏"
+                        1 -> "主驾仪表屏 (无触控)"
+                        2 -> "1080p HDMI 通道"
+                        3 -> "副驾娱乐屏 (带触控)"
                         else -> d.name
                     }
                     Row(

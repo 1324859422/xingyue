@@ -311,20 +311,6 @@ fun InterfaceStatusCenterDialog(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
-                            .background(palette.accentSoft)
-                            .bubbleClickable {
-                                CarApiProbe.probeHvacSection(context)
-                                refreshTick++
-                                probeHint = "已完成空调/车身接口扫描并存入本地字典"
-                                activeTab = 1
-                            }
-                            .padding(horizontal = 12.dp, vertical = 6.dp)
-                    ) {
-                        Text("扫描空调接口入库", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = palette.accent)
-                    }
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
                             .background(palette.modalItemBg)
                             .bubbleClickable { refreshTick++ }
                             .padding(horizontal = 12.dp, vertical = 6.dp)

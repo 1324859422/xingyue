@@ -133,10 +133,25 @@ object CarApiProbe {
     fun probeTpmsSensorSection(): String {
         val sb = StringBuilder()
         val kw = listOf("TIRE", "TPMS", "PRESSURE", "WHEEL", "STEER", "SPEED", "GEAR", "DOOR", "TEMP")
+        val tpmsKw = listOf("TIRE", "TPMS", "PRESSURE", "WHEEL", "TYRE", "BAR", "KPA", "PSI")
+        sb.appendLine("【AAOS 胎压常量扫描】")
+        sb.append(dumpStaticIntConstants("android.car.VehiclePropertyIds", tpmsKw))
+        sb.appendLine("【ECARX 全包胎压深度扫描】")
+        listOf(
+            "com.ecarx.xui.adaptapi.car.sensor.ISensor",
+            "com.ecarx.xui.adaptapi.car.vehicle.IVehicle",
+            "com.ecarx.xui.adaptapi.car.vehicle.IBcm",
+            "com.ecarx.xui.adaptapi.car.vehicle.IWarning",
+            "com.ecarx.xui.adaptapi.car.vehicle.ICarInfo",
+            "com.ecarx.xui.adaptapi.car.diagnostics.IDiagnosticMonitor",
+            "com.ecarx.xui.adaptapi.car.diagnostics.IDtcManager",
+            "com.ecarx.xui.adaptapi.car.base.ICarFunction",
+            "com.geely.os.car.GlyCarPropertyIds"
+        ).forEach { clsName ->
+            sb.append(dumpStaticIntConstants(clsName, tpmsKw))
+        }
+        sb.appendLine("【ISensor 常用传感器全量】")
         sb.append(dumpStaticIntConstants("com.ecarx.xui.adaptapi.car.sensor.ISensor", kw))
-        sb.append(dumpStaticIntConstants("com.ecarx.xui.adaptapi.car.vehicle.IVehicle", listOf("TIRE", "TPMS", "PRESSURE", "WHEEL")))
-        sb.append(dumpStaticIntConstants("com.ecarx.xui.adaptapi.car.vehicle.IBcm", listOf("TIRE", "TPMS", "PRESSURE", "WHEEL")))
-        sb.append(dumpStaticIntConstants("com.geely.os.car.GlyCarPropertyIds", listOf("TIRE", "TPMS", "PRESSURE", "WHEEL")))
         return sb.toString().trim()
     }
 
@@ -181,6 +196,66 @@ object CarApiProbe {
         }
         val added = InterfaceDictionaryStore.upsertDiscovered(context, discovered)
         sb.appendLine("已自动保存 ${discovered.size} 条接口解释到「接口中心 -> 已抓取数据字典」（本次新增 $added 条）")
+        return sb.toString().trim()
+    }
+
+
+    /** V13.8.3 一键全量扫描星越L 空调/驾驶模式/遮阳帘/座椅/保养接口（过滤小枚举，优先保留 0x10xxxxxx+ 真实属性 ID） */
+    fun probeFullVehicleInterfaces(context: Context): String {
+        val sb = StringBuilder()
+        sb.appendLine("【星越L 全量车控接口扫描（属性 ID >= 0x100000）】")
+        val targetClasses = listOf(
+            "com.ecarx.xui.adaptapi.car.hvac.IHvac",
+            "com.ecarx.xui.adaptapi.car.vehicle.IVehicle",
+            "com.ecarx.xui.adaptapi.car.vehicle.IBcm",
+            "com.ecarx.xui.adaptapi.car.vehicle.IDriveMode",
+            "com.ecarx.xui.adaptapi.car.vehicle.ISunroof",
+            "com.ecarx.xui.adaptapi.car.vehicle.ISeat",
+            "com.ecarx.xui.adaptapi.car.vehicle.IChassis",
+            "com.ecarx.xui.adaptapi.car.vehicle.IMaintenance",
+            "com.ecarx.xui.adaptapi.car.vehicle.IWarning"
+        )
+        val kw = listOf(
+            "HVAC", "POWER", "AUTO", "SYNC", "DUAL", "TEMP", "FAN", "AC", "DEFROST", "CIRC",
+            "ECO", "DRIVE_MODE", "DRIVING", "SUNSHADE", "SUNROOF", "SHADE", "CURTAIN",
+            "SEAT", "HEAT", "VENT", "WELCOME", "MEMORY", "MAINT", "SERVICE", "OIL", "WIPER", "DOOR", "TRUNK", "TIRE", "TPMS"
+        )
+        val discovered = mutableListOf<InterfaceDictEntry>()
+        val nowStr = java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.CHINA).format(java.util.Date())
+        targetClasses.forEach { clsName ->
+            runCatching {
+                val cls = Class.forName(clsName)
+                val fields = cls.fields
+                    .filter { java.lang.reflect.Modifier.isStatic(it.modifiers) && it.type == Int::class.javaPrimitiveType }
+                    .mapNotNull { f ->
+                        val v = runCatching { f.getInt(null) }.getOrNull() ?: return@mapNotNull null
+                        if (v < 0x100000) return@mapNotNull null // 过滤 0x1~0x4 等小枚举常量
+                        if (!kw.any { k -> f.name.contains(k, ignoreCase = true) }) return@mapNotNull null
+                        f.name to v
+                    }
+                    .sortedBy { it.first }
+                if (fields.isNotEmpty()) {
+                    sb.appendLine("• $clsName（真实属性 ${fields.size} 项）")
+                    fields.take(120).forEach { (name, v) ->
+                        val hex = "0x" + Integer.toHexString(v).uppercase()
+                        sb.appendLine("  $name = $hex")
+                        val (zh, cat) = InterfaceDictionaryStore.inferZhMeaning(name)
+                        discovered.add(
+                            InterfaceDictEntry(
+                                idHex = hex,
+                                constName = name,
+                                zhMeaning = zh,
+                                category = cat,
+                                latestValue = "全量探测",
+                                updatedAt = nowStr
+                            )
+                        )
+                    }
+                }
+            }
+        }
+        val added = InterfaceDictionaryStore.upsertDiscovered(context, discovered)
+        sb.appendLine("已自动入库 ${discovered.size} 条真实属性 ID（本次新增 $added 条）")
         return sb.toString().trim()
     }
 

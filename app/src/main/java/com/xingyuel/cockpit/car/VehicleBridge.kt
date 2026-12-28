@@ -309,10 +309,18 @@ class VehicleBridge(private val context: Context) {
             recirculationOn = liveRecirc,
             trunkOpen = CarProperties.isTrunkOpen(tState),
             doorOpen = runCatching {
-                val ev = car.getSensorEvent(SENSOR_DOOR_OPEN)
-                if (ev > 0) ApiCallTracker.markCalled("ecarx_door")
-                ev > 0
-            }.getOrDefault(prev.doorOpen)
+                // 实车探测确认：0x200400 恒返回枚举值 0x200401 (>0)，会导致冷车误报“主驾开门/未关”！
+                // 改读 IBcm.BCM_FUNC_DOOR_STATUS (0x21021A00) / BCM_FUNC_DOOR (0x21020100)，严格判断 == 1 (DOOR_OPEN)
+                val s1 = runCatching { car.getIntProperty(0x21021A00, 0x1) }.getOrNull()
+                val s2 = runCatching { car.getIntProperty(0x21020100, 0x1) }.getOrNull()
+                val sAll = runCatching { car.getIntProperty(0x21021A00, 0x0) }.getOrNull()
+                when {
+                    s1 == 0 || s1 == 1 -> { ApiCallTracker.markCalled("ecarx_door"); s1 == 1 }
+                    s2 == 0 || s2 == 1 -> { ApiCallTracker.markCalled("ecarx_door"); s2 == 1 }
+                    sAll == 0 || sAll == 1 -> { ApiCallTracker.markCalled("ecarx_door"); sAll == 1 }
+                    else -> false
+                }
+            }.getOrDefault(false)
         )
     }
 
@@ -327,6 +335,11 @@ class VehicleBridge(private val context: Context) {
         val dEv = runCatching { car.getSensorEvent(SENSOR_DOOR_OPEN) }.getOrNull()
         val dHex = dEv?.let { "0x${Integer.toHexString(it).uppercase()}" } ?: "null"
         sb.appendLine("• 门控 0x200400: event=$dHex ($dEv)")
+        val dAreas = listOf(0x0 to "ALL", 0x1 to "FL", 0x4 to "FR", 0x10 to "RL", 0x40 to "RR")
+        val dSt = dAreas.joinToString(" ") { (a, n) -> "$n=${runCatching { car.getIntProperty(0x21021A00, a) }.getOrNull()}" }
+        val dFn = dAreas.joinToString(" ") { (a, n) -> "$n=${runCatching { car.getIntProperty(0x21020100, a) }.getOrNull()}" }
+        sb.appendLine("• BCM_FUNC_DOOR_STATUS(0x21021A00): $dSt")
+        sb.appendLine("• BCM_FUNC_DOOR(0x21020100): $dFn")
         val tState = runCatching { car.getIntProperty(CarProperties.TRUNK_STATE, CarProperties.AREA_TRUNK) }.getOrNull()
         val tHex = tState?.let { "0x${Integer.toHexString(it).uppercase()}" } ?: "null"
         sb.appendLine("• 后备箱 0x2C020600: state=$tHex ($tState)")
@@ -535,11 +548,17 @@ class VehicleBridge(private val context: Context) {
         for (clsName in classes) {
             val found = runCatching {
                 val cls = Class.forName(clsName)
-                cls.fields.firstOrNull { f ->
+                val candidates = cls.fields.filter { f ->
                     java.lang.reflect.Modifier.isStatic(f.modifiers) &&
                         f.type == Int::class.javaPrimitiveType &&
                         keywords.all { k -> f.name.contains(k, ignoreCase = true) }
-                }?.getInt(null)
+                }.mapNotNull { f ->
+                    val v = runCatching { f.getInt(null) }.getOrNull() ?: return@mapNotNull null
+                    if (v < 0x100000) return@mapNotNull null // 过滤 0x1~0x4 等小枚举常量
+                    f.name to v
+                }
+                (candidates.firstOrNull { it.first.contains("FUNC_", ignoreCase = true) }
+                    ?: candidates.firstOrNull())?.second
             }.getOrNull()
             if (found != null) return found
         }
