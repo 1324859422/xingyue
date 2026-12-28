@@ -555,7 +555,7 @@ private fun CockpitApp(
     val scope = rememberCoroutineScope()
     val prefs = remember { context.getSharedPreferences("xyl_prefs", Context.MODE_PRIVATE) }
 
-    var darkMode by remember { mutableStateOf(prefs.getBoolean("dark_mode", false)) }
+    var darkMode by remember { mutableStateOf(prefs.getBoolean("dark_mode", true)) }
     var layoutOrientMode by remember { mutableStateOf(prefs.getString("layout_orient_mode", "auto") ?: "auto") }
     LaunchedEffect(layoutOrientMode) {
         val act = context as? Activity ?: return@LaunchedEffect
@@ -567,7 +567,7 @@ private fun CockpitApp(
     }
     var eyeCareFilter by remember { mutableStateOf(false) }
     var brightness by remember { mutableStateOf(0.95f) }
-    var uiStyle by remember { mutableStateOf(CockpitUiStyle.fromId(prefs.getString("ui_style", "carplay"))) }
+    var uiStyle by remember { mutableStateOf(CockpitUiStyle.fromId(prefs.getString("ui_style", "deep_blue"))) }
     val v8Palette = resolveCockpitPalette(uiStyle, darkMode)
     val ui = UiPalette(
         bgMain = v8Palette.bgMain,
@@ -822,6 +822,7 @@ private fun CockpitApp(
     var prevSpeed by remember { mutableStateOf(0) }
     var prevGear by remember { mutableStateOf(snapshot.gear) }
     var prevBytes by remember { mutableStateOf(TrafficStats.getTotalRxBytes() + TrafficStats.getTotalTxBytes()) }
+    var lastLiveDataMs by remember { mutableStateOf(0L) }
 
     // V14.7.1 注册悬浮小白点快捷菜单回调（仪表投射 / 空调开关）
     val fbCastState by rememberUpdatedState(casting)
@@ -1093,6 +1094,7 @@ private fun CockpitApp(
                 } else {
                     val base = snapshot
                     val updated = withContext(Dispatchers.IO) { onBridge.readFastDrivingTelemetry(base) }
+                    lastLiveDataMs = System.currentTimeMillis()
                     snapshot = updated
                 }
             }
@@ -1122,6 +1124,7 @@ private fun CockpitApp(
                     val full = withContext(Dispatchers.IO) { onBridge.readLiveTelemetry(base) }
                     // 保留高频协程刚刷新的最新方向盘/车速/转速/踏板值，避免 1 秒慢循环回盖导致卡顿回跳
                     val latestFast = snapshot
+                    lastLiveDataMs = System.currentTimeMillis()
                     snapshot = full.copy(
                         speedKmh = latestFast.speedKmh ?: full.speedKmh,
                         rpm = latestFast.rpm ?: full.rpm,
@@ -1481,42 +1484,44 @@ private fun CockpitApp(
                             .bubbleClickable { triggerCheckUpdate() }
                             .padding(horizontal = 4.dp, vertical = 2.dp)
                     )
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(if (snapshot.ecarxAvailable || obdJob?.isActive == true) Color(0x1F34C759) else ui.accentSoft)
-                            .padding(horizontal = 9.dp, vertical = 3.dp)
-                    ) {
-                        Text(
-                            text = when {
-                                obdJob?.isActive == true -> "OBD2 实车"
-                                snapshot.ecarxAvailable -> "ECARX 实车"
-                                else -> "模拟模式"
-                            },
-                            color = if (snapshot.ecarxAvailable || obdJob?.isActive == true) Color(0xFF28A745) else ui.accent,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
+                    // V14.8.0 三态数据状态标识：实时 / 暂时冻结 / 未连接（模拟时显示模拟）
+                    val hasSource = snapshot.ecarxAvailable || obdJob?.isActive == true
+                    val isFresh = hasSource && lastLiveDataMs > 0L && (System.currentTimeMillis() - lastLiveDataMs) < 6000L
+                    val (statusText, statusColor, statusBg) = when {
+                        simDriving -> Triple("模拟", ui.accent, ui.accentSoft)
+                        isFresh -> Triple("实时", v8Palette.green, v8Palette.greenSoft)
+                        hasSource -> Triple("暂时冻结", v8Palette.orange, v8Palette.orangeSoft)
+                        else -> Triple("未连接", ui.textSecondary, ui.bgCard)
                     }
-                    // 顶栏一键打开「接口状态中心」
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
-                            .background(v8Palette.accentSoft)
+                            .background(statusBg)
+                            .padding(horizontal = 9.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(statusColor))
+                        Text(statusText, color = statusColor, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                    // 保留：接口 X/Y
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(ui.accentSoft)
                             .bubbleClickable { showApiCenter = true }
                             .padding(horizontal = 9.dp, vertical = 3.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
-                        Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(v8Palette.green))
                         Text(
-                            text = "接口中心 $activeChannelsCount/${ApiCallTracker.channels.size}",
-                            color = v8Palette.accent,
+                            text = "接口 $activeChannelsCount/${ApiCallTracker.channels.size}",
+                            color = ui.accent,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold
                         )
                     }
-                    // 后台服务 & 权限状态快捷检测胶囊（紧邻接口中心）
+                    // 保留：服务状态
                     val quickSvcOk = onBridge.isConnected &&
                         MediaNotificationStore.isAccessibilityEnabled(context) &&
                         MediaNotificationStore.isNotificationAccessEnabled(context) &&
@@ -1524,7 +1529,7 @@ private fun CockpitApp(
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
-                            .background(if (quickSvcOk) Color(0x1A28A745) else Color(0x1A007AFF))
+                            .background(if (quickSvcOk) v8Palette.greenSoft else ui.bgCard)
                             .bubbleClickable { showServiceStatusDialog = true }
                             .padding(horizontal = 9.dp, vertical = 3.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1532,104 +1537,114 @@ private fun CockpitApp(
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(7.dp)
+                                .size(6.dp)
                                 .clip(CircleShape)
-                                .background(if (quickSvcOk) Color(0xFF28A745) else v8Palette.accent)
+                                .background(if (quickSvcOk) v8Palette.green else v8Palette.orange)
                         )
                         Text(
                             text = "服务状态",
-                            color = if (quickSvcOk) Color(0xFF28A745) else v8Palette.accent,
+                            color = if (quickSvcOk) v8Palette.green else ui.textSecondary,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold
                         )
                     }
-                    // 本机 ADB 快捷连接胶囊
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(if (adbConnected) Color(0x1F34C759) else Color(0x1FFF9500))
-                            .bubbleClickable { connectLocalAdb(silent = false) }
-                            .padding(horizontal = 9.dp, vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(if (adbConnected) Color(0xFF28A745) else Color(0xFFFF9500)))
-                        Text(
-                            text = if (adbConnected) "ADB 已连" else if (adbBusy) "ADB 连接中..." else "点此连 ADB",
-                            color = if (adbConnected) Color(0xFF28A745) else Color(0xFFD97706),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
                     if (casting) {
-                        Box(modifier = Modifier.clip(RoundedCornerShape(50)).background(Color(0x22007AFF)).padding(horizontal = 8.dp, vertical = 3.dp)) {
+                        Box(modifier = Modifier.clip(RoundedCornerShape(50)).background(ui.accentSoft).padding(horizontal = 8.dp, vertical = 3.dp)) {
                             Text("投屏 #$selectedDisplayId", color = ui.accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(clock, color = ui.textSecondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    // 精简 ADB 圆点胶囊
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(if (adbConnected) v8Palette.greenSoft else ui.bgCard)
+                            .bubbleClickable { connectLocalAdb(silent = false) }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(if (adbConnected) v8Palette.green else v8Palette.orange))
+                        Text(
+                            text = if (adbConnected) "ADB" else if (adbBusy) "连接中" else "ADB",
+                            color = if (adbConnected) v8Palette.green else ui.textSecondary,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    // 紧凑锁定图标
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
-                            .background(if (layoutDragLocked) ui.bgCard else Color(0x2234C759))
-                            .border(1.dp, if (layoutDragLocked) ui.border else Color(0x6634C759), RoundedCornerShape(50))
+                            .background(if (layoutDragLocked) ui.bgCard else v8Palette.greenSoft)
+                            .border(1.dp, if (layoutDragLocked) ui.border else v8Palette.green.copy(alpha = 0.5f), RoundedCornerShape(50))
                             .bubbleClickable {
                                 layoutDragLocked = !layoutDragLocked
                                 prefs.edit().putBoolean("layout_drag_locked", layoutDragLocked).apply()
-                                onToast(if (layoutDragLocked) "已锁定菜单与卡片布局（防止误拖）" else "已解锁拖动：长按菜单或卡片即可排序")
+                                onToast(if (layoutDragLocked) "已锁定布局" else "已解锁拖动排序")
                             }
-                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                            .padding(horizontal = 7.dp, vertical = 4.dp)
                     ) {
-                        Text(
-                            text = if (layoutDragLocked) "🔒 已锁定" else "🔓 可拖动",
-                            color = if (layoutDragLocked) ui.textSecondary else Color(0xFF28A745),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
+                        Text(if (layoutDragLocked) "🔒" else "🔓", fontSize = 10.5.sp)
                     }
-                    UiStylePickerButton(
-                        currentStyle = uiStyle,
-                        palette = v8Palette,
-                        onOpenPicker = { showUiStylePicker = true }
-                    )
-                    Box(
+                    // V14.8.0 合并胶囊组：横竖屏 | 主题 | 深/浅
+                    Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
                             .background(ui.bgCard)
-                            .bubbleClickable {
-                                val next = when (layoutOrientMode) {
-                                    "auto" -> "port"
-                                    "port" -> "land"
-                                    else -> "auto"
+                            .border(1.dp, ui.border, RoundedCornerShape(50))
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .bubbleClickable {
+                                    val next = when (layoutOrientMode) {
+                                        "auto" -> "port"
+                                        "port" -> "land"
+                                        else -> "auto"
+                                    }
+                                    layoutOrientMode = next
+                                    prefs.edit().putString("layout_orient_mode", next).apply()
                                 }
-                                layoutOrientMode = next
-                                prefs.edit().putString("layout_orient_mode", next).apply()
-                            }
-                            .padding(horizontal = 9.dp, vertical = 5.dp)
-                    ) {
-                        Text(
-                            text = when (layoutOrientMode) {
-                                "port" -> "竖屏"
-                                "land" -> "横屏"
-                                else -> "自动"
-                            },
-                            color = ui.accent,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(ui.bgCard)
-                            .bubbleClickable {
-                                darkMode = !darkMode
-                                prefs.edit().putBoolean("dark_mode", darkMode).apply()
-                            }
-                            .padding(horizontal = 10.dp, vertical = 5.dp)
-                    ) {
-                        Text(if (darkMode) "浅色" else "深色", color = ui.textPrimary, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = when (layoutOrientMode) {
+                                    "port" -> "竖屏"
+                                    "land" -> "横屏"
+                                    else -> "自动"
+                                },
+                                color = ui.accent,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        Box(modifier = Modifier.width(1.dp).height(12.dp).background(ui.border))
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .bubbleClickable { showUiStylePicker = true }
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        ) {
+                            Text(uiStyle.label, color = ui.textPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        Box(modifier = Modifier.width(1.dp).height(12.dp).background(ui.border))
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .bubbleClickable {
+                                    darkMode = !darkMode
+                                    prefs.edit().putBoolean("dark_mode", darkMode).apply()
+                                }
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        ) {
+                            Text(if (darkMode) "浅色" else "深色", color = ui.textSecondary, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                        }
                     }
                 }
             }
@@ -1729,12 +1744,24 @@ private fun CockpitApp(
                                 .bubbleClickable { activeTab = tab }
                                 .padding(horizontal = 10.dp, vertical = 9.dp)
                         ) {
-                            Text(
-                                text = tab.title,
-                                color = if (selected) v8Palette.navActiveText else ui.textPrimary,
-                                fontSize = 13.sp,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(3.dp)
+                                        .height(14.dp)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(if (selected) ui.accent else Color.Transparent)
+                                )
+                                Text(
+                                    text = tab.title,
+                                    color = if (selected) v8Palette.navActiveText else ui.textPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                )
+                            }
                         }
                     }
                     Text(if (layoutDragLocked) "布局已锁定（顶部可解锁）" else "长按菜单可拖动排序", color = ui.textSecondary.copy(alpha = 0.7f), fontSize = 9.sp, modifier = Modifier.padding(top = 2.dp, start = 6.dp))
