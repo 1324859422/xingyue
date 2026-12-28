@@ -302,6 +302,15 @@ class LocalAdbClient(context: Context) {
         return execShell("monkey -p $pkg -c android.intent.category.LAUNCHER 1").ok
     }
 
+    suspend fun setWifiEnabled(enabled: Boolean): Boolean {
+        return execShell(if (enabled) "svc wifi enable" else "svc wifi disable").ok
+    }
+
+    suspend fun setSystemNightMode(mode: String): Boolean {
+        // mode: "yes" | "no" | "auto"
+        return execShell("cmd uimode night $mode").ok
+    }
+
     suspend fun goHome(): Boolean {
         return execShell("input keyevent 3").ok
     }

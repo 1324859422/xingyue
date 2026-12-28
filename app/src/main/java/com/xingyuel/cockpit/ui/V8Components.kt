@@ -545,14 +545,15 @@ fun RedesignedMediaCard(
         onPickerOpenChange(sourcePickerOpen)
     }
 
+    val isCompactMedia = LocalCompactLayout.current
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 196.dp)
+            .heightIn(min = if (isCompactMedia) 144.dp else 196.dp)
             .clip(RoundedCornerShape(palette.cardCornerDp.dp))
             .background(palette.mediaCardBrush)
             .border(1.dp, palette.border, RoundedCornerShape(palette.cardCornerDp.dp))
-            .padding(12.dp),
+            .padding(horizontal = 12.dp, vertical = if (isCompactMedia) 10.dp else 12.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -560,8 +561,8 @@ fun RedesignedMediaCard(
         Column(
             modifier = Modifier
                 .weight(1f)
-                .fillMaxHeight(),
-            verticalArrangement = Arrangement.SpaceBetween
+                .then(if (isCompactMedia) Modifier else Modifier.fillMaxHeight()),
+            verticalArrangement = if (isCompactMedia) Arrangement.spacedBy(10.dp) else Arrangement.SpaceBetween
         ) {
             // 顶栏：播放器切换胶囊 + 状态指示
             Row(

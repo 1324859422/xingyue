@@ -449,6 +449,14 @@ class AutoNaviBridge(private val context: Context) {
         return sendAmapBroadcast(10036) { putExtra("KEYWORDS", "加油站") }
     }
 
+    /** 高德车机版标准日夜模式切换广播（1=白天，2=黑夜） */
+    fun sendDayNightMode(isNight: Boolean): Boolean {
+        ApiCallTracker.markCalled("amap_exit")
+        return sendAmapBroadcast(10048) {
+            putExtra("EXTRA_DAY_NIGHT_MODE", if (isNight) 2 else 1)
+        }
+    }
+
     fun sendExitNavi(): Boolean {
         ApiCallTracker.markCalled("amap_exit")
         return sendAmapBroadcast(10010) {}
