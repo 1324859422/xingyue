@@ -453,8 +453,10 @@ class VehicleBridge(private val context: Context) {
 
     fun setSeatMemory(areaId: Int, index: Int): Boolean {
         val car = glyCar ?: return false
-        val profileValLegacy = CarProperties.seatProfileValue(index)
-        val kx11Slot = (index + 1).coerceIn(1, 3)
+        // V14.2.1 实车测试确认主驾座椅记忆 1/2 对调：点位置1会执行位置2，因此主驾自动反转 (0<->1)
+        val mappedIdx = if (areaId == CarProperties.AREA_SEAT_DRIVER && index in 0..1) 1 - index else index
+        val profileValLegacy = CarProperties.seatProfileValue(mappedIdx)
+        val kx11Slot = (mappedIdx + 1).coerceIn(1, 3)
         val kx11Enum = 0x2D400100 or kx11Slot
         // V14.1 优先尝试 2021 款星越L 实车 ISeat 记忆调用 ID (0x2D400200 / 0x2D400300)，再兜底旧版 0x2D500600
         val attempts = listOf(
@@ -597,6 +599,69 @@ class VehicleBridge(private val context: Context) {
         }.getOrDefault(false)
         val hex = "0x" + Integer.toHexString(propId).uppercase()
         return ok to if (ok) "已发送空调指令 ($hex)" else "已下发 ($hex)，若无响应请核对点火状态"
+    }
+
+    /** V14.2 精确控制空调总开关（实车确认 HVAC_FUNC_POWER = 0x10010100） */
+    fun setHvacPower(on: Boolean): Pair<Boolean, String> {
+        ApiCallTracker.markCalled("ecarx_hvac_main")
+        val car = glyCar ?: return false to "未连接实车 ECARX（已模拟更新界面）"
+        val v = if (on) 1 else 0
+        val props = intArrayOf(CarProperties.HVAC_FUNC_POWER, CarProperties.HVAC_FUNC_POWER_VR)
+        val areas = intArrayOf(0, 1, 0x10000000)
+        for (p in props) {
+            for (a in areas) {
+                val ok = runCatching {
+                    if (a == 0) car.setIntProperty(p, v) else car.setIntProperty(p, a, v)
+                }.getOrDefault(false)
+                if (ok) {
+                    val hex = "0x" + Integer.toHexString(p).uppercase()
+                    return true to (if (on) "已开启空调 ($hex)" else "已关闭空调 ($hex)")
+                }
+            }
+        }
+        return false to "空调开关暂未响应 (0x10010100)"
+    }
+
+    /** V14.2 精确设置主/副驾温度（实车确认 HVAC_FUNC_TEMP = 0x10060100，支持 float / int / x10 兜底） */
+    fun setHvacTemp(areaId: Int, tempC: Float): Pair<Boolean, String> {
+        ApiCallTracker.markCalled("ecarx_hvac_main")
+        val car = glyCar ?: return false to "未连接实车 ECARX（已模拟更新界面）"
+        val clamped = tempC.coerceIn(16f, 32f)
+        val areas = intArrayOf(areaId, if (areaId == 1) 0x1 else 0x4, 0x10000000)
+        val setFloatMethod = runCatching {
+            car.javaClass.getMethod("setFloatProperty", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType, Float::class.javaPrimitiveType)
+        }.getOrNull()
+        for (a in areas.distinct()) {
+            if (setFloatMethod != null) {
+                val okF = runCatching {
+                    (setFloatMethod.invoke(car, CarProperties.HVAC_FUNC_TEMP, a, clamped) as? Boolean) == true
+                }.getOrDefault(false)
+                if (okF) return true to "已调温至 ${String.format("%.1f°C", clamped)} (0x10060100)"
+            }
+            val okI = runCatching {
+                car.setIntProperty(CarProperties.HVAC_FUNC_TEMP, a, clamped.toInt())
+            }.getOrDefault(false)
+            if (okI) return true to "已调温至 ${String.format("%.1f°C", clamped)} (0x10060100)"
+            val ok10 = runCatching {
+                car.setIntProperty(CarProperties.HVAC_FUNC_TEMP, a, (clamped * 10f).toInt())
+            }.getOrDefault(false)
+            if (ok10) return true to "已调温至 ${String.format("%.1f°C", clamped)} (0x10060100)"
+        }
+        return false to "温度指令暂未响应 (0x10060100)"
+    }
+
+    /** V14.2 单次双区同步：同步副驾温度到主驾，并发送 HVAC_FUNC_TEMP_DUAL / HVAC_FUNC_CLIMATE_ZONE */
+    fun syncHvacZones(driverTempC: Float): Pair<Boolean, String> {
+        ApiCallTracker.markCalled("ecarx_hvac_main")
+        val (_, tMsg) = setHvacTemp(4, driverTempC)
+        val car = glyCar ?: return false to "已同步界面温度（未连接实车）"
+        val ok = runCatching {
+            car.setIntProperty(CarProperties.HVAC_FUNC_TEMP_DUAL, 0)
+                || car.setIntProperty(CarProperties.HVAC_FUNC_TEMP_DUAL, 0x10000000, 0)
+                || car.setIntProperty(CarProperties.HVAC_FUNC_CLIMATE_ZONE, 0x10010501)
+                || car.setIntProperty(CarProperties.HVAC_FUNC_CLIMATE_ZONE, 0x10000000, 0x10010501)
+        }.getOrDefault(false)
+        return ok to if (ok) "已同步副驾至 ${String.format("%.1f°C", driverTempC)}" else "已同步至 ${String.format("%.1f°C", driverTempC)} · $tMsg"
     }
 
     /** V14.1 精确编码风量挡位：自动尝试枚举值 0x10020101..09 与整数 1..9 及多种 areaId */

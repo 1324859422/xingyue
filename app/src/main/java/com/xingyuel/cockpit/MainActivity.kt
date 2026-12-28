@@ -767,7 +767,7 @@ private fun CockpitApp(
     var selectedDisplayId by remember {
         val savedId = prefs.getInt("cast_display_id", -1)
         val preferred = displays.firstOrNull { it.displayId == savedId }?.displayId
-            ?: displays.firstOrNull { it.displayId == 1 }?.displayId
+            ?: displays.firstOrNull { it.displayId == 2 }?.displayId
             ?: displays.firstOrNull { it.displayId != Display.DEFAULT_DISPLAY }?.displayId
             ?: 0
         mutableStateOf(preferred)
@@ -1093,9 +1093,10 @@ private fun CockpitApp(
                 }
             }
 
-            // V14.1 四门独立开关与未关门提醒音效（主驾/副驾/左后/右后各自准确播报）
-            if (doorPollReadyCount < 3) {
-                doorPollReadyCount++
+            // V14.2.2 四门独立开关与未关门提醒：必须等 ECARX 真正连上后采样满 3 次作为基准，
+            // 启动软件时已开着的门静默记为已开（绝不误报开门），等关门或后续开关再准确播报。
+            if (!snapshot.ecarxAvailable || doorPollReadyCount < 3) {
+                if (snapshot.ecarxAvailable) doorPollReadyCount++
                 prevDoorFl = snapshot.doorFlOpen
                 prevDoorFr = snapshot.doorFrOpen
                 prevDoorRl = snapshot.doorRlOpen
@@ -1216,6 +1217,8 @@ private fun CockpitApp(
             val curRpm = liveRpm ?: 0
             if (!engineStateInitialized && liveRpm != null) {
                 engineStateInitialized = true
+                rpmHighTicks = 0
+                rpmZeroTicks = 0
                 if (curRpm >= 350) {
                     engineRunning = true
                     roundStartMs = now.time
@@ -1223,6 +1226,8 @@ private fun CockpitApp(
                 } else {
                     engineRunning = false
                 }
+            } else if (!engineStateInitialized) {
+                // 等待实车第一帧真实转速到达前不做任何启停播报
             } else if (curRpm >= 350) {
                 rpmHighTicks++
                 rpmZeroTicks = 0
@@ -3686,7 +3691,7 @@ private fun ControlScreen(
                         modifier = Modifier.size(30.dp).clip(CircleShape).background(ui.bgCard).bubbleClickable {
                             driverTemp = (driverTemp - 0.5f).coerceIn(16f, 32f)
                             if (hvacSyncOn) passTemp = driverTemp
-                            val (_, msg) = onBridge.setHvacDynamic(listOf("TEMP"), floatValue = driverTemp, areaId = 1)
+                            val (_, msg) = onBridge.setHvacTemp(1, driverTemp)
                             hvacHint = "主驾 ${String.format("%.1f°C", driverTemp)} · $msg"
                         },
                         contentAlignment = Alignment.Center
@@ -3699,7 +3704,7 @@ private fun ControlScreen(
                         modifier = Modifier.size(30.dp).clip(CircleShape).background(ui.accentSoft).bubbleClickable {
                             driverTemp = (driverTemp + 0.5f).coerceIn(16f, 32f)
                             if (hvacSyncOn) passTemp = driverTemp
-                            val (_, msg) = onBridge.setHvacDynamic(listOf("TEMP"), floatValue = driverTemp, areaId = 1)
+                            val (_, msg) = onBridge.setHvacTemp(1, driverTemp)
                             hvacHint = "主驾 ${String.format("%.1f°C", driverTemp)} · $msg"
                         },
                         contentAlignment = Alignment.Center
@@ -3760,7 +3765,7 @@ private fun ControlScreen(
                         modifier = Modifier.size(30.dp).clip(CircleShape).background(ui.bgCard).bubbleClickable {
                             hvacSyncOn = false
                             passTemp = (passTemp - 0.5f).coerceIn(16f, 32f)
-                            val (_, msg) = onBridge.setHvacDynamic(listOf("TEMP"), floatValue = passTemp, areaId = 4)
+                            val (_, msg) = onBridge.setHvacTemp(4, passTemp)
                             hvacHint = "副驾 ${String.format("%.1f°C", passTemp)} · $msg"
                         },
                         contentAlignment = Alignment.Center
@@ -3773,7 +3778,7 @@ private fun ControlScreen(
                         modifier = Modifier.size(30.dp).clip(CircleShape).background(ui.accentSoft).bubbleClickable {
                             hvacSyncOn = false
                             passTemp = (passTemp + 0.5f).coerceIn(16f, 32f)
-                            val (_, msg) = onBridge.setHvacDynamic(listOf("TEMP"), floatValue = passTemp, areaId = 4)
+                            val (_, msg) = onBridge.setHvacTemp(4, passTemp)
                             hvacHint = "副驾 ${String.format("%.1f°C", passTemp)} · $msg"
                         },
                         contentAlignment = Alignment.Center
@@ -3809,7 +3814,7 @@ private fun ControlScreen(
                 val quickBtns = listOf(
                     HvacQuickBtn(if (hvacPowerOn) "空调：开" else "空调：关", hvacPowerOn) {
                         hvacPowerOn = !hvacPowerOn
-                        val (_, msg) = if (hvacPowerOn) onBridge.setHvacFanLevel(fanLevel) else onBridge.setHvacFanLevel(0)
+                        val (_, msg) = onBridge.setHvacPower(hvacPowerOn)
                         hvacHint = msg
                     },
                     HvacQuickBtn("A/C 制冷", hvacAcOn) {
@@ -3823,12 +3828,11 @@ private fun ControlScreen(
                         hvacHint = msg
                     },
                     HvacQuickBtn("双区同步", false) {
-                        // V14.1 改为单次同步触发按钮（非开关模式）
+                        // V14.2 单次同步按钮（非开关模式），同步副驾温度到主驾并写 0x10060500 / 0x10010500
                         hvacSyncOn = true
                         passTemp = driverTemp
-                        val (_, msg) = onBridge.setHvacExact(CarProperties.HVAC_FUNC_CLIMATE_ZONE, 0x10010501)
-                        onBridge.setHvacDynamic(listOf("TEMP"), floatValue = driverTemp, areaId = 4)
-                        hvacHint = "已同步副驾至 ${String.format("%.1f°C", driverTemp)} · $msg"
+                        val (_, msg) = onBridge.syncHvacZones(driverTemp)
+                        hvacHint = msg
                     },
                     HvacQuickBtn("前除雾", hvacFrontDefrost) {
                         hvacFrontDefrost = !hvacFrontDefrost
@@ -5045,7 +5049,7 @@ private fun ClusterCastScreen(
                 showSafeZones = true
             )
             Text(
-                if (dimAvailable) "已检测到 dimprotocol / DimInteraction 飞屏通道，优先推荐 #1 主驾仪表屏" else "实车推荐选 #1 主驾仪表屏（1920×720，无触控）测试",
+                if (dimAvailable) "已检测到 dimprotocol / DimInteraction 飞屏通道，实车推荐 #2 仪表放歌卡片槽位" else "实车推荐选 #2 主驾仪表屏（放歌卡片 · 1920×1080）",
                 color = ui.textSecondary,
                 fontSize = 11.sp
             )
@@ -5054,7 +5058,7 @@ private fun ClusterCastScreen(
     val castTargetPanel: @Composable (Modifier) -> Unit = { mod ->
         Column(modifier = mod.clip(RoundedCornerShape(18.dp)).background(ui.bgPanel).border(1.dp, ui.border, RoundedCornerShape(18.dp)).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("目标屏幕（实车推荐 #1 主驾仪表）", color = ui.textPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                Text("目标屏幕（实车推荐 #2 仪表放歌区）", color = ui.textPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         "一键探测",
@@ -5074,8 +5078,8 @@ private fun ClusterCastScreen(
                     val sel = d.displayId == selectedDisplayId
                     val roleTag = when (d.displayId) {
                         0 -> "中控主屏"
-                        1 -> "主驾仪表屏 (无触控)"
-                        2 -> "1080p HDMI 通道"
+                        1 -> "中控主屏 (副层)"
+                        2 -> "主驾仪表屏 (放歌卡片 · 推荐)"
                         3 -> "副驾娱乐屏 (带触控)"
                         else -> d.name
                     }

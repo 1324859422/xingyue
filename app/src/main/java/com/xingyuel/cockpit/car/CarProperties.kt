@@ -156,6 +156,8 @@ object CarProperties {
     const val AREA_DOOR_RL = 0x10
     const val AREA_DOOR_RR = 0x40
 
+    const val HVAC_FUNC_POWER = 0x10010100
+    const val HVAC_FUNC_POWER_VR = 0x10011100
     const val HVAC_FUNC_AUTO = 0x10010200
     const val HVAC_FUNC_AC = 0x10010300
     const val HVAC_FUNC_AC_MAX = 0x10010400
@@ -166,6 +168,12 @@ object CarProperties {
     const val HVAC_FAN_SPEED_AUTO = 0x1002010A
     const val HVAC_FUNC_DEFROST_FRONT = 0x10040100
     const val HVAC_FUNC_DEFROST_FRONT_MAX = 0x10040200
+    const val HVAC_FUNC_TEMP = 0x10060100
+    const val HVAC_FUNC_TEMP_MAX = 0x10060200
+    const val HVAC_FUNC_TEMP_MIN = 0x10060300
+    const val HVAC_FUNC_TEMP_STEP = 0x10060400
+    const val HVAC_FUNC_TEMP_DUAL = 0x10060500
+    const val HVAC_HARDKEY_TEMP_SYNC = 0x1014020B
     const val HVAC_FUNC_ECO_SWITCH = 0x10080100
 
     const val DM_FUNC_DRIVE_MODE_SELECT = 0x22010100
