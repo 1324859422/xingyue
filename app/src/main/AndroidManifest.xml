@@ -21,6 +21,20 @@
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
         </intent>
+        <package android:name="com.netease.cloudmusic" />
+        <package android:name="com.netease.cloudmusic.iot" />
+        <package android:name="com.tencent.qqmusic" />
+        <package android:name="com.tencent.qqmusiccar" />
+        <package android:name="com.kugou.android" />
+        <package android:name="com.kugou.android.auto" />
+        <package android:name="cn.kuwo.player" />
+        <package android:name="cn.kuwo.kwmusiccar" />
+        <package android:name="com.luna.music" />
+        <package android:name="com.ximalaya.ting.android" />
+        <package android:name="com.ximalaya.ting.android.car" />
+        <package android:name="com.apple.android.music" />
+        <package android:name="com.spotify.music" />
+        <package android:name="com.qingting.qtradio" />
     </queries>
 
     <application

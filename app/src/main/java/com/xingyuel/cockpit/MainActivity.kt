@@ -112,6 +112,7 @@ import com.xingyuel.cockpit.ui.CarProfileScreen
 import com.xingyuel.cockpit.ui.LiveMonitorScreen
 import com.xingyuel.cockpit.ui.MonitorDetailKind
 import com.xingyuel.cockpit.ui.MonitorDetailOverlay
+import com.xingyuel.cockpit.ui.MusicDetailOverlay
 import com.xingyuel.cockpit.ui.HomeTpmsCard
 import com.xingyuel.cockpit.ui.HomeSteeringCard
 import com.xingyuel.cockpit.ui.CockpitPalette
@@ -133,7 +134,9 @@ import com.xingyuel.cockpit.ui.heatLevelColor
 import com.xingyuel.cockpit.ui.resolveCockpitPalette
 import com.xingyuel.cockpit.ui.ventLevelColor
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.*
@@ -540,6 +543,7 @@ private fun CockpitApp(
     var showServiceStatusDialog by remember { mutableStateOf(false) }
     var showUiStylePicker by remember { mutableStateOf(false) }
     var activeMonitorDetail by remember { mutableStateOf<MonitorDetailKind?>(null) }
+    var showMusicDetailOverlay by remember { mutableStateOf(false) }
     var profileDatePickerMode by remember { mutableStateOf<String?>(null) }
     var showVinEditor by remember { mutableStateOf(false) }
     var vinInputText by remember { mutableStateOf("") }
@@ -649,7 +653,7 @@ private fun CockpitApp(
     }
 
     val defaultControlOrder = remember {
-        listOf("driver_heat", "pass_heat", "driver_vent", "trunk", "driver_mem", "pass_mem", "air_circ", "rear_defrost", "hdc", "wiper")
+        listOf("driver_heat", "pass_heat", "driver_vent", "trunk", "driver_mem", "pass_mem", "hdc", "wiper")
     }
     var controlCardOrder by remember {
         val raw = prefs.getString("control_card_order", null)
@@ -962,13 +966,28 @@ private fun CockpitApp(
         }
     }
 
-    // V13.4 高频轻量实车刷新：实时监控 / 仪表投射 / 动态建模浮层 = 100ms (10Hz) 丝滑刷新；其余页面 250ms (4Hz)
+    // V13.5 后台 IO 高频实车刷新（彻底解放主线程，方向盘/前轮建模 30Hz 跟手无延迟）：
+    // 方向盘详情浮层 = 33ms (30Hz 单传感器极速直读)；其他动态建模 = 50ms (20Hz)；实时监控/仪表 = 66ms (15Hz)；其余 = 200ms
     LaunchedEffect(simDriving, activeTab, activeMonitorDetail) {
-        val fastMode = activeTab == CockpitTab.OVERVIEW || activeTab == CockpitTab.CLUSTER || activeMonitorDetail != null
-        val intervalMs = if (fastMode) 100L else 250L
+        val steeringOnly = activeMonitorDetail == MonitorDetailKind.STEERING
+        val intervalMs = when {
+            steeringOnly -> 33L
+            activeMonitorDetail != null -> 50L
+            activeTab == CockpitTab.OVERVIEW || activeTab == CockpitTab.CLUSTER -> 66L
+            else -> 200L
+        }
         while (true) {
             if (!simDriving && onBridge.isConnected) {
-                snapshot = onBridge.readFastDrivingTelemetry(snapshot)
+                if (steeringOnly) {
+                    val deg = withContext(Dispatchers.IO) { onBridge.readUltraFastSteeringDeg() }
+                    if (deg != null) {
+                        snapshot = snapshot.copy(ecarxAvailable = true, steeringAngleRaw = deg)
+                    }
+                } else {
+                    val base = snapshot
+                    val updated = withContext(Dispatchers.IO) { onBridge.readFastDrivingTelemetry(base) }
+                    snapshot = updated
+                }
             }
             delay(intervalMs)
         }
@@ -989,10 +1008,20 @@ private fun CockpitApp(
 
             if (!simDriving) {
                 if (!onBridge.isConnected) {
-                    runCatching { onBridge.tryConnect() }
+                    withContext(Dispatchers.IO) { runCatching { onBridge.tryConnect() } }
                 }
                 if (onBridge.isConnected) {
-                    snapshot = onBridge.readLiveTelemetry(snapshot)
+                    val base = snapshot
+                    val full = withContext(Dispatchers.IO) { onBridge.readLiveTelemetry(base) }
+                    // 保留高频协程刚刷新的最新方向盘/车速/转速/踏板值，避免 1 秒慢循环回盖导致卡顿回跳
+                    val latestFast = snapshot
+                    snapshot = full.copy(
+                        speedKmh = latestFast.speedKmh ?: full.speedKmh,
+                        rpm = latestFast.rpm ?: full.rpm,
+                        steeringAngleRaw = latestFast.steeringAngleRaw ?: full.steeringAngleRaw,
+                        brakePercent = latestFast.brakePercent ?: full.brakePercent,
+                        accelPercent = latestFast.accelPercent ?: full.accelPercent
+                    )
                 }
             }
 
@@ -1528,6 +1557,7 @@ private fun CockpitApp(
                                 ui = ui,
                                 onSelectMusicSource = { name, pkg ->
                                     selectedMusicSource = name
+                                    MediaNotificationStore.preferredPackage = pkg
                                     prefs.edit().putString("music_src", name).putString("music_pkg", pkg).apply()
                                     if (pkg.isNotBlank()) {
                                         if (adbConnected) {
@@ -1535,12 +1565,15 @@ private fun CockpitApp(
                                                 adbClient.launchAppInBackground(pkg, context.packageName)
                                                 onToast("已切换并在后台唤醒 $name")
                                             }
+                                        } else if (MediaNotificationStore.controlMediaSessionForPackage(context, pkg, KeyEvent.KEYCODE_MEDIA_PLAY)) {
+                                            isMusicPlaying = true
+                                            onToast("已直接切换到 $name 播放")
                                         } else {
                                             val launch = context.packageManager.getLaunchIntentForPackage(pkg)
                                             if (launch != null) {
                                                 launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                                 runCatching { context.startActivity(launch) }
-                                                onToast("已切换到 $name")
+                                                onToast("已打开 $name（开始播放后切回即可同步）")
                                             } else {
                                                 onToast("已切换音源为 $name")
                                             }
@@ -1564,6 +1597,7 @@ private fun CockpitApp(
                                     volumePercent = targetPct.coerceIn(0, 100)
                                     onSetVolumePercent(volumePercent)
                                 },
+                                onExpandMusicDetail = { showMusicDetailOverlay = true },
                                 onSetDriverHeat = { lv ->
                                     onBridge.setSeatLevel(CarProperties.SEAT_HEATING, CarProperties.AREA_SEAT_DRIVER, lv)
                                     snapshot = snapshot.copy(driverSeatHeat = lv)
@@ -2048,6 +2082,76 @@ private fun CockpitApp(
             )
         }
 
+        if (showMusicDetailOverlay) {
+            val overlayMusicApps = remember(installedApps) {
+                val known = setOf(
+                    "com.netease.cloudmusic", "com.netease.cloudmusic.iot",
+                    "com.tencent.qqmusic", "com.tencent.qqmusiccar", "com.flyme.auto.music",
+                    "com.kugou.android", "com.kugou.android.auto", "cn.kuwo.player", "cn.kuwo.kwmusiccar",
+                    "com.luna.music", "com.ximalaya.ting.android", "com.ximalaya.ting.android.car",
+                    "com.ecarx.multimedia", "com.ecarx.radio", "com.spotify.music",
+                    "com.apple.android.music", "com.qingting.qtradio"
+                )
+                val found = installedApps.filter { app ->
+                    val p = app.packageName.lowercase(Locale.ROOT)
+                    val l = app.label.lowercase(Locale.ROOT)
+                    p in known || p.contains("music") || p.contains("audio") || p.contains("kugou") ||
+                        p.contains("kuwo") || p.contains("ximalaya") || p.contains("luna") ||
+                        l.contains("音乐") || l.contains("网易云") || l.contains("汽水") || l.contains("酷狗") || l.contains("酷我")
+                }.map { MusicAppEntry(it.label, it.packageName, it.icon) }
+                val fb = MusicAppEntry("原车蓝牙音乐", "", null)
+                if (found.any { it.label == fb.label }) found else found + fb
+            }
+            MusicDetailOverlay(
+                palette = v8Palette,
+                nowPlaying = nowPlaying,
+                isPlaying = isMusicPlaying,
+                volumePercent = volumePercent,
+                selectedSource = selectedMusicSource,
+                musicApps = overlayMusicApps,
+                onSelectSource = { name, pkg ->
+                    selectedMusicSource = name
+                    MediaNotificationStore.preferredPackage = pkg
+                    prefs.edit().putString("music_src", name).putString("music_pkg", pkg).apply()
+                    if (pkg.isNotBlank()) {
+                        if (adbConnected) {
+                            scope.launch {
+                                adbClient.launchAppInBackground(pkg, context.packageName)
+                                onToast("已切换并在后台唤醒 $name")
+                            }
+                        } else if (MediaNotificationStore.controlMediaSessionForPackage(context, pkg, KeyEvent.KEYCODE_MEDIA_PLAY)) {
+                            isMusicPlaying = true
+                            onToast("已直接切换到 $name 播放")
+                        } else {
+                            val launch = context.packageManager.getLaunchIntentForPackage(pkg)
+                            if (launch != null) {
+                                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                runCatching { context.startActivity(launch) }
+                                onToast("已打开 $name")
+                            } else onToast("已切换音源为 $name")
+                        }
+                    } else onToast("已切换音源为 $name")
+                },
+                onPrev = { sendMediaKeySmart(KeyEvent.KEYCODE_MEDIA_PREVIOUS) },
+                onPlayPause = {
+                    isMusicPlaying = !isMusicPlaying
+                    sendMediaKeySmart(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+                },
+                onNext = { sendMediaKeySmart(KeyEvent.KEYCODE_MEDIA_NEXT) },
+                onVolumeStep = { deltaPct ->
+                    val next = (volumePercent + deltaPct).coerceIn(0, 100)
+                    volumePercent = next
+                    onSetVolumePercent(next)
+                },
+                onVolumeSet = { targetPct ->
+                    volumePercent = targetPct.coerceIn(0, 100)
+                    onSetVolumePercent(volumePercent)
+                },
+                onSeekTo = { posMs -> MediaNotificationStore.seekActiveMediaSession(context, posMs) },
+                onDismiss = { showMusicDetailOverlay = false }
+            )
+        }
+
         if (showUiStylePicker) {
             UiStylePickerOverlay(
                 currentStyle = uiStyle,
@@ -2461,6 +2565,7 @@ private fun FreeSwapCard(
     onDragStart: (Int) -> Unit,
     onDragMove: (Int, Offset) -> Unit,
     onDragFinish: (Int) -> Unit,
+    dragEnabled: Boolean = true,
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit
 ) {
@@ -2499,30 +2604,34 @@ private fun FreeSwapCard(
                     else -> Modifier
                 }
             )
-            .pointerInput(slotIndex) {
-                detectDragGesturesAfterLongPress(
-                    onDragStart = {
-                        dragging = true
-                        dragOffset = Offset.Zero
-                        onDragStart(slotIndex)
-                    },
-                    onDrag = { change, dragAmount ->
-                        change.consume()
-                        dragOffset += dragAmount
-                        onDragMove(slotIndex, myCenter + dragOffset)
-                    },
-                    onDragEnd = {
-                        onDragFinish(slotIndex)
-                        dragging = false
-                        dragOffset = Offset.Zero
-                    },
-                    onDragCancel = {
-                        onDragFinish(-1)
-                        dragging = false
-                        dragOffset = Offset.Zero
+            .then(
+                if (dragEnabled) {
+                    Modifier.pointerInput(slotIndex) {
+                        detectDragGesturesAfterLongPress(
+                            onDragStart = {
+                                dragging = true
+                                dragOffset = Offset.Zero
+                                onDragStart(slotIndex)
+                            },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                dragOffset += dragAmount
+                                onDragMove(slotIndex, myCenter + dragOffset)
+                            },
+                            onDragEnd = {
+                                onDragFinish(slotIndex)
+                                dragging = false
+                                dragOffset = Offset.Zero
+                            },
+                            onDragCancel = {
+                                onDragFinish(-1)
+                                dragging = false
+                                dragOffset = Offset.Zero
+                            }
+                        )
                     }
-                )
-            },
+                } else Modifier
+            ),
         content = content
     )
 }
@@ -2554,6 +2663,7 @@ private fun HomeScreenV9(
     onMediaNext: () -> Unit,
     onVolumeStep: (Int) -> Unit,
     onVolumeSet: (Int) -> Unit,
+    onExpandMusicDetail: () -> Unit = {},
     onSetDriverHeat: (Int) -> Unit,
     onTrunkDirect: (Int) -> Unit,
     onRunScene: (String) -> Unit,
@@ -2595,6 +2705,7 @@ private fun HomeScreenV9(
     val slotBounds = remember { mutableStateMapOf<Int, Rect>() }
     var draggingSlotIdx by remember { mutableStateOf(-1) }
     var hoveredTargetIdx by remember { mutableStateOf(-1) }
+    var mediaPickerOpen by remember { mutableStateOf(false) }
 
     val renderCardById: @Composable (String) -> Unit = { cardId ->
         when (cardId) {
@@ -2671,6 +2782,8 @@ private fun HomeScreenV9(
                 onNext = onMediaNext,
                 onVolumeStep = onVolumeStep,
                 onVolumeSet = onVolumeSet,
+                onPickerOpenChange = { mediaPickerOpen = it },
+                onExpandDetail = onExpandMusicDetail,
                 modifier = Modifier.fillMaxSize()
             )
 
@@ -2858,6 +2971,7 @@ private fun HomeScreenV9(
                 draggingSlotIdx = -1
                 hoveredTargetIdx = -1
             },
+            dragEnabled = !(cardId == "media" && mediaPickerOpen),
             modifier = mod
         ) {
             renderCardById(cardId)
@@ -3398,33 +3512,6 @@ private fun ControlScreen(
                                     if (ok) "副驾座椅记忆：已发送位置${idx + 1}" else "副驾座椅记忆：未响应（请确认在P挡/原厂支持）",
                                     android.widget.Toast.LENGTH_SHORT
                                 ).show()
-                            }
-                            "air_circ" -> ControlTile(
-                                title = "空调内外循环",
-                                state = if (snapshot.recirculationOn) "当前：内循环（点切外循环）" else "当前：外循环（点切内循环）",
-                                active = snapshot.recirculationOn,
-                                ui = ui,
-                                modifier = Modifier.fillMaxWidth().height(68.dp)
-                            ) {
-                                val n = !snapshot.recirculationOn
-                                val ok = onBridge.setAirCirculation(n)
-                                onUpdate(snapshot.copy(recirculationOn = n))
-                                android.widget.Toast.makeText(
-                                    context,
-                                    if (ok) "空调循环：已切换为${if (n) "内循环" else "外循环"}" else "空调循环：指令未响应（可能需空调开启状态）",
-                                    android.widget.Toast.LENGTH_SHORT
-                                ).show()
-                            }
-                            "rear_defrost" -> ControlTile(
-                                title = "后挡风除霜",
-                                state = if (snapshot.rearDefrostOn) "已开启" else "已关闭",
-                                active = snapshot.rearDefrostOn,
-                                ui = ui,
-                                modifier = Modifier.fillMaxWidth().height(68.dp)
-                            ) {
-                                val n = !snapshot.rearDefrostOn
-                                onBridge.setToggle(CarProperties.DEFROST_REAR, 0, if (n) 1 else 0)
-                                onUpdate(snapshot.copy(rearDefrostOn = n))
                             }
                             "hdc" -> ControlTile(
                                 title = "陡坡缓降",

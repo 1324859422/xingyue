@@ -39,7 +39,11 @@ data class VehicleSnapshot(
     val wiperServiceOn: Boolean = false,
     val trunkState: Int = CarProperties.TRUNK_STATE_UNKNOWN,
     val trunkOpen: Boolean = false,
-    val doorOpen: Boolean = false
+    val doorOpen: Boolean = false,
+    val tpmsFlBar: Float? = null,
+    val tpmsFrBar: Float? = null,
+    val tpmsRlBar: Float? = null,
+    val tpmsRrBar: Float? = null
 )
 
 /**
@@ -170,6 +174,14 @@ class VehicleBridge(private val context: Context) {
                 else -> fallback
             }
         }
+    }
+
+    /** 仅读取方向盘转角单传感器（耗时 <0.3ms），供方向盘/前轮动态建模 30Hz 零延迟实时渲染 */
+    fun readUltraFastSteeringDeg(): Float? {
+        val car = glyCar
+        if (car == null || !car.isConnected) return null
+        return safeSensor(car, SENSOR_STEERING_CAND, -15f, 15f)
+            ?.let { Math.toDegrees(it.toDouble()).toFloat() }
     }
 
     /**

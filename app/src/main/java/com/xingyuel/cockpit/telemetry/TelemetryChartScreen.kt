@@ -25,6 +25,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.text.SimpleDateFormat
@@ -39,6 +40,7 @@ import kotlin.math.abs
  */
 private enum class CardRangeMode(val label: String) {
     LIVE("实时"),
+    DAYS_1("近1天"),
     DAYS_3("近3天"),
     DAYS_7("近7天")
 }
@@ -202,6 +204,7 @@ fun TelemetryChartScreen(
     }
     val defaultCardMode = when {
         showRoundOnly -> CardRangeMode.LIVE
+        retentionDays <= 1 -> CardRangeMode.DAYS_1
         retentionDays >= 7 -> CardRangeMode.DAYS_7
         else -> CardRangeMode.DAYS_3
     }
@@ -222,35 +225,44 @@ fun TelemetryChartScreen(
             .clip(RoundedCornerShape(18.dp))
             .background(bgPanel)
             .border(1.dp, border, RoundedCornerShape(18.dp))
+            .verticalScroll(rememberScrollState())
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // 顶栏：标题 + 分图/叠加切换 + 折叠全部 + 本回合/留1-3-7天 + 行程报告
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column {
+        // 顶栏：标题与控制栏分两行紧凑排布，绝不挤压右侧「该段报告 / 清空」按钮，并随页面整体上滑
+        Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Text(
                     if (showRoundOnly) "车辆数据曲线（点卡片标题可折叠）"
                     else if (selectedTrip != null) "历史回放 · ${selectedTrip.detailLabel}"
                     else "历史曲线 · 近 ${retentionDays} 天全部行程",
                     color = textPrimary,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp
+                    fontSize = 13.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
                 Text(
                     if (showRoundOnly) {
-                        "本回合临时记录 ${roundSamples.size} 条 · 下电或下次点火自动清零"
+                        "本回合 ${roundSamples.size} 条"
                     } else {
-                        "永久历史 ${samples.size} 点（共 ${historyTrips.size} 段行程）· 约 ${storageKb}KB · 超 ${retentionDays} 天自动清理"
+                        "历史 ${samples.size} 点 · ${historyTrips.size} 段 · ${storageKb}KB"
                     },
                     color = textSecondary,
-                    fontSize = 10.sp
+                    fontSize = 10.sp,
+                    maxLines = 1
                 )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
@@ -455,7 +467,7 @@ fun TelemetryChartScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f)
+                    .height(220.dp)
                     .clip(RoundedCornerShape(14.dp))
                     .background(bgCard)
                     .border(1.dp, border, RoundedCornerShape(14.dp)),
@@ -472,7 +484,7 @@ fun TelemetryChartScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f)
+                    .height(220.dp)
                     .clip(RoundedCornerShape(14.dp))
                     .background(bgCard)
                     .border(1.dp, border, RoundedCornerShape(14.dp)),
@@ -486,10 +498,7 @@ fun TelemetryChartScreen(
             val leftMetrics = activeList.filterIndexed { idx, _ -> idx % 2 == 0 }
             val rightMetrics = activeList.filterIndexed { idx, _ -> idx % 2 == 1 }
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .verticalScroll(rememberScrollState()),
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.Top
             ) {
@@ -504,6 +513,10 @@ fun TelemetryChartScreen(
                         val cardRaw = when (overrideMode) {
                             null -> activeRawSamples
                             CardRangeMode.LIVE -> roundSamples
+                            CardRangeMode.DAYS_1 -> {
+                                val cutoff = System.currentTimeMillis() - 1L * 86_400_000L
+                                samples.filter { it.ts >= cutoff }
+                            }
                             CardRangeMode.DAYS_3 -> {
                                 val cutoff = System.currentTimeMillis() - 3L * 86_400_000L
                                 samples.filter { it.ts >= cutoff }
@@ -544,6 +557,10 @@ fun TelemetryChartScreen(
                         val cardRaw = when (overrideMode) {
                             null -> activeRawSamples
                             CardRangeMode.LIVE -> roundSamples
+                            CardRangeMode.DAYS_1 -> {
+                                val cutoff = System.currentTimeMillis() - 1L * 86_400_000L
+                                samples.filter { it.ts >= cutoff }
+                            }
                             CardRangeMode.DAYS_3 -> {
                                 val cutoff = System.currentTimeMillis() - 3L * 86_400_000L
                                 samples.filter { it.ts >= cutoff }
@@ -585,8 +602,7 @@ fun TelemetryChartScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f)
-                    .heightIn(min = 240.dp)
+                    .height(330.dp)
                     .clip(RoundedCornerShape(14.dp))
                     .background(bgCard)
                     .border(1.dp, border, RoundedCornerShape(14.dp))

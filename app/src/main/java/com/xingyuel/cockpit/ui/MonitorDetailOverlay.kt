@@ -1,5 +1,6 @@
 package com.xingyuel.cockpit.ui
 
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -171,7 +172,7 @@ fun MonitorDetailOverlay(
                         MonitorDetailKind.TEMP -> TempDynamicModel(snapshot, primaryGlow, secondaryGlow, palette)
                         MonitorDetailKind.FUEL -> FuelDynamicModel(snapshot, isKawaii, primaryGlow, wavePhase, palette)
                         MonitorDetailKind.OIL_FUEL -> OilFuelDynamicModel(snapshot, primaryGlow, secondaryGlow, palette)
-                        MonitorDetailKind.TPMS -> TpmsChassisModel(simDriving, isKawaii, primaryGlow, palette)
+                        MonitorDetailKind.TPMS -> TpmsChassisModel(snapshot, simDriving, isKawaii, primaryGlow, palette)
                     }
                 }
 
@@ -476,11 +477,17 @@ private fun SteeringDynamicModel(
     secondaryGlow: Color,
     palette: CockpitPalette
 ) {
-    val deg = snapshot.steeringAngleRaw ?: 0f
+    val rawDeg = snapshot.steeringAngleRaw ?: 0f
+    // 45ms 极速线性插值：配合 30Hz 传感器采样，让方向盘和下方双前轮以 60fps 紧贴手部丝滑转动
+    val deg by animateFloatAsState(
+        targetValue = rawDeg,
+        animationSpec = tween(durationMillis = 45, easing = LinearEasing),
+        label = "steering_smooth_deg"
+    )
     val statusStr = when {
-        abs(deg) < 5f -> "已回正 0°"
-        deg > 0f -> "向左打 ${deg.toInt()}°"
-        else -> "向右打 ${abs(deg).toInt()}°"
+        abs(rawDeg) < 5f -> "已回正 0°"
+        rawDeg > 0f -> "向左打 ${rawDeg.toInt()}°"
+        else -> "向右打 ${abs(rawDeg).toInt()}°"
     }
     val wheelPivot = (-deg / 14f).coerceIn(-35f, 35f)
 
@@ -653,82 +660,337 @@ private fun OilFuelDynamicModel(snapshot: VehicleSnapshot, primaryGlow: Color, s
     }
 }
 
-@Composable
-private fun TpmsChassisModel(simDriving: Boolean, isKawaii: Boolean, primaryGlow: Color, palette: CockpitPalette) {
-    val fl = if (simDriving) "2.4 bar" else "--"
-    val fr = if (simDriving) "2.4 bar" else "--"
-    val rl = if (simDriving) "2.5 bar" else "--"
-    val rr = if (simDriving) "2.5 bar" else "--"
-    val tireColor = if (simDriving) Color(0xFF28A745) else palette.modalTextSecondary
+private data class TpmsWheelStyle(
+    val color: Color,
+    val glowColor: Color,
+    val statusLabel: String,
+    val fillFrac: Float
+)
 
-    Column(modifier = Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.SpaceBetween) {
-        Text(
-            if (simDriving) "四轮胎压底盘建模（模拟正常）" else "四轮胎压底盘建模（待实车 TPMS 接入）",
-            color = palette.modalTextSecondary,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Bold
+/**
+ * 根据单轮真实胎压（bar）动态计算颜色色相、深浅浓度、外发光与填充深度：
+ * - <1.90 bar：深红严重低压预警
+ * - 1.90~2.19 bar：暖橙/琥珀偏低渐变（越低越深）
+ * - 2.20~2.65 bar：健康翡翠绿渐变（2.2 浅薄荷绿 -> 2.4 标准翠绿 -> 2.65 饱满深绿）
+ * - 2.66~2.89 bar：偏高靛紫提示
+ * - >=2.90 bar：深玫红过压预警
+ */
+private fun resolveTpmsWheelStyle(bar: Float?, fallbackMuted: Color): TpmsWheelStyle {
+    if (bar == null || bar <= 0f) {
+        return TpmsWheelStyle(
+            color = fallbackMuted,
+            glowColor = fallbackMuted.copy(alpha = 0.14f),
+            statusLabel = "待接入",
+            fillFrac = 0.18f
         )
-        Row(
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(42.dp), horizontalAlignment = Alignment.End) {
-                TpmsWheelPill("左前 FL", fl, tireColor, palette)
-                TpmsWheelPill("左后 RL", rl, tireColor, palette)
-            }
-            // 中央星越L俯视底盘线框
-            Canvas(modifier = Modifier.width(86.dp).height(172.dp)) {
-                drawRoundRect(
-                    color = primaryGlow.copy(alpha = if (isKawaii) 0.22f else 0.14f),
-                    topLeft = Offset(10.dp.toPx(), 6.dp.toPx()),
-                    size = Size(size.width - 20.dp.toPx(), size.height - 12.dp.toPx()),
-                    cornerRadius = CornerRadius(24.dp.toPx(), 24.dp.toPx())
-                )
-                drawRoundRect(
-                    color = primaryGlow,
-                    topLeft = Offset(10.dp.toPx(), 6.dp.toPx()),
-                    size = Size(size.width - 20.dp.toPx(), size.height - 12.dp.toPx()),
-                    cornerRadius = CornerRadius(24.dp.toPx(), 24.dp.toPx()),
-                    style = Stroke(width = 2.5.dp.toPx())
-                )
-                // 4只轮胎方块
-                val tires = listOf(
-                    Offset(0f, 24.dp.toPx()),
-                    Offset(size.width - 10.dp.toPx(), 24.dp.toPx()),
-                    Offset(0f, size.height - 58.dp.toPx()),
-                    Offset(size.width - 10.dp.toPx(), size.height - 58.dp.toPx())
-                )
-                tires.forEach { pt ->
-                    drawRoundRect(
-                        color = tireColor,
-                        topLeft = pt,
-                        size = Size(10.dp.toPx(), 34.dp.toPx()),
-                        cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
-                    )
-                }
-            }
-            Column(verticalArrangement = Arrangement.spacedBy(42.dp), horizontalAlignment = Alignment.Start) {
-                TpmsWheelPill("右前 FR", fr, tireColor, palette)
-                TpmsWheelPill("右后 RR", rr, tireColor, palette)
-            }
+    }
+    val fill = ((bar - 1.4f) / 1.8f).coerceIn(0.18f, 1.0f)
+    return when {
+        bar < 1.90f -> TpmsWheelStyle(
+            color = Color(0xFFDC2626),
+            glowColor = Color(0x55DC2626),
+            statusLabel = "严重偏低",
+            fillFrac = fill
+        )
+        bar < 2.20f -> {
+            // 1.90 -> 深橙红 #EA580C，2.19 -> 暖琥珀 #F59E0B
+            val t = ((bar - 1.90f) / 0.30f).coerceIn(0f, 1f)
+            val col = Color(
+                red = 0.92f + 0.04f * t,
+                green = 0.35f + 0.27f * t,
+                blue = 0.05f + 0.02f * t
+            )
+            TpmsWheelStyle(col, col.copy(alpha = 0.36f), "略偏低", fill)
         }
-        Text("标准胎压范围：2.3 ~ 2.5 bar", color = palette.modalTextSecondary, fontSize = 10.5.sp)
+        bar <= 2.65f -> {
+            // 2.20 浅翠绿 -> 2.40 标准绿 -> 2.65 深翡翠绿（胎压越高色泽越饱满深邃）
+            val t = ((bar - 2.20f) / 0.45f).coerceIn(0f, 1f)
+            val col = Color(
+                red = 0.22f - 0.18f * t,
+                green = 0.84f - 0.24f * t,
+                blue = 0.58f - 0.18f * t
+            )
+            TpmsWheelStyle(col, col.copy(alpha = 0.26f + 0.14f * t), "正常", fill)
+        }
+        bar < 2.90f -> {
+            val t = ((bar - 2.65f) / 0.25f).coerceIn(0f, 1f)
+            val col = Color(
+                red = 0.48f + 0.18f * t,
+                green = 0.34f - 0.12f * t,
+                blue = 0.96f - 0.10f * t
+            )
+            TpmsWheelStyle(col, col.copy(alpha = 0.38f), "略偏高", fill)
+        }
+        else -> TpmsWheelStyle(
+            color = Color(0xFFE11D48),
+            glowColor = Color(0x55E11D48),
+            statusLabel = "过压预警",
+            fillFrac = 1.0f
+        )
     }
 }
 
 @Composable
-private fun TpmsWheelPill(name: String, valText: String, color: Color, palette: CockpitPalette) {
+private fun TpmsChassisModel(
+    snapshot: VehicleSnapshot,
+    simDriving: Boolean,
+    isKawaii: Boolean,
+    primaryGlow: Color,
+    palette: CockpitPalette
+) {
+    // 优先读取实车四轮胎压；试驾模拟模式下展示微差健康胎压以直观呈现颜色深浅层次
+    val flBar = snapshot.tpmsFlBar ?: if (simDriving) 2.32f else null
+    val frBar = snapshot.tpmsFrBar ?: if (simDriving) 2.40f else null
+    val rlBar = snapshot.tpmsRlBar ?: if (simDriving) 2.52f else null
+    val rrBar = snapshot.tpmsRrBar ?: if (simDriving) 2.48f else null
+
+    val muted = palette.modalTextSecondary
+    val flStyle = resolveTpmsWheelStyle(flBar, muted)
+    val frStyle = resolveTpmsWheelStyle(frBar, muted)
+    val rlStyle = resolveTpmsWheelStyle(rlBar, muted)
+    val rrStyle = resolveTpmsWheelStyle(rrBar, muted)
+    val hasReal = snapshot.tpmsFlBar != null || snapshot.tpmsFrBar != null || snapshot.tpmsRlBar != null || snapshot.tpmsRrBar != null
+
+    Column(
+        modifier = Modifier.fillMaxSize(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            when {
+                hasReal -> "四轮胎压实时底盘建模（按胎压动态变色）"
+                simDriving -> "四轮胎压底盘建模（模拟动态色深演示）"
+                else -> "四轮胎压底盘建模（待实车 TPMS 接入）"
+            },
+            color = palette.modalTextSecondary,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold
+        )
+
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(26.dp), horizontalAlignment = Alignment.End) {
+                TpmsWheelPill("左前 FL", flBar, flStyle, palette)
+                TpmsWheelPill("左后 RL", rlBar, rlStyle, palette)
+            }
+
+            // 中央星越L SUV 俯视立体底盘建模 + 四轮独立胎压色深渲染
+            Canvas(modifier = Modifier.width(108.dp).height(184.dp)) {
+                val cx = size.width / 2f
+                val bodyLeft = 20.dp.toPx()
+                val bodyW = size.width - 40.dp.toPx()
+                val bodyTop = 8.dp.toPx()
+                val bodyH = size.height - 16.dp.toPx()
+
+                // 前后车桥 + 中央传动轴骨架
+                val frontAxleY = bodyTop + 36.dp.toPx()
+                val rearAxleY = bodyTop + bodyH - 36.dp.toPx()
+                drawLine(
+                    color = palette.modalTextSecondary.copy(alpha = 0.35f),
+                    start = Offset(12.dp.toPx(), frontAxleY),
+                    end = Offset(size.width - 12.dp.toPx(), frontAxleY),
+                    strokeWidth = 3.5.dp.toPx(),
+                    cap = StrokeCap.Round
+                )
+                drawLine(
+                    color = palette.modalTextSecondary.copy(alpha = 0.35f),
+                    start = Offset(12.dp.toPx(), rearAxleY),
+                    end = Offset(size.width - 12.dp.toPx(), rearAxleY),
+                    strokeWidth = 3.5.dp.toPx(),
+                    cap = StrokeCap.Round
+                )
+                drawLine(
+                    color = primaryGlow.copy(alpha = 0.35f),
+                    start = Offset(cx, frontAxleY),
+                    end = Offset(cx, rearAxleY),
+                    strokeWidth = 3.dp.toPx(),
+                    cap = StrokeCap.Round
+                )
+
+                // SUV 车身轮廓填充与高亮描边
+                drawRoundRect(
+                    brush = Brush.verticalGradient(
+                        listOf(
+                            primaryGlow.copy(alpha = if (isKawaii) 0.26f else 0.18f),
+                            primaryGlow.copy(alpha = 0.08f),
+                            primaryGlow.copy(alpha = if (isKawaii) 0.22f else 0.14f)
+                        )
+                    ),
+                    topLeft = Offset(bodyLeft, bodyTop),
+                    size = Size(bodyW, bodyH),
+                    cornerRadius = CornerRadius(24.dp.toPx(), 24.dp.toPx())
+                )
+                drawRoundRect(
+                    color = primaryGlow.copy(alpha = 0.85f),
+                    topLeft = Offset(bodyLeft, bodyTop),
+                    size = Size(bodyW, bodyH),
+                    cornerRadius = CornerRadius(24.dp.toPx(), 24.dp.toPx()),
+                    style = Stroke(width = 2.dp.toPx())
+                )
+
+                // 前风挡玻璃 + 全景天窗 + 后风挡层次细节
+                drawRoundRect(
+                    color = primaryGlow.copy(alpha = 0.24f),
+                    topLeft = Offset(bodyLeft + 8.dp.toPx(), bodyTop + 28.dp.toPx()),
+                    size = Size(bodyW - 16.dp.toPx(), 26.dp.toPx()),
+                    cornerRadius = CornerRadius(10.dp.toPx(), 10.dp.toPx())
+                )
+                drawRoundRect(
+                    color = primaryGlow.copy(alpha = 0.15f),
+                    topLeft = Offset(bodyLeft + 10.dp.toPx(), bodyTop + 62.dp.toPx()),
+                    size = Size(bodyW - 20.dp.toPx(), 54.dp.toPx()),
+                    cornerRadius = CornerRadius(9.dp.toPx(), 9.dp.toPx())
+                )
+                drawRoundRect(
+                    color = primaryGlow.copy(alpha = 0.22f),
+                    topLeft = Offset(bodyLeft + 10.dp.toPx(), bodyTop + bodyH - 36.dp.toPx()),
+                    size = Size(bodyW - 20.dp.toPx(), 18.dp.toPx()),
+                    cornerRadius = CornerRadius(7.dp.toPx(), 7.dp.toPx())
+                )
+
+                // 四只独立立体轮胎（带外发光 + 内部按胎压高度/深浅填充 + 胎纹横线）
+                val tireW = 16.dp.toPx()
+                val tireH = 40.dp.toPx()
+                val wheelSpecs = listOf(
+                    Triple(Offset(2.dp.toPx(), frontAxleY - tireH / 2f), flStyle, true),
+                    Triple(Offset(size.width - tireW - 2.dp.toPx(), frontAxleY - tireH / 2f), frStyle, false),
+                    Triple(Offset(2.dp.toPx(), rearAxleY - tireH / 2f), rlStyle, true),
+                    Triple(Offset(size.width - tireW - 2.dp.toPx(), rearAxleY - tireH / 2f), rrStyle, false)
+                )
+                wheelSpecs.forEach { (pt, st, _) ->
+                    // 胎压外发光光晕
+                    drawRoundRect(
+                        color = st.glowColor,
+                        topLeft = Offset(pt.x - 3.dp.toPx(), pt.y - 3.dp.toPx()),
+                        size = Size(tireW + 6.dp.toPx(), tireH + 6.dp.toPx()),
+                        cornerRadius = CornerRadius(7.dp.toPx(), 7.dp.toPx())
+                    )
+                    // 轮胎暗色外壳
+                    drawRoundRect(
+                        color = Color(0xFF1E2430),
+                        topLeft = pt,
+                        size = Size(tireW, tireH),
+                        cornerRadius = CornerRadius(5.dp.toPx(), 5.dp.toPx())
+                    )
+                    // 内部胎压色深液位（自下而上按胎压值填充）
+                    val innerPad = 2.dp.toPx()
+                    val innerH = (tireH - innerPad * 2f) * st.fillFrac
+                    drawRoundRect(
+                        brush = Brush.verticalGradient(
+                            listOf(st.color.copy(alpha = 0.96f), st.color.copy(alpha = 0.68f))
+                        ),
+                        topLeft = Offset(pt.x + innerPad, pt.y + tireH - innerPad - innerH),
+                        size = Size(tireW - innerPad * 2f, innerH),
+                        cornerRadius = CornerRadius(3.5.dp.toPx(), 3.5.dp.toPx())
+                    )
+                    // 轮胎外边框（高对比状态色）
+                    drawRoundRect(
+                        color = st.color,
+                        topLeft = pt,
+                        size = Size(tireW, tireH),
+                        cornerRadius = CornerRadius(5.dp.toPx(), 5.dp.toPx()),
+                        style = Stroke(width = 1.6.dp.toPx())
+                    )
+                    // 三道精致胎纹横线
+                    for (rib in 1..3) {
+                        val ry = pt.y + tireH * (rib / 4f)
+                        drawLine(
+                            color = Color.White.copy(alpha = 0.30f),
+                            start = Offset(pt.x + 3.dp.toPx(), ry),
+                            end = Offset(pt.x + tireW - 3.dp.toPx(), ry),
+                            strokeWidth = 1.dp.toPx()
+                        )
+                    }
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(26.dp), horizontalAlignment = Alignment.Start) {
+                TpmsWheelPill("右前 FR", frBar, frStyle, palette)
+                TpmsWheelPill("右后 RR", rrBar, rrStyle, palette)
+            }
+        }
+
+        // 底部胎压色阶图例条
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(palette.bgCard)
+                .padding(horizontal = 8.dp, vertical = 5.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            listOf(
+                Color(0xFFDC2626) to "<1.9 低压",
+                Color(0xFFF59E0B) to "2.0~2.2 偏低",
+                Color(0xFF10B981) to "2.2~2.6 正常",
+                Color(0xFF8B5CF6) to ">2.6 偏高"
+            ).forEach { (dotCol, txt) ->
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(dotCol))
+                    Text(txt, color = palette.modalTextSecondary, fontSize = 9.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TpmsWheelPill(name: String, bar: Float?, style: TpmsWheelStyle, palette: CockpitPalette) {
     Column(
         modifier = Modifier
+            .widthIn(min = 84.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(palette.bgCard)
-            .border(1.dp, color.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
+            .border(1.2.dp, style.color.copy(alpha = 0.65f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 9.dp, vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(3.dp)
     ) {
-        Text(name, color = palette.modalTextSecondary, fontSize = 9.5.sp)
-        Text(valText, color = color, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(name, color = palette.modalTextSecondary, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold)
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(style.color.copy(alpha = 0.18f))
+                    .padding(horizontal = 4.dp, vertical = 1.dp)
+            ) {
+                Text(style.statusLabel, color = style.color, fontSize = 8.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+        Text(
+            text = bar?.let { String.format("%.2f bar", it) } ?: "--",
+            color = style.color,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.ExtraBold
+        )
+        // 迷你胎压色深进度条
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(3.5.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background(style.color.copy(alpha = 0.16f))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(style.fillFrac)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(style.color)
+            )
+        }
     }
 }
 

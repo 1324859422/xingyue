@@ -37,6 +37,30 @@ object ClusterSkinCatalog {
 
     val builtInSkins: List<ClusterSkin> = listOf(
         ClusterSkin(
+            id = "pop_art_dual",
+            title = "炫彩双圆 · 歌词表盘",
+            subtitle = "撞色动态过场 + 精细双圆指针 + 居中歌词（不挡原厂）",
+            style = ClusterLayoutStyle.POINTER_DIAL,
+            bgStart = Color(0xFFFFFBEB),
+            bgEnd = Color(0xFFFDF2F8),
+            accent = Color(0xFFF59E0B),
+            secondary = Color(0xFFEC4899),
+            textPrimary = Color(0xFF1F2937),
+            textSecondary = Color(0xFF6B7280)
+        ),
+        ClusterSkin(
+            id = "mecha_gundam_hud",
+            title = "机甲蓝白 · 律动声浪",
+            subtitle = "机甲斜切开场 + 左右能量条 + 歌词声浪（不挡原厂）",
+            style = ClusterLayoutStyle.MECHA_WHITE,
+            bgStart = Color(0xFFF8FAFC),
+            bgEnd = Color(0xFFE0F2FE),
+            accent = Color(0xFF0284C7),
+            secondary = Color(0xFF2563EB),
+            textPrimary = Color(0xFF0F172A),
+            textSecondary = Color(0xFF475569)
+        ),
+        ClusterSkin(
             id = "cyber_step_dark",
             title = "阶梯赛博黑",
             subtitle = "深黑底 + 银白/竞速红 · 不刺眼",

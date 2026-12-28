@@ -507,6 +507,8 @@ fun RedesignedMediaCard(
     onNext: () -> Unit,
     onVolumeStep: (deltaPercent: Int) -> Unit,
     onVolumeSet: (targetPercent: Int) -> Unit,
+    onPickerOpenChange: (Boolean) -> Unit = {},
+    onExpandDetail: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     // 纯卡内切换面板（彻底弃用 DropdownMenu，避免车机 Android 9 弹窗无响应）
@@ -519,10 +521,22 @@ fun RedesignedMediaCard(
     val progressFrac = if (nowPlaying.durationMs > 0L) {
         (nowPlaying.positionMs.toFloat() / nowPlaying.durationMs.toFloat()).coerceIn(0f, 1f)
     } else if (isPlaying) 0.35f else 0f
+    // 针对深色/彩色音乐卡片（白字模式）统一采用深色半透明磨砂底，彻底杜绝白字配浅白底冲突
+    val isLightMediaText = palette.mediaTextPrimary == Color.White
+    val mediaChipBg = if (isLightMediaText) Color.Black.copy(alpha = 0.28f) else palette.mediaBtnBg
+    val mediaPanelBg = if (isLightMediaText) Color.Black.copy(alpha = 0.24f) else palette.mediaBtnBg.copy(alpha = 0.90f)
+    val mediaBtnSurface = if (isLightMediaText) Color.Black.copy(alpha = 0.26f) else palette.mediaBtnBg
+    val mediaOutline = if (isLightMediaText) Color.White.copy(alpha = 0.28f) else palette.border.copy(alpha = 0.65f)
+    val mediaTrackBg = if (isLightMediaText) Color.Black.copy(alpha = 0.28f) else palette.mediaBtnBg
+
+    LaunchedEffect(sourcePickerOpen) {
+        onPickerOpenChange(sourcePickerOpen)
+    }
 
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .heightIn(min = 196.dp)
             .clip(RoundedCornerShape(palette.cardCornerDp.dp))
             .background(palette.mediaCardBrush)
             .border(1.dp, palette.border, RoundedCornerShape(palette.cardCornerDp.dp))
@@ -548,11 +562,11 @@ fun RedesignedMediaCard(
                         .clip(RoundedCornerShape(999.dp))
                         .background(
                             if (sourcePickerOpen) palette.accent
-                            else palette.mediaBtnBg.copy(alpha = 0.85f)
+                            else mediaChipBg
                         )
                         .border(
                             1.dp,
-                            if (sourcePickerOpen) palette.accent else palette.border.copy(alpha = 0.6f),
+                            if (sourcePickerOpen) palette.accent else mediaOutline,
                             RoundedCornerShape(999.dp)
                         )
                         .bubbleClickable { sourcePickerOpen = !sourcePickerOpen }
@@ -575,10 +589,8 @@ fun RedesignedMediaCard(
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(999.dp))
-                        .background(
-                            if (isPlaying) palette.accent.copy(alpha = 0.18f)
-                            else palette.mediaBtnBg.copy(alpha = 0.5f)
-                        )
+                        .background(mediaChipBg)
+                        .border(1.dp, mediaOutline.copy(alpha = 0.7f), RoundedCornerShape(999.dp))
                         .padding(horizontal = 8.dp, vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -610,11 +622,8 @@ fun RedesignedMediaCard(
                         .weight(1f)
                         .padding(top = 6.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(
-                            if (palette.style == CockpitUiStyle.AURORA) Color.Black.copy(alpha = 0.45f)
-                            else palette.mediaBtnBg.copy(alpha = 0.45f)
-                        )
-                        .border(1.dp, palette.border.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                        .background(mediaPanelBg)
+                        .border(1.dp, mediaOutline, RoundedCornerShape(12.dp))
                         .verticalScroll(rememberScrollState())
                         .padding(6.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -668,11 +677,13 @@ fun RedesignedMediaCard(
                     }
                 }
             } else {
-                // ===== 精致唱片封面 + 歌名 + 双行高亮歌词 + 进度条 =====
+                // ===== 精致唱片封面 + 歌名 + 双行高亮歌词 + 进度条（点击居中平滑展开大屏歌词浮层） =====
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { onExpandDetail() }
                         .padding(vertical = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
@@ -732,10 +743,7 @@ fun RedesignedMediaCard(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
-                            .background(
-                                if (palette.style == CockpitUiStyle.AURORA) Color.Black.copy(alpha = 0.38f)
-                                else palette.mediaBtnBg.copy(alpha = 0.48f)
-                            )
+                            .background(mediaPanelBg)
                             .padding(horizontal = 9.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -772,7 +780,7 @@ fun RedesignedMediaCard(
                             .fillMaxWidth()
                             .height(3.dp)
                             .clip(RoundedCornerShape(999.dp))
-                            .background(palette.mediaBtnBg.copy(alpha = 0.6f))
+                            .background(mediaTrackBg)
                     ) {
                         Box(
                             modifier = Modifier
@@ -796,8 +804,8 @@ fun RedesignedMediaCard(
                             .weight(1f)
                             .height(36.dp)
                             .clip(RoundedCornerShape(999.dp))
-                            .background(palette.mediaBtnBg.copy(alpha = 0.72f))
-                            .border(1.dp, palette.border.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+                            .background(mediaBtnSurface)
+                            .border(1.dp, mediaOutline, RoundedCornerShape(999.dp))
                             .bubbleClickable { onPrev() },
                         contentAlignment = Alignment.Center
                     ) {
@@ -823,8 +831,8 @@ fun RedesignedMediaCard(
                             .weight(1f)
                             .height(36.dp)
                             .clip(RoundedCornerShape(999.dp))
-                            .background(palette.mediaBtnBg.copy(alpha = 0.72f))
-                            .border(1.dp, palette.border.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+                            .background(mediaBtnSurface)
+                            .border(1.dp, mediaOutline, RoundedCornerShape(999.dp))
                             .bubbleClickable { onNext() },
                         contentAlignment = Alignment.Center
                     ) {
@@ -841,8 +849,8 @@ fun RedesignedMediaCard(
                 .fillMaxHeight()
                 .heightIn(min = 152.dp)
                 .clip(RoundedCornerShape(16.dp))
-                .background(if (palette.style == CockpitUiStyle.AURORA) Color.Black.copy(alpha = 0.46f) else palette.mediaBtnBg.copy(alpha = 0.72f))
-                .border(1.dp, palette.border.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
+                .background(mediaPanelBg)
+                .border(1.dp, mediaOutline, RoundedCornerShape(16.dp))
                 .padding(4.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -852,7 +860,7 @@ fun RedesignedMediaCard(
                     .fillMaxWidth()
                     .height(26.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(palette.mediaBtnBg)
+                    .background(mediaBtnSurface)
                     .bubbleClickable { onVolumeStep(+7) },
                 contentAlignment = Alignment.Center
             ) {
@@ -903,7 +911,7 @@ fun RedesignedMediaCard(
                     .fillMaxWidth()
                     .height(26.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(palette.mediaBtnBg)
+                    .background(mediaBtnSurface)
                     .bubbleClickable { onVolumeStep(-7) },
                 contentAlignment = Alignment.Center
             ) {

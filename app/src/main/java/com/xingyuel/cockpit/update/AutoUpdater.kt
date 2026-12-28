@@ -105,7 +105,7 @@ object AutoUpdater {
             .firstOrNull { it.contains("https://github.com/") }
             ?.let { it.substring(it.indexOf("https://github.com/")) }
         if (!ghRaw.isNullOrBlank()) {
-            candidates.add("https://ghfast.top/$ghRaw")
+            candidates.add("https://ghproxy.net/$ghRaw")
             candidates.add("https://gh-proxy.org/$ghRaw")
             candidates.add("https://gh-proxy.com/$ghRaw")
             candidates.add(ghRaw)
@@ -162,10 +162,14 @@ object AutoUpdater {
                 val total = finalConn.contentLengthLong.coerceAtLeast(1L)
                 var downloaded = 0L
                 var lastPct = -1
+                val startDownloadMs = System.currentTimeMillis()
                 finalConn.inputStream.use { input ->
                     FileOutputStream(outFile).use { output ->
                         val buf = ByteArray(16 * 1024)
                         while (true) {
+                            if (System.currentTimeMillis() - startDownloadMs > 120_000L) {
+                                throw IllegalStateException("该通道超过 2 分钟未下完，自动切换国内通道")
+                            }
                             val n = input.read(buf)
                             if (n <= 0) break
                             output.write(buf, 0, n)

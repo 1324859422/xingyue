@@ -62,17 +62,22 @@ jobs:
           fi
           GH_RAW_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}/${ATTACH_NAME}"
           echo "GitHub Release 直链就绪: ${GH_RAW_URL}"
-          # 实测选出真正返回 200/206 的可用加速直链，绝不把 404 链接写进 version.json
-          GH_MIRROR_URL="${GH_RAW_URL}"
-          for CAND in             "https://ghfast.top/${GH_RAW_URL}"             "https://gh-proxy.org/${GH_RAW_URL}"             "https://gh-proxy.com/${GH_RAW_URL}"             "${GH_RAW_URL}"; do
+          sleep 5
+
+          # 实测选出真正返回 200/206 的可用直链，绝不把 404 写进 version.json
+          GH_VERIFIED_URL=""
+          for CAND in \
+            "https://gh-proxy.org/${GH_RAW_URL}" \
+            "https://gh-proxy.com/${GH_RAW_URL}" \
+            "https://ghproxy.net/${GH_RAW_URL}" \
+            "${GH_RAW_URL}"; do
             TEST_CODE=$(curl -sSL --max-time 15 -r 0-1023 -o /dev/null -w "%{http_code}" "$CAND" || echo "000")
             echo "探测下载通道 ${CAND} -> HTTP ${TEST_CODE}"
             if [ "$TEST_CODE" = "200" ] || [ "$TEST_CODE" = "206" ]; then
-              GH_MIRROR_URL="$CAND"
+              GH_VERIFIED_URL="$CAND"
               break
             fi
           done
-          echo "选用 GitHub 兜底直链: ${GH_MIRROR_URL}"
 
           if [ -z "$GITEE_TOKEN" ]; then
             echo "未配置 GITEE_TOKEN，跳过 Gitee 同步"
@@ -120,10 +125,12 @@ jobs:
             echo "同步 version.json (${NOTE}, ${METHOD}) -> HTTP ${VER_CODE}"
           }
 
-          # 2. 先把 GitHub 国内加速直链 + 版本号立刻同步到 Gitee version.json 保底（绝不超时断更）
-          update_version_json "${GH_MIRROR_URL}" "${GH_RAW_URL}" "gh-mirror"
+          # 2. 仓库已公开：先立刻写入 version.json（GitHub 直链主通道 + 加速代理兜底），车机秒收到更新无需等待
+          PRIMARY_GH="${GH_RAW_URL}"
+          FALLBACK_GH="${GH_VERIFIED_URL:-https://gh-proxy.org/${GH_RAW_URL}}"
+          update_version_json "${PRIMARY_GH}" "${FALLBACK_GH}" "gh-first"
 
-          # 3. 再尝试上传 APK 到 Gitee Releases，若上传成功则升级为 Gitee 国内直链
+          # 3. 再把瘦身后的 ARM 安装包上传到 Gitee Releases，传完后补上 Gitee 国内直链作为备用（国外 2 分钟未下完自动切国内）
           REL_CREATE_CODE=$(curl -sS --http1.1 --max-time 30 -o /tmp/rel_resp.json -w "%{http_code}" \
             -X POST "https://gitee.com/api/v5/repos/${OWNER}/${REPO}/releases" \
             -H "Content-Type: application/json" \
@@ -138,7 +145,7 @@ jobs:
           fi
 
           if [ -n "$REL_ID" ]; then
-            ATTACH_CODE=$(curl -sS --http1.1 --max-time 240 -o /tmp/attach_resp.json -w "%{http_code}" \
+            ATTACH_CODE=$(curl -sS --http1.1 --retry 2 --retry-delay 5 --max-time 240 -o /tmp/attach_resp.json -w "%{http_code}" \
               -X POST "https://gitee.com/api/v5/repos/${OWNER}/${REPO}/releases/${REL_ID}/attach_files" \
               -F "access_token=${GITEE_TOKEN}" \
               -F "file=@/tmp/${ATTACH_NAME}" || echo "000")
@@ -146,8 +153,7 @@ jobs:
             if [ "$ATTACH_CODE" = "200" ] || [ "$ATTACH_CODE" = "201" ]; then
               GITEE_URL=$(python3 -c "import json; d=json.load(open('/tmp/attach_resp.json')); print(d.get('browser_download_url','') if isinstance(d,dict) else '')" 2>/dev/null || echo "")
               [ -z "$GITEE_URL" ] && GITEE_URL="https://gitee.com/${OWNER}/${REPO}/releases/download/${TAG}/${ATTACH_NAME}"
-              update_version_json "${GITEE_URL}" "${GH_MIRROR_URL}" "gitee-direct"
-            else
-              echo "Gitee 附件上传超时/失败，已保留 GitHub 国内加速直链兜底，不影响车机更新！"
+              # 保留 GitHub 主链，同时把 Gitee 国内直链写入 fallbackApkUrl（车机优先试主链，2 分钟未下完或无响应自动切 Gitee 国内直链）
+              update_version_json "${PRIMARY_GH}" "${GITEE_URL}" "gh+gitee-fallback"
             fi
           fi

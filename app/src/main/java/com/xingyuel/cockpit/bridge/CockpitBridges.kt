@@ -10,6 +10,7 @@ import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
@@ -61,6 +62,7 @@ data class MediaNowPlaying(
     val packageName: String = "",
     val title: String = "等待同步车机音乐",
     val artist: String = "",
+    val lyricPrev: String = "",
     val lyricCurrent: String = "♪ 开启播放器通知/桌面歌词后自动同步",
     val lyricNext: String = "点击左上角可切换车机播放器",
     val fromNotification: Boolean = false,
@@ -540,6 +542,7 @@ object MediaNotificationStore {
             sourceName = label,
             packageName = pkg,
             title = cleanTitle.ifBlank { prev.title },
+            lyricPrev = if (hasFreshLyric && prevLyricPlain.isNotBlank() && prevLyricPlain != incomingLyric && !prevLyricPlain.startsWith("开启播放器")) prevLyricPlain else prev.lyricPrev,
             lyricCurrent = if (hasFreshLyric) "♪ $incomingLyric" else prev.lyricCurrent,
             lyricNext = nextLine,
             fromNotification = true,
@@ -548,18 +551,47 @@ object MediaNotificationStore {
         )
     }
 
-    private fun findBestMediaController(context: Context): MediaController? {
+    @Volatile
+    var preferredPackage: String = ""
+
+    private fun findBestMediaController(context: Context, targetPkg: String = preferredPackage): MediaController? {
         if (!isNotificationAccessEnabled(context)) return null
         return runCatching {
             val mgr = context.getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager ?: return null
             val comp = ComponentName(context, CockpitNotificationListener::class.java)
             val controllers = mgr.getActiveSessions(comp)
             if (controllers.isEmpty()) return null
-            // 优先选择正在播放的会话，其次选择已知音乐 App，最后取首个会话
-            controllers.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING }
+            // 优先选择用户指定的活跃播放器，其次正在播放的会话，再其次已知音乐 App
+            (if (targetPkg.isNotBlank()) controllers.firstOrNull { it.packageName == targetPkg } else null)
+                ?: controllers.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING }
                 ?: controllers.firstOrNull { it.packageName in musicPackages }
                 ?: controllers.firstOrNull()
         }.getOrNull()
+    }
+
+    /** 尝试直接唤醒指定包名的活跃媒体会话（手机与车机均可用，无需跳转离开） */
+    fun controlMediaSessionForPackage(context: Context, pkg: String, keyCode: Int): Boolean {
+        if (pkg.isBlank() || !isNotificationAccessEnabled(context)) return false
+        val ctrl = runCatching {
+            val mgr = context.getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager ?: return false
+            val comp = ComponentName(context, CockpitNotificationListener::class.java)
+            mgr.getActiveSessions(comp).firstOrNull { it.packageName == pkg }
+        }.getOrNull() ?: return false
+        return runCatching {
+            val tc = ctrl.transportControls
+            when (keyCode) {
+                KeyEvent.KEYCODE_MEDIA_PLAY -> tc.play()
+                KeyEvent.KEYCODE_MEDIA_PAUSE -> tc.pause()
+                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                    if (ctrl.playbackState?.state == PlaybackState.STATE_PLAYING) tc.pause() else tc.play()
+                }
+                KeyEvent.KEYCODE_MEDIA_NEXT -> tc.skipToNext()
+                KeyEvent.KEYCODE_MEDIA_PREVIOUS -> tc.skipToPrevious()
+                else -> return false
+            }
+            ApiCallTracker.markCalled("notify_media")
+            true
+        }.getOrDefault(false)
     }
 
     /** 直接通过系统 MediaSessionManager 控制车机 QQ音乐/网易云/蓝牙音乐，绕过被拦截的广播 */
@@ -583,6 +615,18 @@ object MediaNotificationStore {
         }.getOrDefault(false)
     }
 
+    /** 通过系统 MediaSession 拖动音乐进度条到指定毫秒位置 */
+    fun seekActiveMediaSession(context: Context, positionMs: Long): Boolean {
+        val ctrl = findBestMediaController(context) ?: return false
+        return runCatching {
+            val target = positionMs.coerceAtLeast(0L)
+            ctrl.transportControls.seekTo(target)
+            nowPlaying = nowPlaying.copy(positionMs = target, updatedAtMs = System.currentTimeMillis())
+            ApiCallTracker.markCalled("notify_media")
+            true
+        }.getOrDefault(false)
+    }
+
     /** 定时从活跃 MediaController 同步歌名、歌手、进度与播放状态（绝不覆盖通知栏实时滚动歌词） */
     fun syncFromActiveMediaSessions(context: Context): Boolean? {
         val ctrl = findBestMediaController(context) ?: return null
@@ -593,10 +637,19 @@ object MediaNotificationStore {
             val subtitle = meta?.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)?.trim().orEmpty()
             val album = meta?.getString(MediaMetadata.METADATA_KEY_ALBUM)?.trim().orEmpty()
             val durationMs = meta?.getLong(MediaMetadata.METADATA_KEY_DURATION)?.coerceAtLeast(0L) ?: 0L
-            val positionMs = ctrl.playbackState?.position?.coerceAtLeast(0L) ?: 0L
+            val pbState = ctrl.playbackState
+            val playing = pbState?.state == PlaybackState.STATE_PLAYING
+            val basePos = pbState?.position?.coerceAtLeast(0L) ?: 0L
+            val positionMs = if (playing && pbState != null && pbState.lastPositionUpdateTime > 0L) {
+                val elapsed = (SystemClock.elapsedRealtime() - pbState.lastPositionUpdateTime).coerceAtLeast(0L)
+                val speed = if (pbState.playbackSpeed > 0f) pbState.playbackSpeed else 1f
+                val est = basePos + (elapsed * speed).toLong()
+                if (durationMs > 0L) est.coerceIn(0L, durationMs) else est
+            } else {
+                basePos
+            }
             val pkg = ctrl.packageName.orEmpty()
             val label = musicPackages[pkg] ?: "车载音乐"
-            val playing = ctrl.playbackState?.state == PlaybackState.STATE_PLAYING
             val now = System.currentTimeMillis()
             if (title.isNotBlank() || artist.isNotBlank() || subtitle.isNotBlank()) {
                 val prev = nowPlaying
