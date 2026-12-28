@@ -460,6 +460,14 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private data class InteractiveSvcRow(
+    val title: String,
+    val desc: String,
+    val ok: Boolean,
+    val actionLabel: String,
+    val onAction: () -> Unit
+)
+
 private enum class CockpitTab(val title: String) {
     HOME("首页看板"),
     OVERVIEW("全屏仪表"),
@@ -680,7 +688,9 @@ private fun CockpitApp(
     var dateText by remember { mutableStateOf("12月27日 星期日") }
     var displays by remember { mutableStateOf(onReadDisplays()) }
     var selectedDisplayId by remember {
-        val preferred = displays.firstOrNull { it.displayId == 2 }?.displayId
+        val savedId = prefs.getInt("cast_display_id", -1)
+        val preferred = displays.firstOrNull { it.displayId == savedId }?.displayId
+            ?: displays.firstOrNull { it.displayId == 2 }?.displayId
             ?: displays.firstOrNull { it.displayId != Display.DEFAULT_DISPLAY }?.displayId
             ?: 0
         mutableStateOf(preferred)
@@ -874,6 +884,17 @@ private fun CockpitApp(
                     } else {
                         volumePercent = 45
                         onSetVolumePercent(45)
+                    }
+                }
+                SteeringWheelAction.TOGGLE_CLUSTER_CAST -> {
+                    if (casting) {
+                        onStopCast()
+                        casting = false
+                        onToast("已关闭仪表盘投射，恢复原车仪表")
+                    } else {
+                        val started = onStartCast(selectedDisplayId, activeSkin, snapshot)
+                        casting = started
+                        onToast(if (started) "已按当前设置开启仪表盘投射 (#$selectedDisplayId)" else "仪表投射开启失败，请确认目标屏幕已连接")
                     }
                 }
                 SteeringWheelAction.NONE -> Unit
@@ -1557,7 +1578,10 @@ private fun CockpitApp(
                                 displays = displays,
                                 selectedDisplayId = selectedDisplayId,
                                 dimAvailable = GeelyDimProjection.isAvailable(),
-                                onSelectDisplay = { selectedDisplayId = it },
+                                onSelectDisplay = {
+                                    selectedDisplayId = it
+                                    prefs.edit().putInt("cast_display_id", it).apply()
+                                },
                                 onRefreshDisplays = { displays = onReadDisplays() },
                                 onDiagnoseDim = { _ -> launchUnifiedProbe(0) },
                                 casting = casting,
@@ -2016,13 +2040,6 @@ private fun CockpitApp(
         val svcStorage = tick >= 0 && (
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.R ||
                 context.checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) == android.content.pm.PackageManager.PERMISSION_GRANTED
-        )
-        data class InteractiveSvcRow(
-            val title: String,
-            val desc: String,
-            val ok: Boolean,
-            val actionLabel: String,
-            val onAction: () -> Unit
         )
         val serviceCards = listOf(
             InteractiveSvcRow(
@@ -3504,7 +3521,7 @@ private fun ControlScreen(
                             }
                             "air_circ" -> ControlTile(
                                 title = "空调内外循环",
-                                subtitle = if (snapshot.recirculationOn) "当前：内循环（点切外循环）" else "当前：外循环（点切内循环）",
+                                state = if (snapshot.recirculationOn) "当前：内循环（点切外循环）" else "当前：外循环（点切内循环）",
                                 active = snapshot.recirculationOn,
                                 ui = ui,
                                 modifier = Modifier.fillMaxWidth().height(68.dp)
@@ -3520,7 +3537,7 @@ private fun ControlScreen(
                             }
                             "rear_defrost" -> ControlTile(
                                 title = "后挡风除霜",
-                                subtitle = if (snapshot.rearDefrostOn) "已开启" else "已关闭",
+                                state = if (snapshot.rearDefrostOn) "已开启" else "已关闭",
                                 active = snapshot.rearDefrostOn,
                                 ui = ui,
                                 modifier = Modifier.fillMaxWidth().height(68.dp)
@@ -3531,7 +3548,7 @@ private fun ControlScreen(
                             }
                             "hdc" -> ControlTile(
                                 title = "陡坡缓降",
-                                subtitle = if (snapshot.hdcOn) "已开启" else "已关闭",
+                                state = if (snapshot.hdcOn) "已开启" else "已关闭",
                                 active = snapshot.hdcOn,
                                 ui = ui,
                                 modifier = Modifier.fillMaxWidth().height(68.dp)
@@ -3542,7 +3559,7 @@ private fun ControlScreen(
                             }
                             "wiper" -> ControlTile(
                                 title = "雨刮维修模式",
-                                subtitle = if (snapshot.wiperServiceOn) "已竖起" else "正常位置",
+                                state = if (snapshot.wiperServiceOn) "已竖起" else "正常位置",
                                 active = snapshot.wiperServiceOn,
                                 ui = ui,
                                 modifier = Modifier.fillMaxWidth().height(68.dp)
@@ -4408,16 +4425,40 @@ private fun ClusterCastScreen(
                     }
                 }
             }
-            Box(
+            // 仪表盘投射总开关（关闭即回原车原始仪表，开启即按上方所选屏幕与皮肤投射；也支持绑定到方向盘自定义按键）
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(38.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(if (casting) ui.danger else ui.accent)
-                    .bubbleClickable { onToggleCast() },
-                contentAlignment = Alignment.Center
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(if (casting) ui.accentSoft else ui.bgCard)
+                    .border(1.2.dp, if (casting) ui.accent else ui.border, RoundedCornerShape(14.dp))
+                    .bubbleClickable { onToggleCast() }
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(if (casting) "停止投射" else "投射到所选屏幕", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        if (casting) "仪表盘投射：已开启" else "仪表盘投射：已关闭",
+                        color = if (casting) ui.accent else ui.textPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.5.sp
+                    )
+                    Text(
+                        if (casting) "点此关闭可立即退回原车仪表 · 支持方向盘快捷键绑定" else "开启后按当前所选屏幕与皮肤投射 · 可绑定方向盘按键",
+                        color = ui.textSecondary,
+                        fontSize = 9.5.sp
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(if (casting) ui.danger else ui.accent)
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(if (casting) "关闭投射" else "开启投射", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
+                }
             }
         }
     }
