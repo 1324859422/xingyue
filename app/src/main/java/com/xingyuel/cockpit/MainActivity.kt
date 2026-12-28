@@ -1131,8 +1131,9 @@ private fun CockpitApp(
                 }
             }
 
-            if (snapshot.odoKm != null && snapshot.odoKm!! > 0 && snapshot.odoKm != carProfile.odometerKm) {
-                profileStore.syncLiveOdometerAndMaint(snapshot.odoKm, snapshot.maintKm)
+            val liveOdo = snapshot.odoKm
+            if (liveOdo != null && liveOdo > 0 && liveOdo != carProfile.odometerKm) {
+                profileStore.syncLiveOdometerAndMaint(liveOdo, snapshot.maintKm)
                 carProfile = profileStore.loadProfile()
             }
             chartSamples = historyStore.getSamples(0L)
@@ -3773,7 +3774,7 @@ private fun ControlScreen(
 
             // 一排快捷按钮：电源 / A/C / AUTO / 双区同步 / 前除雾 / 后除雾 / 内外循环
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                val quickBtns = listOf(
+                val quickBtns: List<Triple<String, Boolean, () -> Unit>> = listOf(
                     Triple(if (hvacPowerOn) "空调：开" else "空调：关", hvacPowerOn) {
                         hvacPowerOn = !hvacPowerOn
                         val (_, msg) = onBridge.setHvacDynamic(listOf("POWER"), intValue = if (hvacPowerOn) 1 else 0)

@@ -432,8 +432,14 @@ class VehicleBridge(private val context: Context) {
         val ok = runCatching {
             when {
                 floatValue != null -> {
-                    if (areaId == 0) car.setFloatProperty(propId, floatValue)
-                    else car.setFloatProperty(propId, areaId, floatValue)
+                    // IGlyCar 默认仅声明 setIntProperty，优先反射调用底层 float 写入，否则转为整数温度写入
+                    val viaReflect = runCatching {
+                        val m = car.javaClass.getMethod("setFloatProperty", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType, Float::class.javaPrimitiveType)
+                        (m.invoke(car, propId, if (areaId == 0) 0x10000000 else areaId, floatValue) as? Boolean) == true
+                    }.getOrDefault(false)
+                    if (viaReflect) true
+                    else if (areaId == 0) car.setIntProperty(propId, floatValue.toInt())
+                    else car.setIntProperty(propId, areaId, floatValue.toInt())
                 }
                 intValue != null -> {
                     val ok1 = if (areaId == 0) car.setIntProperty(propId, intValue)

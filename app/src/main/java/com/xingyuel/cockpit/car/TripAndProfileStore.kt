@@ -110,14 +110,12 @@ class TripAndProfileStore(private val context: Context) {
             else -> probeVinSafely().ifBlank { if (force) existingVin else "" }
         }
 
-        prefs.edit()
+        val ed = prefs.edit()
             .putBoolean("identity_cached", true)
             .putString("cached_model", resolvedModel)
             .putString("cached_spec", resolvedSpec)
-            .apply {
-                if (detectedVin.isNotBlank()) putString("cached_vin", detectedVin)
-            }
-            .apply()
+        if (detectedVin.isNotBlank()) ed.putString("cached_vin", detectedVin)
+        ed.apply()
 
         return loadProfile()
     }
