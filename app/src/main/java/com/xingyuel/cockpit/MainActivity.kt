@@ -1980,171 +1980,20 @@ private fun CockpitApp(
             Box(modifier = Modifier.fillMaxSize().background(Color(0x36FF9500)))
         }
 
-        // 首次启动系统自检浮层（全部通过倒计时 10 秒自动关闭；有未通过项则不自动消失，需点「确认」关闭）
+        // 首次启动系统自检浮层（已抽离独立组件避免 CockpitApp 字节码超限）
         if (showStartupCheck) {
-            val checkEcarx = onBridge.isConnected
-            val checkAdb = adbConnected
-            val checkPerms = MediaNotificationStore.isAccessibilityEnabled(context) &&
-                (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(context))
-            val checkMedia = MediaNotificationStore.isNotificationAccessEnabled(context)
-            val checkRows = listOf(
-                Triple("ECARX 实车总线", if (checkEcarx) "已连接实车" else "模拟待命", checkEcarx),
-                Triple("本机 ADB 系统通道", if (checkAdb) "通道已就绪" else "后台重连中", checkAdb),
-                Triple("悬浮窗与无障碍服务", if (checkPerms) "权限已达标" else "可点服务状态开启", checkPerms),
-                Triple("本地中文语音引擎", "26 项实车语音就绪", true),
-                Triple("车机多媒体与歌词", if (checkMedia) "已就绪" else "可点服务状态开启", checkMedia)
+            StartupSelfCheckOverlay(
+                checkEcarx = onBridge.isConnected,
+                checkAdb = adbConnected,
+                checkPerms = MediaNotificationStore.isAccessibilityEnabled(context) &&
+                    (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(context)),
+                checkMedia = MediaNotificationStore.isNotificationAccessEnabled(context),
+                startupCheckStep = startupCheckStep,
+                startupAutoCloseSec = startupAutoCloseSec,
+                onUpdateAutoCloseSec = { startupAutoCloseSec = it },
+                palette = v8Palette,
+                onDismiss = { showStartupCheck = false }
             )
-            val passedCount = checkRows.count { it.third }
-            val allPassed = passedCount == checkRows.size
-            val checkDone = startupCheckStep >= checkRows.size
-            val progress = (startupCheckStep / 5f).coerceIn(0f, 1f)
-
-            LaunchedEffect(checkDone, allPassed) {
-                if (checkDone && allPassed) {
-                    for (sec in 10 downTo 1) {
-                        startupAutoCloseSec = sec
-                        delay(1000)
-                    }
-                    startupAutoCloseSec = 0
-                    showStartupCheck = false
-                } else {
-                    startupAutoCloseSec = null
-                }
-            }
-
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.58f))
-                    .clickable(enabled = false) {},
-                contentAlignment = Alignment.Center
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth(0.54f)
-                        .widthIn(max = 560.dp)
-                        .clip(RoundedCornerShape(24.dp))
-                        .background(v8Palette.modalBg)
-                        .border(1.5.dp, v8Palette.accent.copy(alpha = 0.55f), RoundedCornerShape(24.dp))
-                        .padding(horizontal = 22.dp, vertical = 18.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column {
-                            Text("Binz小助手 · 上车系统自检", color = v8Palette.modalTextPrimary, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
-                            Text("2021款 星越L 尊贵型专属座舱引擎", color = v8Palette.modalTextSecondary, fontSize = 11.sp)
-                        }
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(v8Palette.accentSoft)
-                                .padding(horizontal = 10.dp, vertical = 4.dp)
-                        ) {
-                            Text(
-                                if (startupCheckStep >= 5) "检测完成 $passedCount/5" else "自检中 ${startupCheckStep}/5",
-                                color = v8Palette.accent,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(5.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(v8Palette.bgCard)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(progress)
-                                .fillMaxHeight()
-                                .clip(RoundedCornerShape(50))
-                                .background(v8Palette.accent)
-                        )
-                    }
-
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        checkRows.forEachIndexed { idx, (label, detail, ok) ->
-                            val revealed = startupCheckStep > idx
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(v8Palette.bgCard)
-                                    .border(
-                                        1.dp,
-                                        when {
-                                            !revealed -> v8Palette.border
-                                            ok -> Color(0x4428A745)
-                                            else -> Color(0x44F59E0B)
-                                        },
-                                        RoundedCornerShape(12.dp)
-                                    )
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(label, color = v8Palette.modalTextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                                Text(
-                                    text = when {
-                                        !revealed -> "检测中..."
-                                        ok -> "✓ $detail"
-                                        else -> "! $detail"
-                                    },
-                                    color = when {
-                                        !revealed -> v8Palette.modalTextSecondary
-                                        ok -> Color(0xFF28A745)
-                                        else -> Color(0xFFF59E0B)
-                                    },
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = when {
-                                !checkDone -> "正在逐项检测实车与系统通道..."
-                                allPassed -> "全部 5 项已通过 · ${startupAutoCloseSec ?: 10} 秒后自动关闭"
-                                else -> "有 ${checkRows.size - passedCount} 项未通过，已暂停自动关闭 · 点右侧确认进入"
-                            },
-                            color = if (checkDone && !allPassed) Color(0xFFF59E0B) else v8Palette.modalTextSecondary,
-                            fontSize = 11.sp,
-                            fontWeight = if (checkDone && !allPassed) FontWeight.SemiBold else FontWeight.Normal,
-                            modifier = Modifier.weight(1f).padding(end = 10.dp)
-                        )
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(if (checkDone && !allPassed) Color(0xFFF59E0B) else v8Palette.accent)
-                                .bubbleClickable { showStartupCheck = false }
-                                .padding(horizontal = 18.dp, vertical = 7.dp)
-                        ) {
-                            Text(
-                                text = when {
-                                    checkDone && allPassed -> "确认 (${startupAutoCloseSec ?: 10}s)"
-                                    else -> "确认"
-                                },
-                                color = Color.White,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                }
-            }
         }
 
         activeMonitorDetail?.let { detailKind ->
@@ -2189,49 +2038,19 @@ private fun CockpitApp(
         }
 
         if (showVinEditor) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.62f))
-                    .clickable { showVinEditor = false },
-                contentAlignment = Alignment.Center
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth(0.52f)
-                        .widthIn(max = 480.dp)
-                        .clip(RoundedCornerShape(22.dp))
-                        .background(v8Palette.modalBg)
-                        .border(1.5.dp, v8Palette.accent.copy(alpha = 0.5f), RoundedCornerShape(22.dp))
-                        .clickable(enabled = false) {}
-                        .padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text("设置 / 核对车架号 (VIN)", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = v8Palette.modalTextPrimary)
-                    Text("若车机固件未向第三方 App 开放 VIN 读取，可在此手动录入并永久保存", fontSize = 11.sp, color = v8Palette.modalTextSecondary)
-                    OutlinedTextField(
-                        value = vinInputText,
-                        onValueChange = { vinInputText = it.uppercase().take(17) },
-                        label = { Text("17位车架号 VIN") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        TextButton(onClick = { showVinEditor = false }) { Text("取消") }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Button(
-                            onClick = {
-                                profileStore.saveVin(vinInputText)
-                                carProfile = profileStore.loadProfile()
-                                showVinEditor = false
-                                onToast("车架号已永久保存")
-                            },
-                            shape = RoundedCornerShape(50),
-                            colors = ButtonDefaults.buttonColors(containerColor = ui.accent, contentColor = Color.White)
-                        ) { Text("保存") }
-                    }
-                }
-            }
+            VinEditorOverlay(
+                vinInputText = vinInputText,
+                onVinChange = { vinInputText = it.uppercase().take(17) },
+                palette = v8Palette,
+                accent = ui.accent,
+                onSave = {
+                    profileStore.saveVin(vinInputText)
+                    carProfile = profileStore.loadProfile()
+                    showVinEditor = false
+                    onToast("车架号已永久保存")
+                },
+                onDismiss = { showVinEditor = false }
+            )
         }
 
         activeTripReport?.let { rep ->
@@ -2533,112 +2352,28 @@ private fun CockpitApp(
                             }
                         }
                     } else {
-                        val cards = if (activeTab == 0) serviceCards else permCards
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            cards.chunked(2).forEach { rowItems ->
-                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    rowItems.forEach { item ->
-                                        Row(
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .clip(RoundedCornerShape(14.dp))
-                                                .background(v8Palette.bgCard)
-                                                .border(
-                                                    1.dp,
-                                                    if (item.ok) Color(0x4428A745) else Color(0x55EF4444),
-                                                    RoundedCornerShape(14.dp)
-                                                )
-                                                .bubbleClickable { item.onAction() }
-                                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(9.dp)
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(26.dp)
-                                                    .clip(CircleShape)
-                                                    .background(if (item.ok) Color(0x2428A745) else Color(0x22EF4444)),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Text(
-                                                    text = if (item.ok) "✓" else "!",
-                                                    color = if (item.ok) Color(0xFF28A745) else Color(0xFFEF4444),
-                                                    fontSize = 13.sp,
-                                                    fontWeight = FontWeight.ExtraBold
-                                                )
-                                            }
-                                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                Text(
-                                                    text = item.title,
-                                                    color = v8Palette.modalTextPrimary,
-                                                    fontSize = 12.5.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                Text(
-                                                    text = item.desc,
-                                                    color = v8Palette.modalTextSecondary,
-                                                    fontSize = 10.sp,
-                                                    lineHeight = 13.sp,
-                                                    maxLines = 2,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(50))
-                                                    .background(if (item.ok) Color(0x1E28A745) else v8Palette.accent)
-                                                    .padding(horizontal = 9.dp, vertical = 4.dp)
-                                            ) {
-                                                Text(
-                                                    text = item.actionLabel,
-                                                    color = if (item.ok) Color(0xFF28A745) else Color.White,
-                                                    fontSize = 10.sp,
-                                                    fontWeight = FontWeight.Bold
-                                                )
-                                            }
-                                        }
-                                    }
-                                    if (rowItems.size == 1) {
-                                        Spacer(modifier = Modifier.weight(1f))
+                        ServiceStatusGridBody(
+                            cards = if (activeTab == 0) serviceCards else permCards,
+                            showAdbRepairBtn = activeTab == 1,
+                            adbConnected = adbConnected,
+                            missingCount = missingCount,
+                            palette = v8Palette,
+                            onRepairClick = {
+                                if (!adbConnected) {
+                                    connectLocalAdb(silent = false)
+                                } else {
+                                    scope.launch {
+                                        adbClient.grantAccessibilityService(context.packageName, "com.xingyuel.cockpit.bridge.CockpitAccessibilityService")
+                                        adbClient.grantNotificationListener(context.packageName, "com.xingyuel.cockpit.bridge.CockpitNotificationListener")
+                                        adbClient.grantOverlayPermission(context.packageName)
+                                        adbClient.grantWriteSettings(context.packageName)
+                                        delay(300)
+                                        permTick++
+                                        onToast("已完成 ADB 一键修复！")
                                     }
                                 }
                             }
-                        }
-
-                        if (activeTab == 1) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(if (adbConnected) v8Palette.accent else Color(0xFFFF9500))
-                                    .bubbleClickable {
-                                        if (!adbConnected) {
-                                            connectLocalAdb(silent = false)
-                                        } else {
-                                            scope.launch {
-                                                adbClient.grantAccessibilityService(context.packageName, "com.xingyuel.cockpit.bridge.CockpitAccessibilityService")
-                                                adbClient.grantNotificationListener(context.packageName, "com.xingyuel.cockpit.bridge.CockpitNotificationListener")
-                                                adbClient.grantOverlayPermission(context.packageName)
-                                                adbClient.grantWriteSettings(context.packageName)
-                                                delay(300)
-                                                permTick++
-                                                onToast("已完成 ADB 一键修复！")
-                                            }
-                                        }
-                                    }
-                                    .padding(vertical = 10.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = if (!adbConnected) "请先点击连接本机无线 ADB" else if (missingCount == 0) "全部权限已就绪（点击重新校准）" else "一键修复（当前缺少 $missingCount 项）",
-                                    color = Color.White,
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
+                        )
                     }
                 }
             }
@@ -2646,104 +2381,50 @@ private fun CockpitApp(
 
 
         availableUpdate?.let { upd ->
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.56f))
-                    .clickable { if (!updateBusy) availableUpdate = null },
-                contentAlignment = Alignment.Center
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth(0.48f)
-                        .widthIn(max = 520.dp)
-                        .clickable(enabled = false) {}
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(v8Palette.modalBg)
-                        .border(1.dp, v8Palette.border, RoundedCornerShape(20.dp))
-                        .padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text("发现新版本 V${upd.versionName}", color = v8Palette.modalTextPrimary, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
-                    Text(
-                        "当前版本：V${AutoUpdater.localVersionName(context)}  →  最新：V${upd.versionName}",
-                        color = v8Palette.accent,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(upd.changelog, color = v8Palette.modalTextSecondary, fontSize = 12.sp)
-                    if (updateStatusText.isNotBlank()) {
-                        Text(updateStatusText, color = v8Palette.modalTextPrimary, fontSize = 11.5.sp)
-                    }
-                    if (updateBusy || updateProgress > 0) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(8.dp)
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(v8Palette.bgCard)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth((updateProgress / 100f).coerceIn(0.02f, 1f))
-                                    .fillMaxHeight()
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(v8Palette.accent)
-                            )
-                        }
-                    }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OutlinedButton(
-                            onClick = { if (!updateBusy) availableUpdate = null },
-                            enabled = !updateBusy,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("稍后", color = v8Palette.modalTextPrimary)
-                        }
-                        Button(
-                            onClick = {
-                                if (updateBusy) return@Button
-                                updateBusy = true
-                                updateProgress = 0
-                                updateStatusText = "正在从 Gitee 国内直连下载安装包..."
-                                scope.launch {
-                                    AutoUpdater.downloadApk(context, upd.apkUrl, upd.fallbackApkUrl) { pct ->
-                                        updateProgress = pct
-                                        updateStatusText = "正在下载安装包：$pct%"
-                                    }.onSuccess { apkFile ->
-                                        if (adbConnected) {
-                                            updateStatusText = "检测到车机 ADB，正在静默覆盖安装并自动重启..."
-                                            val (ok, out) = AutoUpdater.installViaAdb(adbClient, apkFile)
-                                            updateBusy = false
-                                            if (ok) {
-                                                updateStatusText = "安装成功！正在重启新版本..."
-                                                onToast("ADB 静默更新成功！")
-                                            } else {
-                                                updateStatusText = "ADB 安装未成功：$out"
-                                                onToast("ADB 安装失败，请查看弹窗提示")
-                                            }
-                                        } else {
-                                            // 手机端 / 未连 ADB：自动拉起安卓系统安装界面
-                                            val (ok, msg) = AutoUpdater.installViaSystemUi(context, apkFile)
-                                            updateBusy = false
-                                            updateStatusText = msg
-                                            onToast(msg)
-                                        }
-                                    }.onFailure { e ->
-                                        updateBusy = false
-                                        updateStatusText = "下载失败：${e.message ?: "请检查网络"}"
-                                    }
+            AutoUpdateOverlay(
+                upd = upd,
+                localVer = AutoUpdater.localVersionName(context),
+                updateStatusText = updateStatusText,
+                updateBusy = updateBusy,
+                updateProgress = updateProgress,
+                adbConnected = adbConnected,
+                palette = v8Palette,
+                onDismiss = { if (!updateBusy) availableUpdate = null },
+                onStartUpdate = {
+                    if (!updateBusy) {
+                    updateBusy = true
+                    updateProgress = 0
+                    updateStatusText = "正在从 Gitee 国内直连下载安装包..."
+                    scope.launch {
+                        AutoUpdater.downloadApk(context, upd.apkUrl, upd.fallbackApkUrl) { pct ->
+                            updateProgress = pct
+                            updateStatusText = "正在下载安装包：$pct%"
+                        }.onSuccess { apkFile ->
+                            if (adbConnected) {
+                                updateStatusText = "检测到车机 ADB，正在静默覆盖安装并自动重启..."
+                                val (ok, out) = AutoUpdater.installViaAdb(adbClient, apkFile)
+                                updateBusy = false
+                                if (ok) {
+                                    updateStatusText = "安装成功！正在重启新版本..."
+                                    onToast("ADB 静默更新成功！")
+                                } else {
+                                    updateStatusText = "ADB 安装未成功：$out"
+                                    onToast("ADB 安装失败，请查看弹窗提示")
                                 }
-                            },
-                            enabled = !updateBusy,
-                            modifier = Modifier.weight(1.4f),
-                            colors = ButtonDefaults.buttonColors(containerColor = v8Palette.accent)
-                        ) {
-                            Text(if (updateBusy) "更新中..." else if (adbConnected) "下载并 ADB 静默安装" else "下载并安装", color = Color.White, fontWeight = FontWeight.Bold)
+                            } else {
+                                val (ok, msg) = AutoUpdater.installViaSystemUi(context, apkFile)
+                                updateBusy = false
+                                updateStatusText = msg
+                                onToast(msg)
+                            }
+                        }.onFailure { e ->
+                            updateBusy = false
+                            updateStatusText = "下载失败：${e.message ?: "请检查网络"}"
                         }
+                    }
                     }
                 }
-            }
+            )
         }
 
     }
@@ -2845,137 +2526,33 @@ private fun CockpitApp(
     }
 
     unifiedProbeReport?.let { rep ->
-        Box(
-            modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.62f)).clickable { unifiedProbeReport = null },
-            contentAlignment = Alignment.Center
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth(0.80f).widthIn(max = 820.dp).clickable(enabled = false) {}
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(ui.bgPanel)
-                    .border(1.dp, ui.border, RoundedCornerShape(20.dp))
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("实车一键反射探测与校准", color = ui.textPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                    if (rep.savedPath.isNotBlank()) {
-                        Text("已存 probe_report.txt", color = ui.accent, fontSize = 10.sp)
-                    }
-                }
-                val tabTitles = listOf("飞屏接口", "挡位车门", "胎压传感", "ADB 原始")
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(50))
-                        .background(ui.bgCard)
-                        .border(1.dp, ui.border, RoundedCornerShape(50))
-                        .padding(3.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    tabTitles.forEachIndexed { idx, label ->
-                        val active = unifiedProbeTab == idx
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(50))
-                                .background(if (active) ui.accent else Color.Transparent)
-                                .bubbleClickable { unifiedProbeTab = idx }
-                                .padding(vertical = 6.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                label,
-                                color = if (active) Color.White else ui.textSecondary,
-                                fontSize = 11.sp,
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
-                            )
-                        }
-                    }
-                }
-                val bodyText = when (unifiedProbeTab) {
-                    0 -> rep.clusterTab
-                    1 -> rep.gearDoorTab
-                    2 -> rep.tpmsSensorTab
-                    else -> rep.adbTab
-                }
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 180.dp, max = 300.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(ui.bgCard)
-                        .border(1.dp, ui.border, RoundedCornerShape(12.dp))
-                        .verticalScroll(rememberScrollState())
-                        .padding(10.dp)
-                ) {
-                    Text(bodyText, color = ui.textPrimary, fontSize = 11.sp)
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    TextButton(onClick = { launchUnifiedProbe(unifiedProbeTab) }) {
-                        Text(if (unifiedProbeLoading) "探测中..." else "刷新实时值", color = ui.accent, fontWeight = FontWeight.Bold)
-                    }
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Button(onClick = { unifiedProbeReport = null }, shape = RoundedCornerShape(50)) {
-                        Text("关闭")
-                    }
-                }
-            }
-        }
+        UnifiedProbeReportOverlay(
+            rep = rep,
+            unifiedProbeTab = unifiedProbeTab,
+            unifiedProbeLoading = unifiedProbeLoading,
+            ui = ui,
+            onSelectTab = { unifiedProbeTab = it },
+            onRefresh = { launchUnifiedProbe(unifiedProbeTab) },
+            onDismiss = { unifiedProbeReport = null }
+        )
     }
 
     sensorProbeText?.let { report ->
-        Box(
-            modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.62f)).clickable { sensorProbeText = null },
-            contentAlignment = Alignment.Center
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth(0.76f).widthIn(max = 780.dp).clickable(enabled = false) {}
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(v8Palette.modalBg)
-                    .border(1.dp, v8Palette.border, RoundedCornerShape(20.dp))
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text("实车传感器探测结果", color = v8Palette.modalTextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                Text(
-                    report,
-                    color = v8Palette.modalTextSecondary,
-                    fontSize = 11.5.sp,
-                    modifier = Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState())
-                )
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    OutlinedButton(
-                        onClick = {
-                            sensorProbeText = "正在重新扫描实车传感器 ID..."
-                            scope.launch {
-                                val res = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                    onBridge.scanRealCarSensorIds()
-                                }
-                                cachedSensorScan = res
-                                sensorProbeText = res
-                            }
-                        },
-                        shape = RoundedCornerShape(50)
-                    ) {
-                        Text("重新扫描", color = v8Palette.modalTextPrimary)
+        SensorProbeReportOverlay(
+            report = report,
+            palette = v8Palette,
+            onRescan = {
+                sensorProbeText = "正在重新扫描实车传感器 ID..."
+                scope.launch {
+                    val res = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        onBridge.scanRealCarSensorIds()
                     }
-                    Button(onClick = { sensorProbeText = null }, shape = RoundedCornerShape(50)) {
-                        Text("关闭")
-                    }
+                    cachedSensorScan = res
+                    sensorProbeText = res
                 }
-            }
-        }
+            },
+            onDismiss = { sensorProbeText = null }
+        )
     }
 
     if (showApiCenter) {
@@ -5112,4 +4689,526 @@ private fun launchGeelyEngineeringModeDirect(context: Context): Boolean {
         if (ok) return true
     }
     return false
+}
+
+@Composable
+private fun StartupSelfCheckOverlay(
+    checkEcarx: Boolean,
+    checkAdb: Boolean,
+    checkPerms: Boolean,
+    checkMedia: Boolean,
+    startupCheckStep: Int,
+    startupAutoCloseSec: Int?,
+    onUpdateAutoCloseSec: (Int?) -> Unit,
+    palette: CockpitPalette,
+    onDismiss: () -> Unit
+) {
+    val checkRows = listOf(
+        Triple("ECARX 实车总线", if (checkEcarx) "已连接实车" else "模拟待命", checkEcarx),
+        Triple("本机 ADB 系统通道", if (checkAdb) "通道已就绪" else "后台重连中", checkAdb),
+        Triple("悬浮窗与无障碍服务", if (checkPerms) "权限已达标" else "可点服务状态开启", checkPerms),
+        Triple("本地中文语音引擎", "26 项实车语音就绪", true),
+        Triple("车机多媒体与歌词", if (checkMedia) "已就绪" else "可点服务状态开启", checkMedia)
+    )
+    val passedCount = checkRows.count { it.third }
+    val allPassed = passedCount == checkRows.size
+    val checkDone = startupCheckStep >= checkRows.size
+    val progress = (startupCheckStep / 5f).coerceIn(0f, 1f)
+
+    LaunchedEffect(checkDone, allPassed) {
+        if (checkDone && allPassed) {
+            for (sec in 10 downTo 1) {
+                onUpdateAutoCloseSec(sec)
+                delay(1000)
+            }
+            onUpdateAutoCloseSec(0)
+            onDismiss()
+        } else {
+            onUpdateAutoCloseSec(null)
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.58f))
+            .clickable(enabled = false) {},
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth(0.54f)
+                .widthIn(max = 560.dp)
+                .clip(RoundedCornerShape(24.dp))
+                .background(palette.modalBg)
+                .border(1.5.dp, palette.accent.copy(alpha = 0.55f), RoundedCornerShape(24.dp))
+                .padding(horizontal = 22.dp, vertical = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text("Binz小助手 · 上车系统自检", color = palette.modalTextPrimary, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
+                    Text("2021款 星越L 尊贵型专属座舱引擎", color = palette.modalTextSecondary, fontSize = 11.sp)
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(palette.accentSoft)
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        if (startupCheckStep >= 5) "检测完成 $passedCount/5" else "自检中 ${startupCheckStep}/5",
+                        color = palette.accent,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(5.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(palette.bgCard)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(progress)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(50))
+                        .background(palette.accent)
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                checkRows.forEachIndexed { idx, (label, detail, ok) ->
+                    val revealed = startupCheckStep > idx
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(palette.bgCard)
+                            .border(
+                                1.dp,
+                                when {
+                                    !revealed -> palette.border
+                                    ok -> Color(0x4428A745)
+                                    else -> Color(0x44F59E0B)
+                                },
+                                RoundedCornerShape(12.dp)
+                            )
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(label, color = palette.modalTextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = when {
+                                !revealed -> "检测中..."
+                                ok -> "✓ $detail"
+                                else -> "! $detail"
+                            },
+                            color = when {
+                                !revealed -> palette.modalTextSecondary
+                                ok -> Color(0xFF28A745)
+                                else -> Color(0xFFF59E0B)
+                            },
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = when {
+                        !checkDone -> "正在逐项检测实车与系统通道..."
+                        allPassed -> "全部 5 项已通过 · ${startupAutoCloseSec ?: 10} 秒后自动关闭"
+                        else -> "有 ${checkRows.size - passedCount} 项未通过，已暂停自动关闭 · 点右侧确认进入"
+                    },
+                    color = if (checkDone && !allPassed) Color(0xFFF59E0B) else palette.modalTextSecondary,
+                    fontSize = 11.sp,
+                    fontWeight = if (checkDone && !allPassed) FontWeight.SemiBold else FontWeight.Normal,
+                    modifier = Modifier.weight(1f).padding(end = 10.dp)
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(if (checkDone && !allPassed) Color(0xFFF59E0B) else palette.accent)
+                        .bubbleClickable { onDismiss() }
+                        .padding(horizontal = 18.dp, vertical = 7.dp)
+                ) {
+                    Text(
+                        text = if (checkDone && allPassed) "确认 (${startupAutoCloseSec ?: 10}s)" else "确认",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VinEditorOverlay(
+    vinInputText: String,
+    onVinChange: (String) -> Unit,
+    palette: CockpitPalette,
+    accent: Color,
+    onSave: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.62f))
+            .clickable { onDismiss() },
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth(0.52f)
+                .widthIn(max = 480.dp)
+                .clip(RoundedCornerShape(22.dp))
+                .background(palette.modalBg)
+                .border(1.5.dp, palette.accent.copy(alpha = 0.5f), RoundedCornerShape(22.dp))
+                .clickable(enabled = false) {}
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text("设置 / 核对车架号 (VIN)", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = palette.modalTextPrimary)
+            Text("若车机固件未向第三方 App 开放 VIN 读取，可在此手动录入并永久保存", fontSize = 11.sp, color = palette.modalTextSecondary)
+            OutlinedTextField(
+                value = vinInputText,
+                onValueChange = onVinChange,
+                label = { Text("17位车架号 VIN") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = onDismiss) { Text("取消") }
+                Spacer(modifier = Modifier.width(8.dp))
+                Button(
+                    onClick = onSave,
+                    shape = RoundedCornerShape(50),
+                    colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Color.White)
+                ) { Text("保存") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ServiceStatusGridBody(
+    cards: List<InteractiveSvcRow>,
+    showAdbRepairBtn: Boolean,
+    adbConnected: Boolean,
+    missingCount: Int,
+    palette: CockpitPalette,
+    onRepairClick: () -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        cards.chunked(2).forEach { rowItems ->
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                rowItems.forEach { item ->
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(palette.bgCard)
+                            .border(
+                                1.dp,
+                                if (item.ok) Color(0x4428A745) else Color(0x55EF4444),
+                                RoundedCornerShape(14.dp)
+                            )
+                            .bubbleClickable { item.onAction() }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(9.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(26.dp)
+                                .clip(CircleShape)
+                                .background(if (item.ok) Color(0x2428A745) else Color(0x22EF4444)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (item.ok) "✓" else "!",
+                                color = if (item.ok) Color(0xFF28A745) else Color(0xFFEF4444),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(item.title, color = palette.modalTextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                            Text(item.desc, color = palette.modalTextSecondary, fontSize = 10.sp, maxLines = 1)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(if (item.ok) Color(0x1E28A745) else palette.accent)
+                                .padding(horizontal = 9.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = item.actionLabel,
+                                color = if (item.ok) Color(0xFF28A745) else Color.White,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+                if (rowItems.size == 1) {
+                    Spacer(modifier = Modifier.weight(1f))
+                }
+            }
+        }
+    }
+
+    if (showAdbRepairBtn) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(if (adbConnected) palette.accent else Color(0xFFFF9500))
+                .bubbleClickable { onRepairClick() }
+                .padding(vertical = 10.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = if (!adbConnected) "请先点击连接本机无线 ADB" else if (missingCount == 0) "全部权限已就绪（点击重新校准）" else "一键修复（当前缺少 $missingCount 项）",
+                color = Color.White,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.Bold
+            )
+        }
+    }
+}
+
+@Composable
+private fun AutoUpdateOverlay(
+    upd: RemoteUpdateInfo,
+    localVer: String,
+    updateStatusText: String,
+    updateBusy: Boolean,
+    updateProgress: Int,
+    adbConnected: Boolean,
+    palette: CockpitPalette,
+    onDismiss: () -> Unit,
+    onStartUpdate: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.56f))
+            .clickable { onDismiss() },
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth(0.48f)
+                .widthIn(max = 520.dp)
+                .clickable(enabled = false) {}
+                .clip(RoundedCornerShape(20.dp))
+                .background(palette.modalBg)
+                .border(1.dp, palette.border, RoundedCornerShape(20.dp))
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text("发现新版本 V${upd.versionName}", color = palette.modalTextPrimary, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
+            Text(
+                "当前版本：V$localVer  →  最新：V${upd.versionName}",
+                color = palette.accent,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(upd.changelog, color = palette.modalTextSecondary, fontSize = 12.sp)
+            if (updateStatusText.isNotBlank()) {
+                Text(updateStatusText, color = palette.modalTextPrimary, fontSize = 11.5.sp)
+            }
+            if (updateBusy || updateProgress > 0) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(8.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(palette.bgCard)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth((updateProgress / 100f).coerceIn(0.02f, 1f))
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(palette.accent)
+                    )
+                }
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedButton(
+                    onClick = onDismiss,
+                    enabled = !updateBusy,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("稍后", color = palette.modalTextPrimary)
+                }
+                Button(
+                    onClick = onStartUpdate,
+                    enabled = !updateBusy,
+                    modifier = Modifier.weight(1.4f),
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent)
+                ) {
+                    Text(if (updateBusy) "更新中..." else if (adbConnected) "下载并 ADB 静默安装" else "下载并安装", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UnifiedProbeReportOverlay(
+    rep: UnifiedProbeReport,
+    unifiedProbeTab: Int,
+    unifiedProbeLoading: Boolean,
+    ui: UiPalette,
+    onSelectTab: (Int) -> Unit,
+    onRefresh: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    Box(
+        modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.62f)).clickable { onDismiss() },
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth(0.80f).widthIn(max = 820.dp).clickable(enabled = false) {}
+                .clip(RoundedCornerShape(20.dp))
+                .background(ui.bgPanel)
+                .border(1.dp, ui.border, RoundedCornerShape(20.dp))
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("实车一键反射探测与校准", color = ui.textPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                if (rep.savedPath.isNotBlank()) {
+                    Text("已存 probe_report.txt", color = ui.accent, fontSize = 10.sp)
+                }
+            }
+            val tabTitles = listOf("飞屏接口", "挡位车门", "胎压传感", "ADB 原始")
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(50))
+                    .background(ui.bgCard)
+                    .border(1.dp, ui.border, RoundedCornerShape(50))
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                tabTitles.forEachIndexed { idx, label ->
+                    val active = unifiedProbeTab == idx
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(50))
+                            .background(if (active) ui.accent else Color.Transparent)
+                            .bubbleClickable { onSelectTab(idx) }
+                            .padding(vertical = 6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            label,
+                            color = if (active) Color.White else ui.textSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
+                        )
+                    }
+                }
+            }
+            val bodyText = when (unifiedProbeTab) {
+                0 -> rep.clusterTab
+                1 -> rep.gearDoorTab
+                2 -> rep.tpmsSensorTab
+                else -> rep.adbTab
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 180.dp, max = 300.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(ui.bgCard)
+                    .border(1.dp, ui.border, RoundedCornerShape(12.dp))
+                    .verticalScroll(rememberScrollState())
+                    .padding(10.dp)
+            ) {
+                Text(bodyText, color = ui.textPrimary, fontSize = 11.sp)
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(onClick = onRefresh) {
+                    Text(if (unifiedProbeLoading) "探测中..." else "刷新实时值", color = ui.accent, fontWeight = FontWeight.Bold)
+                }
+                Spacer(modifier = Modifier.width(6.dp))
+                Button(onClick = onDismiss, shape = RoundedCornerShape(50)) {
+                    Text("关闭")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SensorProbeReportOverlay(
+    report: String,
+    palette: CockpitPalette,
+    onRescan: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    Box(
+        modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.62f)).clickable { onDismiss() },
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth(0.76f).widthIn(max = 780.dp).clickable(enabled = false) {}
+                .clip(RoundedCornerShape(20.dp))
+                .background(palette.modalBg)
+                .border(1.dp, palette.border, RoundedCornerShape(20.dp))
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text("实车传感器探测结果", color = palette.modalTextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+            Text(
+                report,
+                color = palette.modalTextSecondary,
+                fontSize = 11.5.sp,
+                modifier = Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState())
+            )
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                OutlinedButton(onClick = onRescan, shape = RoundedCornerShape(50)) {
+                    Text("重新扫描", color = palette.modalTextPrimary)
+                }
+                Button(onClick = onDismiss, shape = RoundedCornerShape(50)) {
+                    Text("关闭")
+                }
+            }
+        }
+    }
 }
