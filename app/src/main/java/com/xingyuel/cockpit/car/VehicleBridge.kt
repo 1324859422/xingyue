@@ -179,6 +179,19 @@ class VehicleBridge(private val context: Context) {
         if (tState == CarProperties.TRUNK_STATE_STOP_DURING_CLOSE) pausedWhileClosing = true
         else if (tState == CarProperties.TRUNK_STATE_STOP_DURING_OPEN || tState == CarProperties.TRUNK_STATE_FULL_OPEN) pausedWhileClosing = false
 
+        // 空调内外循环实时回读（兼容 0x10030101/0x10030102 及 1/0 编码）
+        val liveCircRaw = runCatching { car.getIntProperty(CarProperties.AIR_CIRCULATION, 0) }
+            .getOrNull()
+            ?.takeIf { !CarProperties.isUnavailable(it) && it >= 0 }
+            ?: runCatching { car.getIntProperty(CarProperties.AIR_CIRCULATION, 1) }
+                .getOrNull()
+                ?.takeIf { !CarProperties.isUnavailable(it) && it >= 0 }
+        val liveRecirc = when (liveCircRaw) {
+            CarProperties.CIRCULATION_INNER, 1 -> true
+            CarProperties.CIRCULATION_OUTSIDE, 0 -> false
+            else -> prev.recirculationOn
+        }
+
         // 挡位解码（如果有值）
         val gearEvent = runCatching { car.getSensorEvent(SENSOR_GEAR) }.getOrDefault(0)
         val gearStr = when (gearEvent and 0xFF) {
@@ -210,6 +223,7 @@ class VehicleBridge(private val context: Context) {
             fuelLiters = liters,
             gear = gearStr,
             trunkState = tState,
+            recirculationOn = liveRecirc,
             trunkOpen = CarProperties.isTrunkOpen(tState),
             doorOpen = runCatching {
                 val ev = car.getSensorEvent(SENSOR_DOOR_OPEN)
@@ -340,6 +354,50 @@ class VehicleBridge(private val context: Context) {
         } catch (_: Throwable) {
             false
         }
+    }
+
+    /**
+     * 专门修复 2021 款星越L 空调「内循环 -> 外循环」不响应问题：
+     * 部分固件切内循环吃 0x10030101，但切回外循环需要 0x10030102 或 0 (OFF) 或带 global areaId。
+     * 写入后立即回读校验，若车机仍停留在内循环则自动尝试备选编码。
+     */
+    fun setAirCirculation(inner: Boolean): Boolean {
+        val car = glyCar ?: return false
+        val primaryValues = if (inner) {
+            intArrayOf(CarProperties.CIRCULATION_INNER, 1)
+        } else {
+            intArrayOf(CarProperties.CIRCULATION_OUTSIDE, 0, CarProperties.AIR_CIRCULATION)
+        }
+        val areas = intArrayOf(0, 1, 0x10000000)
+
+        fun matchesDesired(): Boolean? {
+            val cur = runCatching { car.getIntProperty(CarProperties.AIR_CIRCULATION, 0) }.getOrNull()
+                ?.takeIf { !CarProperties.isUnavailable(it) && it >= 0 }
+                ?: runCatching { car.getIntProperty(CarProperties.AIR_CIRCULATION, 1) }.getOrNull()
+                    ?.takeIf { !CarProperties.isUnavailable(it) && it >= 0 }
+                ?: return null
+            return if (inner) {
+                cur == CarProperties.CIRCULATION_INNER || cur == 1
+            } else {
+                cur == CarProperties.CIRCULATION_OUTSIDE || cur == 0
+            }
+        }
+
+        var anyAccepted = false
+        for (v in primaryValues) {
+            for (area in areas) {
+                val ok = runCatching {
+                    if (area == 0) car.setIntProperty(CarProperties.AIR_CIRCULATION, v)
+                    else car.setIntProperty(CarProperties.AIR_CIRCULATION, area, v)
+                }.getOrDefault(false)
+                if (ok) {
+                    anyAccepted = true
+                    val verified = matchesDesired()
+                    if (verified == true) return true
+                }
+            }
+        }
+        return anyAccepted
     }
 
     /** 探测当前 2021 款星越L 实车固件支持的传感器数值，方便定位转速/车速/电压真实 ID */

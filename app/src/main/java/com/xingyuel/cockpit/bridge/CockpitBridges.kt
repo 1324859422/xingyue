@@ -14,6 +14,10 @@ import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.view.KeyEvent
+import android.media.MediaMetadata
+import android.media.session.MediaController
+import android.media.session.MediaSessionManager
+import android.media.session.PlaybackState
 import android.view.accessibility.AccessibilityEvent
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
@@ -488,6 +492,67 @@ object MediaNotificationStore {
             fromNotification = true,
             updatedAtMs = System.currentTimeMillis()
         )
+    }
+
+    private fun findBestMediaController(context: Context): MediaController? {
+        if (!isNotificationAccessEnabled(context)) return null
+        return runCatching {
+            val mgr = context.getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager ?: return null
+            val comp = ComponentName(context, CockpitNotificationListener::class.java)
+            val controllers = mgr.getActiveSessions(comp)
+            if (controllers.isEmpty()) return null
+            // 优先选择正在播放的会话，其次选择已知音乐 App，最后取首个会话
+            controllers.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING }
+                ?: controllers.firstOrNull { it.packageName in musicPackages }
+                ?: controllers.firstOrNull()
+        }.getOrNull()
+    }
+
+    /** 直接通过系统 MediaSessionManager 控制车机 QQ音乐/网易云/蓝牙音乐，绕过被拦截的广播 */
+    fun controlActiveMediaSession(context: Context, keyCode: Int): Boolean {
+        val ctrl = findBestMediaController(context) ?: return false
+        return runCatching {
+            val tc = ctrl.transportControls
+            when (keyCode) {
+                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                    val st = ctrl.playbackState?.state
+                    if (st == PlaybackState.STATE_PLAYING) tc.pause() else tc.play()
+                }
+                KeyEvent.KEYCODE_MEDIA_PLAY -> tc.play()
+                KeyEvent.KEYCODE_MEDIA_PAUSE -> tc.pause()
+                KeyEvent.KEYCODE_MEDIA_NEXT -> tc.skipToNext()
+                KeyEvent.KEYCODE_MEDIA_PREVIOUS -> tc.skipToPrevious()
+                else -> return false
+            }
+            ApiCallTracker.markCalled("notify_media")
+            true
+        }.getOrDefault(false)
+    }
+
+    /** 定时从活跃 MediaController 同步歌名、歌手与真实播放状态（弥补部分车机音乐不发通知栏的问题） */
+    fun syncFromActiveMediaSessions(context: Context): Boolean? {
+        val ctrl = findBestMediaController(context) ?: return null
+        return runCatching {
+            val meta = ctrl.metadata
+            val title = meta?.getString(MediaMetadata.METADATA_KEY_TITLE)?.trim().orEmpty()
+            val artist = meta?.getString(MediaMetadata.METADATA_KEY_ARTIST)?.trim().orEmpty()
+            val pkg = ctrl.packageName.orEmpty()
+            val label = musicPackages[pkg] ?: "车载音乐"
+            val playing = ctrl.playbackState?.state == PlaybackState.STATE_PLAYING
+            if (title.isNotBlank() || artist.isNotBlank()) {
+                val prev = nowPlaying
+                nowPlaying = prev.copy(
+                    sourceName = label,
+                    packageName = pkg,
+                    title = title.ifBlank { prev.title },
+                    lyricCurrent = if (artist.isNotBlank()) "♪ $artist" else prev.lyricCurrent,
+                    lyricNext = if (playing) "正在播放 · $label" else "已暂停 · $label",
+                    fromNotification = true,
+                    updatedAtMs = System.currentTimeMillis()
+                )
+            }
+            playing
+        }.getOrNull()
     }
 }
 
