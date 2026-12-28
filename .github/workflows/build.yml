@@ -61,8 +61,18 @@ jobs:
               --notes "Binz小助手 V${VNAME} (code=${VCODE}) 自动发布"
           fi
           GH_RAW_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}/${ATTACH_NAME}"
-          GH_MIRROR_URL="https://gh-proxy.com/${GH_RAW_URL}"
           echo "GitHub Release 直链就绪: ${GH_RAW_URL}"
+          # 实测选出真正返回 200/206 的可用加速直链，绝不把 404 链接写进 version.json
+          GH_MIRROR_URL="${GH_RAW_URL}"
+          for CAND in             "https://ghfast.top/${GH_RAW_URL}"             "https://gh-proxy.org/${GH_RAW_URL}"             "https://gh-proxy.com/${GH_RAW_URL}"             "${GH_RAW_URL}"; do
+            TEST_CODE=$(curl -sSL --max-time 15 -r 0-1023 -o /dev/null -w "%{http_code}" "$CAND" || echo "000")
+            echo "探测下载通道 ${CAND} -> HTTP ${TEST_CODE}"
+            if [ "$TEST_CODE" = "200" ] || [ "$TEST_CODE" = "206" ]; then
+              GH_MIRROR_URL="$CAND"
+              break
+            fi
+          done
+          echo "选用 GitHub 兜底直链: ${GH_MIRROR_URL}"
 
           if [ -z "$GITEE_TOKEN" ]; then
             echo "未配置 GITEE_TOKEN，跳过 Gitee 同步"

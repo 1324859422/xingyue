@@ -256,17 +256,45 @@ object ApiCallTracker {
     val channels: List<ApiChannelSpec> = listOf(
         ApiChannelSpec(
             id = "ecarx",
-            name = "ECARX 原厂车控接口",
+            name = "动力与行驶传感 (ECARX)",
             actionLabel = "重连检测",
             apis = listOf(
-                ApiSubEntry("ecarx_fuel_l", "SENSOR_FUEL_LEVEL (0x100600)", "读取实时剩余油量（毫升自动换算升）"),
-                ApiSubEntry("ecarx_fuel_pct", "SENSOR_FUEL_PERCENT (0x404500)", "读取油量百分比与自动加油检测"),
-                ApiSubEntry("ecarx_speed", "SENSOR_CAR_SPEED (0x100100)", "读取原车实时车速与水温"),
-                ApiSubEntry("ecarx_seat_heat", "SEAT_HEATING (0x10050200)", "控制主/副驾座椅加热 关/1/2/3 档"),
-                ApiSubEntry("ecarx_seat_vent", "SEAT_VENTILATION (0x10050100)", "控制主/副驾座椅通风 关/1/2/3 档"),
-                ApiSubEntry("ecarx_trunk", "TRUNK_COMMAND / PAUSE (0x21020101)", "电动后备箱打开、中途急停与关闭"),
-                ApiSubEntry("ecarx_wiper", "WIPER_SERVICE (0x200c0100)", "竖起雨刮进入维修/洗车防冻位置"),
-                ApiSubEntry("ecarx_door", "DOOR_OPEN_STATUS (0x200100)", "检测车门开关状态并触发开关门音效")
+                ApiSubEntry("ecarx_speed", "SENSOR_CAR_SPEED (0x100100)", "实时车速（m/s×3.6=km/h）"),
+                ApiSubEntry("ecarx_rpm", "SENSOR_RPM_KX11 (0x100900)", "发动机转速、启停判定与熄火行程报告"),
+                ApiSubEntry("ecarx_accel", "SENSOR_ACCEL_PEDAL (0x101400)", "油门踏板开合深度与急加速统计"),
+                ApiSubEntry("ecarx_brake", "SENSOR_BRAKE_PEDAL (0x101300)", "刹车制动深度与急刹车统计"),
+                ApiSubEntry("ecarx_steer", "SENSOR_STEERING_ANGLE (0x101000)", "方向盘实时转角（弧度转角度）")
+            )
+        ),
+        ApiChannelSpec(
+            id = "fuel_maint",
+            name = "油量、里程与保养 (ECARX)",
+            actionLabel = "刷新读数",
+            apis = listOf(
+                ApiSubEntry("ecarx_fuel_pct", "SENSOR_FUEL_PERCENT (0x404500)", "油量百分比与油量突增≥12%自动加油识别"),
+                ApiSubEntry("ecarx_fuel_l", "SENSOR_FUEL_LEVEL (0x100600)", "剩余油量升数（ml 自动换算 L）"),
+                ApiSubEntry("ecarx_odo", "SENSOR_ODOMETER (0x100700)", "实车总里程自动同步到爱车档案"),
+                ApiSubEntry("ecarx_range", "SENSOR_RANGE_KM (0x100800)", "实时表显剩余续航里程"),
+                ApiSubEntry("ecarx_avg_fuel", "SENSOR_AVG_FUEL (0x102400)", "实车综合平均油耗 (L/100km)"),
+                ApiSubEntry("ecarx_oil", "SENSOR_OIL_LEVEL (0x102700)", "发动机机油液位百分比"),
+                ApiSubEntry("ecarx_maint", "SENSOR_MAINT (0x403000/0x403100)", "距下次保养剩余公里与天数")
+            )
+        ),
+        ApiChannelSpec(
+            id = "hvac_ctrl",
+            name = "空调温控与车身控制 (IHvac/BCM)",
+            actionLabel = "探测空调",
+            apis = listOf(
+                ApiSubEntry("ecarx_temp", "INDOOR/AMBIENT (0x100C00/0x100B00)", "实时车内与车外环境温度"),
+                ApiSubEntry("ecarx_hvac_main", "IHvac (Power/AC/AUTO/Temp/Fan)", "空调总开关、制冷、温度与风量动态反射控制"),
+                ApiSubEntry("ecarx_circ", "AIR_CIRCULATION (0x10030100)", "内外循环切换与实车状态回读"),
+                ApiSubEntry("ecarx_defrost", "DEFROST_REAR (0x10040300)", "后风挡与外后视镜除雾加热"),
+                ApiSubEntry("ecarx_seat_heat", "SEAT_HEATING (0x10050200)", "主/副驾座椅加热 关/1/2/3 档"),
+                ApiSubEntry("ecarx_seat_vent", "SEAT_VENTILATION (0x10050100)", "主驾座椅通风 关/1/2/3 档"),
+                ApiSubEntry("ecarx_trunk", "TRUNK_COMMAND (0x21020100)", "电动尾门打开、中途急停与关闭"),
+                ApiSubEntry("ecarx_hdc", "HDC_SWITCH (0x20060500)", "陡坡缓降开关控制"),
+                ApiSubEntry("ecarx_wiper", "WIPER_SERVICE (0x200C0100)", "雨刮维修/洗车防冻位置"),
+                ApiSubEntry("ecarx_door", "DOOR_OPEN_STATUS (0x200100)", "车门开关检测与自定义提示音")
             )
         ),
         ApiChannelSpec(
@@ -278,7 +306,7 @@ object ApiCallTracker {
                 ApiSubEntry("adb_media_key", "input keyevent 85 / 87 / 88", "系统级发送音乐播放/暂停/切歌指令"),
                 ApiSubEntry("adb_wifi_fix", "captive_portal_mode 0", "修复星越L车机连热点 WiFi 感叹号"),
                 ApiSubEntry("adb_trim_mem", "am kill-all", "一键清理高通 8155 后台冗余进程"),
-                ApiSubEntry("adb_factory", "start EngineeringMode", "快捷唤起吉利原厂工程模式")
+                ApiSubEntry("adb_ota", "pm install -r -d", "自动更新静默覆盖安装并自动重启")
             )
         ),
         ApiChannelSpec(
@@ -286,7 +314,7 @@ object ApiCallTracker {
             name = "高德地图车机广播接口",
             actionLabel = "测试导航",
             apis = listOf(
-                ApiSubEntry("amap_recv_nav", "AUTONAVI_STANDARD_BROADCAST_SEND", "实时接收转向指引、剩余距离与限速"),
+                ApiSubEntry("amap_recv_nav", "AUTONAVI_STANDARD_BROADCAST_SEND", "实时接收转向指引、红绿灯倒计时与限速"),
                 ApiSubEntry("amap_home", "KEY_TYPE=10040 (回家/去公司)", "一键静默发起回家或去公司导航"),
                 ApiSubEntry("amap_gas", "KEY_TYPE=10036 (搜附近加油站)", "油量偏低时一键检索沿途加油站"),
                 ApiSubEntry("amap_exit", "KEY_TYPE=10010 (退出导航)", "一键结束当前高德导航播报")
@@ -294,21 +322,20 @@ object ApiCallTracker {
         ),
         ApiChannelSpec(
             id = "notify",
-            name = "系统通知栏监听（歌词与曲目）",
+            name = "媒体中心与歌词同步 (MediaSession)",
             actionLabel = "开启权限",
             apis = listOf(
-                ApiSubEntry("notify_media", "NotificationListenerService", "自动抓取网易云/QQ/酷狗当前歌名与歌词"),
-                ApiSubEntry("notify_active", "getActiveNotifications()", "同步前台播放器状态到首页媒体卡")
+                ApiSubEntry("notify_media", "MediaSessionManager + NotificationListener", "同步网易云/QQ/酷狗封面、歌名与歌词"),
+                ApiSubEntry("notify_active", "TransportControls (play/pause/next)", "零延迟直控第三方音乐播放与切歌")
             )
         ),
         ApiChannelSpec(
             id = "a11y",
-            name = "系统无障碍服务（方向盘按键拦截）",
+            name = "系统无障碍服务（方向盘按键）",
             actionLabel = "去授权",
             apis = listOf(
-                ApiSubEntry("a11y_wheel_key", "onKeyEvent() KeyFilter", "实时抓取并映射方向盘物理按键 单击/双击/长按"),
-                ApiSubEntry("a11y_global", "performGlobalAction()", "辅助返回桌面、分屏或消除系统弹窗"),
-                ApiSubEntry("a11y_window", "onAccessibilityEvent()", "监听车机前台应用切换事件")
+                ApiSubEntry("a11y_wheel_key", "onKeyEvent() KeyFilter", "实车抓码并映射方向盘单击/双击/长按"),
+                ApiSubEntry("a11y_global", "performGlobalAction()", "辅助返回桌面、仪表投射开关与方控切歌")
             )
         ),
         ApiChannelSpec(
@@ -316,8 +343,8 @@ object ApiCallTracker {
             name = "吉利 DIM 仪表飞屏接口",
             actionLabel = "去投射页",
             apis = listOf(
-                ApiSubEntry("dim_displays", "DisplayManager.getDisplays()", "扫描中控/副驾/仪表多块屏幕 ID"),
-                ApiSubEntry("dim_cast", "Presentation (Display #2)", "把定制仪表皮肤投射到副屏或仪表盘")
+                ApiSubEntry("dim_displays", "DisplayManager.getDisplays()", "识别中控/副驾/主驾仪表四块屏幕 ID"),
+                ApiSubEntry("dim_cast", "dimprotocol / ecarx_multidisplay", "定制仪表皮肤投射与一键开启/关闭")
             )
         ),
         ApiChannelSpec(
@@ -325,17 +352,18 @@ object ApiCallTracker {
             name = "手机局域网快传 (HTTP :8899)",
             actionLabel = "开关服务",
             apis = listOf(
-                ApiSubEntry("lan_http", "ServerSocket(:8899)", "手机浏览器扫码/输网址直接连车机"),
-                ApiSubEntry("lan_upload", "POST /upload -> XingyueL/Sound", "手机直传自定义开关门/换挡 MP3 音效")
+                ApiSubEntry("lan_http", "ServerSocket(:8899)", "手机浏览器扫码直连车机"),
+                ApiSubEntry("lan_upload", "POST /upload -> XingyueL/Sound", "手机无线上传自定义开关门/换挡音效")
             )
         ),
         ApiChannelSpec(
             id = "obd2",
-            name = "蓝牙 OBD2 故障与数据接口",
+            name = "蓝牙 OBD2 & 车架号硬件探测",
             actionLabel = "去连接",
             apis = listOf(
-                ApiSubEntry("obd_rpm", "PID 010C / 010D / 0105", "读取发动机转速、车速与冷却液水温"),
-                ApiSubEntry("obd_volt", "ATRV (电瓶电压)", "读取 12V 蓄电池实时健康电压")
+                ApiSubEntry("obd_rpm", "PID 010C / 010D / 0105", "蓝牙读取转速、车速与冷却液水温"),
+                ApiSubEntry("obd_volt", "ATRV (电瓶电压)", "读取 12V 蓄电池实时健康电压"),
+                ApiSubEntry("sys_vin", "Device.getVin() / SystemProperties", "首次启动自动探测车型、系统版本与车架号")
             )
         )
     )

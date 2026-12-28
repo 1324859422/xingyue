@@ -96,9 +96,27 @@ object AutoUpdater {
         fallbackApkUrl: String = "",
         onProgress: (Int) -> Unit
     ): Result<File> = withContext(Dispatchers.IO) {
-        val primary = downloadSingleApk(context, apkUrl, onProgress)
-        if (primary.isSuccess || fallbackApkUrl.isBlank()) return@withContext primary
-        downloadSingleApk(context, fallbackApkUrl, onProgress)
+        val candidates = linkedSetOf<String>()
+        if (apkUrl.isNotBlank()) candidates.add(apkUrl.trim())
+        if (fallbackApkUrl.isNotBlank()) candidates.add(fallbackApkUrl.trim())
+        // 若包含 GitHub 直链，自动补充多个国内加速镜像兜底，避免单个代理 404
+        val ghRaw = listOf(apkUrl, fallbackApkUrl)
+            .map { it.trim() }
+            .firstOrNull { it.contains("https://github.com/") }
+            ?.let { it.substring(it.indexOf("https://github.com/")) }
+        if (!ghRaw.isNullOrBlank()) {
+            candidates.add("https://ghfast.top/$ghRaw")
+            candidates.add("https://gh-proxy.org/$ghRaw")
+            candidates.add("https://gh-proxy.com/$ghRaw")
+            candidates.add(ghRaw)
+        }
+        var lastResult: Result<File> = Result.failure(IllegalStateException("无有效下载地址"))
+        for (url in candidates) {
+            val res = downloadSingleApk(context, url, onProgress)
+            if (res.isSuccess) return@withContext res
+            lastResult = res
+        }
+        lastResult
     }
 
     private suspend fun downloadSingleApk(
@@ -111,22 +129,40 @@ object AutoUpdater {
             val outFile = File(targetDir, "Binz-update.apk")
             if (outFile.exists()) outFile.delete()
 
-            val url = URL("$apkUrl?t=${System.currentTimeMillis()}")
-            val conn = (url.openConnection() as HttpURLConnection).apply {
-                connectTimeout = 15000
-                readTimeout = 60000
-                instanceFollowRedirects = true
-                requestMethod = "GET"
-                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 9) AppleWebKit/537.36")
-                setRequestProperty("Connection", "close")
+            // 不再给 APK 链接拼 ?t= 时间戳，并手动跟随 301/302/307/308 跨站重定向
+            var currentUrl = URL(apkUrl)
+            var conn: HttpURLConnection? = null
+            var hops = 0
+            while (hops < 6) {
+                val c = (currentUrl.openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 15000
+                    readTimeout = 60000
+                    instanceFollowRedirects = false
+                    requestMethod = "GET"
+                    setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 9) AppleWebKit/537.36")
+                    setRequestProperty("Accept", "*/*")
+                    setRequestProperty("Connection", "close")
+                }
+                val code = c.responseCode
+                if (code in listOf(301, 302, 303, 307, 308)) {
+                    val loc = c.getHeaderField("Location")
+                    c.disconnect()
+                    if (loc.isNullOrBlank()) throw IllegalStateException("重定向缺少目标地址")
+                    currentUrl = URL(currentUrl, loc)
+                    hops++
+                    continue
+                }
+                conn = c
+                break
             }
+            val finalConn = conn ?: throw IllegalStateException("重定向次数过多")
             try {
-                val code = conn.responseCode
+                val code = finalConn.responseCode
                 if (code !in 200..299) throw IllegalStateException("下载失败 HTTP $code")
-                val total = conn.contentLengthLong.coerceAtLeast(1L)
+                val total = finalConn.contentLengthLong.coerceAtLeast(1L)
                 var downloaded = 0L
                 var lastPct = -1
-                conn.inputStream.use { input ->
+                finalConn.inputStream.use { input ->
                     FileOutputStream(outFile).use { output ->
                         val buf = ByteArray(16 * 1024)
                         while (true) {
@@ -148,7 +184,7 @@ object AutoUpdater {
                 }
                 outFile
             } finally {
-                conn.disconnect()
+                finalConn.disconnect()
             }
         }
     }

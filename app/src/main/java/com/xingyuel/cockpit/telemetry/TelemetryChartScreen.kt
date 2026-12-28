@@ -41,6 +41,10 @@ import kotlin.math.abs
 @Composable
 fun TelemetryChartScreen(
     samples: List<TelemetrySample>,
+    roundSamples: List<TelemetrySample> = emptyList(),
+    showRoundOnly: Boolean = true,
+    onToggleRoundOnly: (Boolean) -> Unit = {},
+    onOpenRoundReport: () -> Unit = {},
     selectedCurves: Set<CurveMetric>,
     onToggleCurve: (CurveMetric) -> Unit,
     retentionDays: Int,
@@ -54,7 +58,8 @@ fun TelemetryChartScreen(
     textSecondary: Color,
     accent: Color
 ) {
-    val latest = samples.lastOrNull()
+    val displaySamples = if (showRoundOnly) roundSamples else samples
+    val latest = displaySamples.lastOrNull()
     val timeFmt = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
     var splitMode by remember { mutableStateOf(true) }
     var collapsedCurves by remember { mutableStateOf(setOf<CurveMetric>()) }
@@ -77,7 +82,11 @@ fun TelemetryChartScreen(
             Column {
                 Text("车辆数据曲线（点卡片标题可折叠）", color = textPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 Text(
-                    "已存 ${samples.size} 条 · 约 ${storageKb}KB · 超过 ${retentionDays} 天自动清理",
+                    if (showRoundOnly) {
+                        "本回合临时记录 ${roundSamples.size} 条 · 下电或下次点火自动清零"
+                    } else {
+                        "永久历史 ${samples.size} 条 · 约 ${storageKb}KB · 超过 ${retentionDays} 天自动清理"
+                    },
                     color = textSecondary,
                     fontSize = 10.sp
                 )
@@ -124,18 +133,41 @@ fun TelemetryChartScreen(
                     }
                 }
 
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(if (showRoundOnly) Color(0x2234C759) else bgCard)
+                        .border(1.dp, if (showRoundOnly) Color(0xFF28A745) else border, RoundedCornerShape(50))
+                        .clickable { onToggleRoundOnly(true) }
+                        .padding(horizontal = 9.dp, vertical = 4.dp)
+                ) {
+                    Text("本回合", color = if (showRoundOnly) Color(0xFF28A745) else textSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                }
                 listOf(1, 3, 7).forEach { days ->
-                    val on = retentionDays == days
+                    val on = !showRoundOnly && retentionDays == days
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
                             .background(if (on) accent.copy(alpha = 0.16f) else bgCard)
                             .border(1.dp, if (on) accent else border, RoundedCornerShape(50))
-                            .clickable { onChangeRetention(days) }
+                            .clickable {
+                                onToggleRoundOnly(false)
+                                onChangeRetention(days)
+                            }
                             .padding(horizontal = 9.dp, vertical = 4.dp)
                     ) {
                         Text("留${days}天", color = if (on) accent else textSecondary, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
                     }
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(accent.copy(alpha = 0.14f))
+                        .border(1.dp, accent.copy(alpha = 0.5f), RoundedCornerShape(50))
+                        .clickable { onOpenRoundReport() }
+                        .padding(horizontal = 9.dp, vertical = 4.dp)
+                ) {
+                    Text("行程报告", color = accent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                 }
                 Box(
                     modifier = Modifier
@@ -180,7 +212,7 @@ fun TelemetryChartScreen(
         }
 
         // 主曲线显示区
-        if (samples.size < 2) {
+        if (displaySamples.size < 2) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -206,7 +238,7 @@ fun TelemetryChartScreen(
             }
         } else if (splitMode) {
             // ===== 分图独立双列瀑布流（折叠任意卡片，下方卡片立即无缝顶上去，绝不留空！） =====
-            val visible = samples.takeLast(60)
+            val visible = displaySamples.takeLast(60)
             val activeList = CurveMetric.values().filter { it in selectedCurves }
             val leftMetrics = activeList.filterIndexed { idx, _ -> idx % 2 == 0 }
             val rightMetrics = activeList.filterIndexed { idx, _ -> idx % 2 == 1 }
@@ -263,7 +295,7 @@ fun TelemetryChartScreen(
             }
         } else {
             // ===== 叠加对比模式（每条曲线独立归一化 + 车机安全折线 + 完整数值刻度） =====
-            val visible = samples.takeLast(60)
+            val visible = displaySamples.takeLast(60)
             val activeList = CurveMetric.values().filter { it in selectedCurves }
             val primaryMetric = activeList.first()
             val primaryVals = visible.map { it.valueOf(primaryMetric) }

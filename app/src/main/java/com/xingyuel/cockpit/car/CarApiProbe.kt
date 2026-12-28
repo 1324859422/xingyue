@@ -140,6 +140,50 @@ object CarApiProbe {
         return sb.toString().trim()
     }
 
+    /** V13.0 扫描星越L ECARX 空调（IHvac）接口常量并自动存入带中文解释的数据字典 */
+    fun probeHvacSection(context: Context): String {
+        val sb = StringBuilder()
+        sb.appendLine("【ECARX 空调（IHvac）接口探测与字典入库】")
+        val kw = listOf("HVAC", "TEMP", "FAN", "POWER", "AUTO", "AC", "BLOW", "DEFROST", "CIRC", "SYNC", "DUAL", "ION", "PM25", "SEAT")
+        val targets = listOf(
+            "com.ecarx.xui.adaptapi.car.hvac.IHvac",
+            "com.geely.os.car.GlyCarPropertyIds"
+        )
+        val discovered = mutableListOf<InterfaceDictEntry>()
+        val nowStr = java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.CHINA).format(java.util.Date())
+        targets.forEach { clsName ->
+            runCatching {
+                val cls = Class.forName(clsName)
+                val fields = cls.fields
+                    .filter { java.lang.reflect.Modifier.isStatic(it.modifiers) && it.type == Int::class.javaPrimitiveType }
+                    .filter { f -> kw.any { k -> f.name.contains(k, ignoreCase = true) } }
+                    .sortedBy { it.name }
+                sb.appendLine("• $clsName（命中 ${fields.size} 项）")
+                fields.take(60).forEach { f ->
+                    val v = runCatching { f.getInt(null) }.getOrNull() ?: return@forEach
+                    val hex = "0x" + Integer.toHexString(v)
+                    val (zh, cat) = InterfaceDictionaryStore.inferZhMeaning(f.name)
+                    sb.appendLine("  $hex | ${f.name} -> $zh")
+                    discovered.add(
+                        InterfaceDictEntry(
+                            idHex = hex,
+                            constName = f.name,
+                            zhMeaning = zh,
+                            category = cat,
+                            latestValue = "已探测",
+                            updatedAt = nowStr
+                        )
+                    )
+                }
+            }.onFailure {
+                sb.appendLine("• $clsName: 当前设备未内置此系统类（请在星越L实车上点探测）")
+            }
+        }
+        val added = InterfaceDictionaryStore.upsertDiscovered(context, discovered)
+        sb.appendLine("已自动保存 ${discovered.size} 条接口解释到「接口中心 -> 已抓取数据字典」（本次新增 $added 条）")
+        return sb.toString().trim()
+    }
+
     fun saveFullReport(context: Context, reportText: String): String {
         val dirs = listOfNotNull(
             File("/sdcard/XingyueL"),

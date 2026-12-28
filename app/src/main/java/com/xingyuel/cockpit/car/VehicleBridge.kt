@@ -202,6 +202,16 @@ class VehicleBridge(private val context: Context) {
             else -> prev.gear
         }
 
+        if (rpmRaw != null) ApiCallTracker.markCalled("ecarx_rpm")
+        if (accelRaw != null) ApiCallTracker.markCalled("ecarx_accel")
+        if (brakeRaw != null) ApiCallTracker.markCalled("ecarx_brake")
+        if (steeringRaw != null) ApiCallTracker.markCalled("ecarx_steer")
+        if (odoRaw != null) ApiCallTracker.markCalled("ecarx_odo")
+        if (rangeRaw != null) ApiCallTracker.markCalled("ecarx_range")
+        if (avgFuelRaw != null) ApiCallTracker.markCalled("ecarx_avg_fuel")
+        if (oilLevelRaw != null) ApiCallTracker.markCalled("ecarx_oil")
+        if (maintKmRaw != null || maintHoursRaw != null) ApiCallTracker.markCalled("ecarx_maint")
+        if (indoorRaw != null || ambientRaw != null) ApiCallTracker.markCalled("ecarx_temp")
         return prev.copy(
             ecarxAvailable = true,
             statusMessage = "ECARX 实车已连",
@@ -337,6 +347,9 @@ class VehicleBridge(private val context: Context) {
 
     fun setToggle(propertyId: Int, areaId: Int, value: Int): Boolean {
         if (propertyId == CarProperties.WIPER_SERVICE_POSITION) ApiCallTracker.markCalled("ecarx_wiper")
+        if (propertyId == CarProperties.DEFROST_REAR) ApiCallTracker.markCalled("ecarx_defrost")
+        if (propertyId == CarProperties.HDC_SWITCH) ApiCallTracker.markCalled("ecarx_hdc")
+        if (propertyId == CarProperties.AIR_CIRCULATION) ApiCallTracker.markCalled("ecarx_circ")
         val car = glyCar ?: return false
         return try {
             val ok1 = runCatching {
@@ -362,6 +375,7 @@ class VehicleBridge(private val context: Context) {
      * 写入后立即回读校验，若车机仍停留在内循环则自动尝试备选编码。
      */
     fun setAirCirculation(inner: Boolean): Boolean {
+        ApiCallTracker.markCalled("ecarx_circ")
         val car = glyCar ?: return false
         val primaryValues = if (inner) {
             intArrayOf(CarProperties.CIRCULATION_INNER, 1)
@@ -401,6 +415,58 @@ class VehicleBridge(private val context: Context) {
     }
 
     /** 探测当前 2021 款星越L 实车固件支持的传感器数值，方便定位转速/车速/电压真实 ID */
+    /**
+     * V13.0 动态反射调用 ECARX IHvac 空调主控接口（电源 / A/C / AUTO / SYNC / 前除雾 / 温度 / 风量）
+     * 自动在车机内置的 IHvac / GlyCarPropertyIds 类中匹配对应常量 ID，避免不同年款固件 ID 差异
+     */
+    fun setHvacDynamic(
+        keywords: List<String>,
+        intValue: Int? = null,
+        floatValue: Float? = null,
+        areaId: Int = 0
+    ): Pair<Boolean, String> {
+        ApiCallTracker.markCalled("ecarx_hvac_main")
+        val car = glyCar ?: return false to "未连接实车 ECARX（已模拟更新界面）"
+        val propId = resolveHvacConstant(keywords)
+            ?: return false to "待实车探测此项空调 ID（可点右上角「探测空调接口」抓取）"
+        val ok = runCatching {
+            when {
+                floatValue != null -> {
+                    if (areaId == 0) car.setFloatProperty(propId, floatValue)
+                    else car.setFloatProperty(propId, areaId, floatValue)
+                }
+                intValue != null -> {
+                    val ok1 = if (areaId == 0) car.setIntProperty(propId, intValue)
+                    else car.setIntProperty(propId, areaId, intValue)
+                    if (ok1) true
+                    else runCatching { car.setIntProperty(propId, 0x10000000, intValue) }.getOrDefault(false)
+                }
+                else -> false
+            }
+        }.getOrDefault(false)
+        val hex = "0x" + Integer.toHexString(propId)
+        return ok to if (ok) "已发送空调指令 ($hex)" else "指令已发 ($hex)，若未响应请点「探测空调接口」核对"
+    }
+
+    private fun resolveHvacConstant(keywords: List<String>): Int? {
+        val classes = listOf(
+            "com.ecarx.xui.adaptapi.car.hvac.IHvac",
+            "com.geely.os.car.GlyCarPropertyIds"
+        )
+        for (clsName in classes) {
+            val found = runCatching {
+                val cls = Class.forName(clsName)
+                cls.fields.firstOrNull { f ->
+                    java.lang.reflect.Modifier.isStatic(f.modifiers) &&
+                        f.type == Int::class.javaPrimitiveType &&
+                        keywords.all { k -> f.name.contains(k, ignoreCase = true) }
+                }?.getInt(null)
+            }.getOrNull()
+            if (found != null) return found
+        }
+        return null
+    }
+
     fun probeRealCarSensors(): String {
         val car = glyCar
         if (car == null || !car.isConnected) return "ECARX 未连接，无法探测实车传感器"
