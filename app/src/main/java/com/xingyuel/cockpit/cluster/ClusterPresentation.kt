@@ -762,3 +762,60 @@ private class ClusterNativeView(context: Context) : View(context) {
         }
     }
 }
+
+object ProjectionExitOverlay {
+    private var overlayView: View? = null
+
+    fun show(hostContext: Context, onExit: () -> Unit) {
+        dismiss(hostContext)
+        val appCtx = hostContext.applicationContext
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(appCtx)) return
+        val wm = appCtx.getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return
+        val btn = android.widget.TextView(appCtx).apply {
+            text = "  停止投射 ✕  "
+            setTextColor(Color.WHITE)
+            textSize = 16f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = android.view.Gravity.CENTER
+            setPadding(36, 20, 36, 20)
+            background = android.graphics.drawable.GradientDrawable().apply {
+                shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+                cornerRadius = 999f
+                setColor(Color.argb(235, 229, 57, 53))
+                setStroke(3, Color.WHITE)
+            }
+            setOnClickListener {
+                onExit()
+            }
+        }
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+            } else {
+                @Suppress("DEPRECATION")
+                WindowManager.LayoutParams.TYPE_PHONE
+            },
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = android.view.Gravity.TOP or android.view.Gravity.END
+            x = 40
+            y = 40
+        }
+        runCatching {
+            wm.addView(btn, lp)
+            overlayView = btn
+        }
+    }
+
+    fun dismiss(hostContext: Context) {
+        val v = overlayView ?: return
+        overlayView = null
+        val wm = hostContext.applicationContext.getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return
+        runCatching { wm.removeView(v) }
+    }
+}
