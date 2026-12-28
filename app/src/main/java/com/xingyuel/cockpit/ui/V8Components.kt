@@ -749,19 +749,19 @@ fun V8TelemetryStrip(
         Triple("油量", "${snapshot.fuelPercent.toInt()}%", String.format("%.1fL", snapshot.fuelLiters)),
         Triple("转速", snapshot.rpm?.toString() ?: "--", "RPM"),
         Triple("刹车", snapshot.brakePercent?.let { "${it.toInt()}%" } ?: "--", "踏板"),
-        Triple("油耗", snapshot.avgFuelL100?.let { String.format("%.1f", it) } ?: "--", "L/100")
+        Triple("油门", snapshot.accelPercent?.let { "${it.toInt()}%" } ?: "--", "开合度")
     )
     val fillRatios = listOf(
         (snapshot.fuelPercent / 100f).coerceIn(0f, 1f),
         ((snapshot.rpm ?: 0) / 6500f).coerceIn(0f, 1f),
         ((snapshot.brakePercent ?: 0f) / 100f).coerceIn(0f, 1f),
-        ((snapshot.avgFuelL100 ?: 0f) / 18f).coerceIn(0f, 1f)
+        ((snapshot.accelPercent ?: 0f) / 100f).coerceIn(0f, 1f)
     )
     val liquidColors = listOf(
         if (snapshot.fuelPercent in 0.1f..15f) palette.danger else palette.accent,
         Color(0xFF8B5CF6),
         palette.danger,
-        if ((snapshot.avgFuelL100 ?: 0f) > 12f) palette.orange else palette.green
+        if ((snapshot.accelPercent ?: 0f) > 65f) palette.orange else palette.green
     )
     val accentColors = listOf(palette.accent, palette.textPrimary, palette.danger, palette.green)
 
@@ -1289,23 +1289,88 @@ fun CarProfileScreen(
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Column(
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(palette.cardCornerDp.dp))
                 .background(palette.bgPanel)
                 .border(1.dp, palette.border, RoundedCornerShape(palette.cardCornerDp.dp))
                 .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(profile.modelName, fontSize = 17.sp, fontWeight = FontWeight.ExtraBold, color = palette.textPrimary)
-            Text(profile.hardwareSpec, fontSize = 12.sp, color = palette.textSecondary)
-            Text(
-                text = "自动加油监测：${profile.lastRefuelText}",
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = palette.green
-            )
+            Column(modifier = Modifier.weight(1.25f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text(profile.modelName, fontSize = 17.sp, fontWeight = FontWeight.ExtraBold, color = palette.textPrimary)
+                Text(profile.hardwareSpec, fontSize = 12.sp, color = palette.textSecondary)
+                Text(
+                    text = "自动加油监测：${profile.lastRefuelText}",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.green
+                )
+            }
+            // 车况油耗与机油横条卡片（区别于首页液位泡泡，更适合档案阅读）
+            val fuelVal = liveAvgFuel
+            val fuelRatio = ((fuelVal ?: 0f) / 16f).coerceIn(0f, 1f)
+            val fuelColor = when {
+                fuelVal == null -> palette.textSecondary
+                fuelVal <= 8.5f -> palette.green
+                fuelVal <= 11.5f -> palette.accent
+                else -> palette.orange
+            }
+            val fuelTag = when {
+                fuelVal == null -> "待连接实车"
+                fuelVal <= 8.5f -> "经济省油"
+                fuelVal <= 11.5f -> "综合正常"
+                else -> "市区偏高"
+            }
+            Column(
+                modifier = Modifier
+                    .weight(0.95f)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(palette.bgCard)
+                    .border(1.dp, palette.border, RoundedCornerShape(14.dp))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Bottom) {
+                    Text("综合平均油耗", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = palette.textSecondary)
+                    Text(fuelTag, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = fuelColor)
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Bottom) {
+                    Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            fuelVal?.let { String.format("%.1f", it) } ?: "--",
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = fuelColor
+                        )
+                        Text("L/100km", fontSize = 11.sp, color = palette.textSecondary, modifier = Modifier.padding(bottom = 3.dp))
+                    }
+                    Text(
+                        "机油 ${liveOilPct?.let { "${it}%" } ?: "--"}",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.textPrimary,
+                        modifier = Modifier.padding(bottom = 3.dp)
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(palette.border.copy(alpha = 0.55f))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(fuelRatio.coerceAtLeast(0.03f))
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(50))
+                            .background(fuelColor)
+                    )
+                }
+            }
         }
 
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1754,62 +1819,114 @@ fun HomeTpmsCard(
 fun HomeSteeringCard(
     palette: CockpitPalette,
     steeringRaw: Float?,
-    accelPercent: Float?,
+    indoorTempC: Float?,
     ambientTempC: Float?,
     modifier: Modifier = Modifier
 ) {
     val steerDeg = (steeringRaw ?: 0f).coerceIn(-540f, 540f)
     val wheelVisualDeg = -steerDeg
+    val dirLabel = when {
+        steeringRaw == null -> "方向盘转角"
+        kotlin.math.abs(steerDeg) < 3f -> "方向盘 · 已回正"
+        steerDeg > 0f -> "方向盘 · 左转"
+        else -> "方向盘 · 右转"
+    }
     Row(
         modifier = modifier
             .fillMaxSize()
             .clip(RoundedCornerShape(palette.cardCornerDp.dp))
             .background(palette.bgPanel)
             .border(1.dp, palette.border, RoundedCornerShape(palette.cardCornerDp.dp))
-            .padding(12.dp),
+            .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp)
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Box(
-            modifier = Modifier
-                .size(86.dp)
-                .graphicsLayer { rotationZ = wheelVisualDeg },
-            contentAlignment = Alignment.Center
+        // 左半：可旋转方向盘 + 实时角度
+        Row(
+            modifier = Modifier.weight(1.05f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
-                val c = androidx.compose.ui.geometry.Offset(size.width / 2f, size.height / 2f)
-                val r = size.minDimension * 0.42f
-                drawCircle(
+            Box(
+                modifier = Modifier
+                    .size(78.dp)
+                    .graphicsLayer { rotationZ = wheelVisualDeg },
+                contentAlignment = Alignment.Center
+            ) {
+                androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
+                    val c = androidx.compose.ui.geometry.Offset(size.width / 2f, size.height / 2f)
+                    val r = size.minDimension * 0.42f
+                    drawCircle(
+                        color = palette.accent,
+                        radius = r,
+                        center = c,
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 7f)
+                    )
+                    drawLine(
+                        color = Color(0xFFEF4444),
+                        start = androidx.compose.ui.geometry.Offset(c.x, c.y - r - 4f),
+                        end = androidx.compose.ui.geometry.Offset(c.x, c.y - r + 9f),
+                        strokeWidth = 5f,
+                        cap = androidx.compose.ui.graphics.StrokeCap.Round
+                    )
+                    drawLine(palette.textSecondary, c, androidx.compose.ui.geometry.Offset(c.x - r * 0.92f, c.y + r * 0.08f), strokeWidth = 6f)
+                    drawLine(palette.textSecondary, c, androidx.compose.ui.geometry.Offset(c.x + r * 0.92f, c.y + r * 0.08f), strokeWidth = 6f)
+                    drawLine(palette.textSecondary, c, androidx.compose.ui.geometry.Offset(c.x, c.y + r * 0.92f), strokeWidth = 6f)
+                    drawCircle(color = palette.bgCard, radius = r * 0.30f, center = c)
+                    drawCircle(color = palette.accent.copy(alpha = 0.7f), radius = r * 0.30f, center = c, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2f))
+                }
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(dirLabel, color = palette.textSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                Text(
+                    text = steeringRaw?.let { "${kotlin.math.abs(it).toInt()}°" } ?: "--",
                     color = palette.accent,
-                    radius = r,
-                    center = c,
-                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 7f)
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.ExtraBold
                 )
-                drawLine(
-                    color = Color(0xFFEF4444),
-                    start = androidx.compose.ui.geometry.Offset(c.x, c.y - r - 4f),
-                    end = androidx.compose.ui.geometry.Offset(c.x, c.y - r + 9f),
-                    strokeWidth = 5f,
-                    cap = androidx.compose.ui.graphics.StrokeCap.Round
-                )
-                drawLine(palette.textSecondary, c, androidx.compose.ui.geometry.Offset(c.x - r * 0.92f, c.y + r * 0.08f), strokeWidth = 6f)
-                drawLine(palette.textSecondary, c, androidx.compose.ui.geometry.Offset(c.x + r * 0.92f, c.y + r * 0.08f), strokeWidth = 6f)
-                drawLine(palette.textSecondary, c, androidx.compose.ui.geometry.Offset(c.x, c.y + r * 0.92f), strokeWidth = 6f)
-                drawCircle(color = palette.bgCard, radius = r * 0.30f, center = c)
-                drawCircle(color = palette.accent.copy(alpha = 0.7f), radius = r * 0.30f, center = c, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2f))
             }
         }
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("方向盘转角 & 油门", color = palette.textSecondary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
-            Text(
-                text = steeringRaw?.let { String.format("%.2f°", it) } ?: "--",
-                color = palette.accent,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.ExtraBold
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("油门 ${accelPercent?.let { "${it.toInt()}%" } ?: "--"}", color = palette.orange, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                Text("车外 ${ambientTempC?.let { String.format("%.1f°C", it) } ?: "--"}", color = palette.textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+
+        // 右半：车内 / 车外双温统一展示
+        Column(
+            modifier = Modifier.weight(0.95f),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(palette.bgCard)
+                    .border(1.dp, palette.border, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("车内温度", color = palette.textSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    indoorTempC?.let { String.format("%.1f°C", it) } ?: "--",
+                    color = palette.orange,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(palette.bgCard)
+                    .border(1.dp, palette.border, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("车外温度", color = palette.textSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    ambientTempC?.let { String.format("%.1f°C", it) } ?: "--",
+                    color = palette.accent,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
             }
         }
     }

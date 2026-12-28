@@ -2659,7 +2659,7 @@ private fun HomeScreenV9(
             "steering" -> HomeSteeringCard(
                 palette = palette,
                 steeringRaw = snapshot.steeringAngleRaw,
-                accelPercent = snapshot.accelPercent,
+                indoorTempC = snapshot.indoorTempC,
                 ambientTempC = snapshot.ambientTempC
             )
 
