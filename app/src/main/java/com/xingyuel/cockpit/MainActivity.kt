@@ -2165,13 +2165,15 @@ private fun CockpitApp(
                                 onToggleAutoEco = {
                                     autoEcoOn = !autoEcoOn
                                     prefs.edit().putBoolean("auto_eco_on", autoEcoOn).apply()
-                                    onToast(if (autoEcoOn) "已开启（待实车 ECARX 驾驶模式信号探测适配）" else "已关闭点火自动智能省油")
+                                    val (_, msg) = onBridge.setEcoDriveMode(autoEcoOn)
+                                    onToast(msg)
                                 },
                                 autoSunshadeOn = autoSunshadeOn,
                                 onToggleAutoSunshade = {
                                     autoSunshadeOn = !autoSunshadeOn
                                     prefs.edit().putBoolean("auto_sunshade_on", autoSunshadeOn).apply()
-                                    onToast(if (autoSunshadeOn) "已开启（待实车遮阳帘信号探测适配）" else "已关闭点火自动开启遮阳帘")
+                                    val (_, msg) = onBridge.setSunshadeClose(!autoSunshadeOn)
+                                    onToast(msg)
                                 },
                                 passSeatWelcome = passSeatWelcome,
                                 onTogglePassSeatWelcome = {
@@ -2186,8 +2188,8 @@ private fun CockpitApp(
                                     onToast(if (hideClusterMediaNav) "已开启（待实车仪表遮罩信号探测适配）" else "已关闭隐藏原厂仪表媒体及导航")
                                 },
                                 onClearMaintReminder = {
-                                    onToast("正在跳转/探测保养提醒接口，请先连上 ADB 或点击「一键探测」确认")
-                                    launchUnifiedProbe(1)
+                                    val (_, msg) = onBridge.resetMaintenance()
+                                    onToast(msg)
                                 },
                                 onOpenSystemIntent = onOpenSystemIntent,
                                 onAdbWhitelist = {
@@ -2827,6 +2829,10 @@ private fun CockpitApp(
             palette = v8Palette,
             channelActiveMap = activeMap,
             channelStatusTextMap = statusMap,
+            onLaunchUnifiedProbe = {
+                showApiCenter = false
+                launchUnifiedProbe(0)
+            },
             onChannelAction = { chId ->
                 when (chId) {
                     "fuel_maint" -> {
@@ -3693,7 +3699,7 @@ private fun ControlScreen(
                                     .bubbleClickable {
                                         hvacPowerOn = true
                                         fanLevel = lv
-                                        val (_, msg) = onBridge.setHvacDynamic(listOf("FAN"), intValue = lv)
+                                        val (_, msg) = onBridge.setHvacFanLevel(lv)
                                         hvacHint = "风量 ${lv}挡 · $msg"
                                     },
                                 contentAlignment = Alignment.Center
@@ -3769,28 +3775,28 @@ private fun ControlScreen(
                 val quickBtns = listOf(
                     HvacQuickBtn(if (hvacPowerOn) "空调：开" else "空调：关", hvacPowerOn) {
                         hvacPowerOn = !hvacPowerOn
-                        val (_, msg) = onBridge.setHvacDynamic(listOf("POWER"), intValue = if (hvacPowerOn) 1 else 0)
+                        val (_, msg) = if (hvacPowerOn) onBridge.setHvacFanLevel(fanLevel) else onBridge.setHvacFanLevel(0)
                         hvacHint = msg
                     },
                     HvacQuickBtn("A/C 制冷", hvacAcOn) {
                         hvacAcOn = !hvacAcOn
-                        val (_, msg) = onBridge.setHvacDynamic(listOf("AC"), intValue = if (hvacAcOn) 1 else 0)
+                        val (_, msg) = onBridge.setHvacExact(CarProperties.HVAC_FUNC_AC, if (hvacAcOn) 1 else 0)
                         hvacHint = msg
                     },
                     HvacQuickBtn("AUTO", hvacAutoOn) {
                         hvacAutoOn = !hvacAutoOn
-                        val (_, msg) = onBridge.setHvacDynamic(listOf("AUTO"), intValue = if (hvacAutoOn) 1 else 0)
+                        val (_, msg) = onBridge.setHvacExact(CarProperties.HVAC_FUNC_AUTO, if (hvacAutoOn) 1 else 0)
                         hvacHint = msg
                     },
                     HvacQuickBtn("双区同步", hvacSyncOn) {
                         hvacSyncOn = !hvacSyncOn
                         if (hvacSyncOn) passTemp = driverTemp
-                        val (_, msg) = onBridge.setHvacDynamic(listOf("SYNC"), intValue = if (hvacSyncOn) 1 else 0)
+                        val (_, msg) = onBridge.setHvacExact(CarProperties.HVAC_FUNC_CLIMATE_ZONE, if (hvacSyncOn) 0 else CarProperties.HVAC_CLIMATE_ZONE_DUAL)
                         hvacHint = msg
                     },
                     HvacQuickBtn("前除雾", hvacFrontDefrost) {
                         hvacFrontDefrost = !hvacFrontDefrost
-                        val (_, msg) = onBridge.setHvacDynamic(listOf("DEFROST", "FRONT"), intValue = if (hvacFrontDefrost) 1 else 0)
+                        val (_, msg) = onBridge.setHvacExact(CarProperties.HVAC_FUNC_DEFROST_FRONT, if (hvacFrontDefrost) 1 else 0)
                         hvacHint = msg
                     },
                     HvacQuickBtn("后除雾", snapshot.rearDefrostOn) {
@@ -4705,7 +4711,6 @@ private fun ToolsScreen(
                             onRunAdbAction("通过 ADB 唤起吉利工程模式") { adbClient.openEngineeringMode() }
                         }
                     }
-                    SmallToggle("一键探测", false, ui, Modifier.weight(1f)) { onOpenUnifiedProbe() }
                     SmallToggle("扫传感器数值", false, ui, Modifier.weight(1f)) { onProbeSensors() }
                 }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

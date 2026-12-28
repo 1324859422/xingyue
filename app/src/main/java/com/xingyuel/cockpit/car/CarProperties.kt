@@ -149,6 +149,40 @@ object CarProperties {
     const val CIRCULATION_INNER = 0x10030101   // рециркуляция (закрытый контур)
     const val CIRCULATION_OUTSIDE = 0x10030102 // забор наружного воздуха
 
+    // ───── 实车已验证门控与空调/车身 ID (V14.0 2021款星越L KX11) ─────
+    const val BCM_FUNC_DOOR = 0x21020100
+    const val AREA_DOOR_FL = 0x1
+    const val AREA_DOOR_FR = 0x4
+    const val AREA_DOOR_RL = 0x10
+    const val AREA_DOOR_RR = 0x40
+
+    const val HVAC_FUNC_AUTO = 0x10010200
+    const val HVAC_FUNC_AC = 0x10010300
+    const val HVAC_FUNC_AC_MAX = 0x10010400
+    const val HVAC_FUNC_CLIMATE_ZONE = 0x10010500
+    const val HVAC_CLIMATE_ZONE_DUAL = 0x10010502
+    const val HVAC_FUNC_FAN_SPEED = 0x10020100
+    const val HVAC_FAN_SPEED_LEVEL_1 = 0x10020101
+    const val HVAC_FAN_SPEED_AUTO = 0x1002010A
+    const val HVAC_FUNC_DEFROST_FRONT = 0x10040100
+    const val HVAC_FUNC_DEFROST_FRONT_MAX = 0x10040200
+    const val HVAC_FUNC_ECO_SWITCH = 0x10080100
+
+    const val DM_FUNC_DRIVE_MODE_SELECT = 0x22010100
+    const val DRIVE_MODE_ECO = 0x22010101
+    const val DRIVE_MODE_COMFORT = 0x22010102
+    const val DRIVE_MODE_DYNAMIC = 0x22010103
+    const val DRIVE_MODE_ECO_PLUS = 0x22010114
+    const val DM_FUNC_ECO_BUTTON = 0x22020100
+
+    const val SETTING_FUNC_WINDOW_CLOSE_SUNCURTAIN = 0x20080100
+    const val SETTING_FUNC_MAINTENANCE_MILEAGE_RESET = 0x20200100
+    const val SETTING_FUNC_MAINTENANCE_TIME_RESET = 0x20200200
+    const val SETTING_FUNC_ENGINE_MAINTENANCE_TIME_RESET = 0x20270F00
+
+    /** android.car.VehiclePropertyIds.TIRE_PRESSURE */
+    const val AAOS_TIRE_PRESSURE = 0x17600309
+
     // ───── Обогрев заднего стекла ─────
     /** Обогрев заднего стекла — toggle 0/1, без areaId. */
     const val DEFROST_REAR = 0x10040300

@@ -97,19 +97,22 @@ object AutoUpdater {
         onProgress: (Int) -> Unit
     ): Result<File> = withContext(Dispatchers.IO) {
         val candidates = linkedSetOf<String>()
-        if (apkUrl.isNotBlank()) candidates.add(apkUrl.trim())
-        if (fallbackApkUrl.isNotBlank()) candidates.add(fallbackApkUrl.trim())
-        // 若包含 GitHub 直链，自动补充多个国内加速镜像兜底，避免单个代理 404
-        val ghRaw = listOf(apkUrl, fallbackApkUrl)
-            .map { it.trim() }
+        val rawInputs = listOf(apkUrl, fallbackApkUrl).map { it.trim() }.filter { it.isNotBlank() }
+        val ghRaw = rawInputs
             .firstOrNull { it.contains("https://github.com/") }
             ?.let { it.substring(it.indexOf("https://github.com/")) }
+        // V14.0 无 VPN 下载优化：国内 GitHub 镜像优先于直链，避免卡在 1%
         if (!ghRaw.isNullOrBlank()) {
             candidates.add("https://ghproxy.net/$ghRaw")
             candidates.add("https://gh-proxy.org/$ghRaw")
             candidates.add("https://gh-proxy.com/$ghRaw")
+        }
+        // 非 GitHub 直链（如 Gitee）保持靠前，raw github.com 放到最后兜底
+        rawInputs.filterNot { it == ghRaw || it.startsWith("https://github.com/") }.forEach { candidates.add(it) }
+        if (!ghRaw.isNullOrBlank()) {
             candidates.add(ghRaw)
         }
+        rawInputs.forEach { candidates.add(it) }
         var lastResult: Result<File> = Result.failure(IllegalStateException("无有效下载地址"))
         for (url in candidates) {
             val res = downloadSingleApk(context, url, onProgress)
@@ -135,8 +138,8 @@ object AutoUpdater {
             var hops = 0
             while (hops < 6) {
                 val c = (currentUrl.openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 15000
-                    readTimeout = 60000
+                    connectTimeout = 12000
+                    readTimeout = 20000
                     instanceFollowRedirects = false
                     requestMethod = "GET"
                     setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 9) AppleWebKit/537.36")

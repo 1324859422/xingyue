@@ -132,6 +132,22 @@ class VehicleBridge(private val context: Context) {
         }
     }
 
+    /** V14.0 尝试通过 AAOS VehiclePropertyIds.TIRE_PRESSURE (0x17600309) 读取四轮胎压 */
+    private fun readAaosTirePressureBar(areaId: Int): Float? {
+        val mgr = aaosPropManager ?: return null
+        return try {
+            val intType = java.lang.Integer.TYPE
+            val m = mgr.javaClass.getMethod("getFloatProperty", intType, intType)
+            val v = m.invoke(mgr, CarProperties.AAOS_TIRE_PRESSURE, areaId) as? Float ?: return null
+            if (v.isNaN() || v.isInfinite() || v <= 0f) return null
+            // kPa -> bar (标准胎压 200~320 kPa -> 2.0~3.2 bar)
+            val bar = if (v > 20f) v / 100f else v
+            if (bar in 0.5f..5.0f) bar else null
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     private fun safeSensor(car: IGlyCar, id: Int, minVal: Float, maxVal: Float): Float? {
         val v = runCatching { car.getSensorValue(id) }.getOrNull() ?: return null
         if (v.isNaN() || v.isInfinite()) return null
@@ -309,18 +325,31 @@ class VehicleBridge(private val context: Context) {
             recirculationOn = liveRecirc,
             trunkOpen = CarProperties.isTrunkOpen(tState),
             doorOpen = runCatching {
-                // 实车探测确认：0x200400 恒返回枚举值 0x200401 (>0)，会导致冷车误报“主驾开门/未关”！
-                // 改读 IBcm.BCM_FUNC_DOOR_STATUS (0x21021A00) / BCM_FUNC_DOOR (0x21020100)，严格判断 == 1 (DOOR_OPEN)
-                val s1 = runCatching { car.getIntProperty(0x21021A00, 0x1) }.getOrNull()
-                val s2 = runCatching { car.getIntProperty(0x21020100, 0x1) }.getOrNull()
-                val sAll = runCatching { car.getIntProperty(0x21021A00, 0x0) }.getOrNull()
-                when {
-                    s1 == 0 || s1 == 1 -> { ApiCallTracker.markCalled("ecarx_door"); s1 == 1 }
-                    s2 == 0 || s2 == 1 -> { ApiCallTracker.markCalled("ecarx_door"); s2 == 1 }
-                    sAll == 0 || sAll == 1 -> { ApiCallTracker.markCalled("ecarx_door"); sAll == 1 }
-                    else -> false
+                // V14.0 实车探测确认：0x21021A00 全返回 255 不支持，BCM_FUNC_DOOR (0x21020100) 四门实时返回 0/1！
+                val doorAreas = intArrayOf(
+                    CarProperties.AREA_DOOR_FL,
+                    CarProperties.AREA_DOOR_FR,
+                    CarProperties.AREA_DOOR_RL,
+                    CarProperties.AREA_DOOR_RR
+                )
+                var validCount = 0
+                var anyOpen = false
+                for (area in doorAreas) {
+                    val st = runCatching { car.getIntProperty(CarProperties.BCM_FUNC_DOOR, area) }.getOrNull()
+                    if (st == 0 || st == 1) {
+                        validCount++
+                        if (st == 1) anyOpen = true
+                    }
                 }
-            }.getOrDefault(false)
+                if (validCount > 0) {
+                    ApiCallTracker.markCalled("ecarx_door")
+                    anyOpen
+                } else false
+            }.getOrDefault(false),
+            tpmsFlBar = readAaosTirePressureBar(0x1) ?: prev.tpmsFlBar,
+            tpmsFrBar = readAaosTirePressureBar(0x2) ?: prev.tpmsFrBar,
+            tpmsRlBar = readAaosTirePressureBar(0x4) ?: prev.tpmsRlBar,
+            tpmsRrBar = readAaosTirePressureBar(0x8) ?: prev.tpmsRrBar
         )
     }
 
@@ -538,6 +567,71 @@ class VehicleBridge(private val context: Context) {
         }.getOrDefault(false)
         val hex = "0x" + Integer.toHexString(propId)
         return ok to if (ok) "已发送空调指令 ($hex)" else "指令已发 ($hex)，若未响应请点「探测空调接口」核对"
+    }
+
+    /** V14.0 直接写入实车已验证的精确 IHvac / 车身 / 驾驶模式 Property ID */
+    fun setHvacExact(propId: Int, intValue: Int, areaId: Int = 0): Pair<Boolean, String> {
+        ApiCallTracker.markCalled("ecarx_hvac_main")
+        val car = glyCar ?: return false to "未连接实车 ECARX（已模拟更新界面）"
+        val ok = runCatching {
+            val ok1 = if (areaId == 0) car.setIntProperty(propId, intValue)
+            else car.setIntProperty(propId, areaId, intValue)
+            if (ok1) true
+            else if (areaId == 0) runCatching { car.setIntProperty(propId, 0x10000000, intValue) }.getOrDefault(false)
+            else runCatching { car.setIntProperty(propId, 0x10000000, intValue) }.getOrDefault(false)
+        }.getOrDefault(false)
+        val hex = "0x" + Integer.toHexString(propId).uppercase()
+        return ok to if (ok) "已发送空调指令 ($hex)" else "已下发 ($hex)，若无响应请核对点火状态"
+    }
+
+    /** V14.0 精确编码风量挡位：1..9 -> 0x10020101..0x10020109，0 -> 关 */
+    fun setHvacFanLevel(level: Int): Pair<Boolean, String> {
+        val encoded = if (level <= 0) 0 else CarProperties.HVAC_FUNC_FAN_SPEED or level.coerceIn(1, 9)
+        return setHvacExact(CarProperties.HVAC_FUNC_FAN_SPEED, encoded)
+    }
+
+    /** V14.0 实车驾驶模式切换（智能省油 ECO = 0x22010101） */
+    fun setEcoDriveMode(enabled: Boolean): Pair<Boolean, String> {
+        val car = glyCar ?: return false to "未连接实车 ECARX"
+        val target = if (enabled) CarProperties.DRIVE_MODE_ECO else CarProperties.DRIVE_MODE_COMFORT
+        val ok = runCatching {
+            val r1 = car.setIntProperty(CarProperties.DM_FUNC_DRIVE_MODE_SELECT, target)
+            if (r1) true
+            else runCatching { car.setIntProperty(CarProperties.DM_FUNC_DRIVE_MODE_SELECT, 0x10000000, target) }.getOrDefault(false)
+                || runCatching { car.setIntProperty(CarProperties.DM_FUNC_ECO_BUTTON, if (enabled) 1 else 0) }.getOrDefault(false)
+        }.getOrDefault(false)
+        return ok to if (ok) {
+            if (enabled) "已切换智能省油 ECO (0x22010101)" else "已切换舒适模式 COMFORT (0x22010102)"
+        } else "已保存偏好，实车暂未响应驾驶模式指令"
+    }
+
+    /** V14.0 实车天窗遮阳帘控制（0x20080100） */
+    fun setSunshadeClose(close: Boolean): Pair<Boolean, String> {
+        val car = glyCar ?: return false to "未连接实车 ECARX"
+        val v = if (close) 1 else 0
+        val ok = runCatching {
+            car.setIntProperty(CarProperties.SETTING_FUNC_WINDOW_CLOSE_SUNCURTAIN, v)
+                || car.setIntProperty(CarProperties.SETTING_FUNC_WINDOW_CLOSE_SUNCURTAIN, 0x10000000, v)
+        }.getOrDefault(false)
+        return ok to if (ok) (if (close) "已发送关闭遮阳帘指令" else "已发送开启遮阳帘指令") else "已保存偏好，实车暂未响应遮阳帘指令"
+    }
+
+    /** V14.0 实车保养里程与时间复位（0x20200100 / 0x20200200 / 0x20270F00） */
+    fun resetMaintenance(): Pair<Boolean, String> {
+        val car = glyCar ?: return false to "未连接实车 ECARX"
+        var hit = 0
+        val ids = listOf(
+            CarProperties.SETTING_FUNC_MAINTENANCE_MILEAGE_RESET,
+            CarProperties.SETTING_FUNC_MAINTENANCE_TIME_RESET,
+            CarProperties.SETTING_FUNC_ENGINE_MAINTENANCE_TIME_RESET
+        )
+        for (pid in ids) {
+            val ok = runCatching {
+                car.setIntProperty(pid, 1) || car.setIntProperty(pid, 0x10000000, 1)
+            }.getOrDefault(false)
+            if (ok) hit++
+        }
+        return (hit > 0) to if (hit > 0) "已发送保养复位指令（成功 $hit/3 项）" else "保养复位指令未被车机接受（可能需点火或驻车档）"
     }
 
     private fun resolveHvacConstant(keywords: List<String>): Int? {

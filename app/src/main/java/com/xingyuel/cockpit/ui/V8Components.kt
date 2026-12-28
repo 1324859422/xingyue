@@ -248,6 +248,7 @@ fun InterfaceStatusCenterDialog(
     channelActiveMap: Map<String, Boolean>,
     channelStatusTextMap: Map<String, String>,
     onChannelAction: (String) -> Unit,
+    onLaunchUnifiedProbe: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -308,6 +309,17 @@ fun InterfaceStatusCenterDialog(
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (onLaunchUnifiedProbe != null) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(palette.accent)
+                                .bubbleClickable { onLaunchUnifiedProbe() }
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Text("一键探测", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                        }
+                    }
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
