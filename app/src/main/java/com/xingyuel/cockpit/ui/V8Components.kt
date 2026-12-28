@@ -524,6 +524,8 @@ fun RedesignedMediaCard(
     // 纯卡内切换面板（彻底弃用 DropdownMenu，避免车机 Android 9 弹窗无响应）
     var sourcePickerOpen by remember { mutableStateOf(false) }
     var trackHeightPx by remember { mutableIntStateOf(120) }
+    var dragVolumePct by remember { mutableStateOf<Int?>(null) }
+    var lastSentVolumePct by remember { mutableIntStateOf(-1) }
     val currentAppEntry = musicApps.firstOrNull { it.label == selectedSource }
         ?: musicApps.firstOrNull { it.packageName.isNotBlank() && it.packageName == nowPlaying.packageName }
         ?: musicApps.firstOrNull()
@@ -888,19 +890,45 @@ fun RedesignedMediaCard(
                     .pointerInput(Unit) {
                         detectTapGestures { offset ->
                             val ratio = (1f - offset.y / trackHeightPx.toFloat()).coerceIn(0f, 1f)
-                            onVolumeSet((ratio * 100f).toInt())
+                            val pct = (ratio * 100f).toInt()
+                            dragVolumePct = null
+                            onVolumeSet(pct)
                         }
                     }
                     .pointerInput(Unit) {
-                        detectVerticalDragGestures { change, _ ->
-                            change.consume()
-                            val ratio = (1f - change.position.y / trackHeightPx.toFloat()).coerceIn(0f, 1f)
-                            onVolumeSet((ratio * 100f).toInt())
-                        }
+                        detectVerticalDragGestures(
+                            onDragStart = { offset ->
+                                val ratio = (1f - offset.y / trackHeightPx.toFloat()).coerceIn(0f, 1f)
+                                val pct = (ratio * 100f).toInt()
+                                dragVolumePct = pct
+                                lastSentVolumePct = pct
+                            },
+                            onDragEnd = {
+                                dragVolumePct?.let { onVolumeSet(it) }
+                                dragVolumePct = null
+                                lastSentVolumePct = -1
+                            },
+                            onDragCancel = {
+                                dragVolumePct = null
+                                lastSentVolumePct = -1
+                            },
+                            onVerticalDrag = { change, _ ->
+                                change.consume()
+                                val ratio = (1f - change.position.y / trackHeightPx.toFloat()).coerceIn(0f, 1f)
+                                val pct = (ratio * 100f).toInt()
+                                dragVolumePct = pct
+                                // 仅变化 >= 4% 时才下发系统音量，避免主线程卡顿
+                                if (lastSentVolumePct < 0 || kotlin.math.abs(pct - lastSentVolumePct) >= 4) {
+                                    lastSentVolumePct = pct
+                                    onVolumeSet(pct)
+                                }
+                            }
+                        )
                     },
                 contentAlignment = Alignment.BottomCenter
             ) {
-                val frac = (volumePercent.coerceIn(0, 100)) / 100f
+                val displayVolumePct = (dragVolumePct ?: volumePercent).coerceIn(0, 100)
+                val frac = displayVolumePct / 100f
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -909,7 +937,7 @@ fun RedesignedMediaCard(
                         .background(palette.volFillBrush)
                 )
                 Text(
-                    text = "$volumePercent%",
+                    text = "$displayVolumePct%",
                     fontSize = 9.5.sp,
                     fontWeight = FontWeight.ExtraBold,
                     color = Color.White,

@@ -670,8 +670,14 @@ private fun CockpitApp(
     var carProfile by remember { mutableStateOf(profileStore.loadProfile()) }
     var lanRunning by remember { mutableStateOf(lanServer.isRunning) }
     var doorAlertSec by remember { mutableStateOf(soundManager.doorAlertSeconds) }
-    var prevDoorOpen by remember { mutableStateOf(false) }
-    var doorOpenTicks by remember { mutableStateOf(0) }
+    var prevDoorFl by remember { mutableStateOf(false) }
+    var prevDoorFr by remember { mutableStateOf(false) }
+    var prevDoorRl by remember { mutableStateOf(false) }
+    var prevDoorRr by remember { mutableStateOf(false) }
+    var doorFlTicks by remember { mutableStateOf(0) }
+    var doorFrTicks by remember { mutableStateOf(0) }
+    var doorRlTicks by remember { mutableStateOf(0) }
+    var doorRrTicks by remember { mutableStateOf(0) }
     var doorPollReadyCount by remember { mutableStateOf(0) }
 
     // 左侧菜单栏也支持长按上下拖动排序并持久化
@@ -792,6 +798,7 @@ private fun CockpitApp(
     val roundSamples = remember { mutableStateListOf<TelemetrySample>() }
     var showRoundCurvesOnly by remember { mutableStateOf(true) }
     var engineRunning by remember { mutableStateOf(false) }
+    var engineStateInitialized by remember { mutableStateOf(false) }
     var rpmHighTicks by remember { mutableStateOf(0) }
     var rpmZeroTicks by remember { mutableStateOf(0) }
     var roundStartMs by remember { mutableStateOf(System.currentTimeMillis()) }
@@ -1086,25 +1093,42 @@ private fun CockpitApp(
                 }
             }
 
-            // 车门开关与未关门定时提醒音效（开机前 3 次采样静音防误报）
+            // V14.1 四门独立开关与未关门提醒音效（主驾/副驾/左后/右后各自准确播报）
             if (doorPollReadyCount < 3) {
                 doorPollReadyCount++
-                prevDoorOpen = snapshot.doorOpen
-                doorOpenTicks = 0
+                prevDoorFl = snapshot.doorFlOpen
+                prevDoorFr = snapshot.doorFrOpen
+                prevDoorRl = snapshot.doorRlOpen
+                prevDoorRr = snapshot.doorRrOpen
+                doorFlTicks = 0; doorFrTicks = 0; doorRlTicks = 0; doorRrTicks = 0
             } else {
-                if (snapshot.doorOpen && !prevDoorOpen) {
-                    soundManager.play(SoundEvent.DOOR_OPEN)
-                    doorOpenTicks = 0
-                } else if (!snapshot.doorOpen && prevDoorOpen) {
-                    soundManager.play(SoundEvent.DOOR_CLOSE)
-                    doorOpenTicks = 0
-                } else if (snapshot.doorOpen) {
-                    doorOpenTicks++
-                    if (doorOpenTicks == doorAlertSec) {
-                        soundManager.play(SoundEvent.DOOR_ALERT)
+                fun handleDoor(
+                    nowOpen: Boolean,
+                    prevOpen: Boolean,
+                    ticks: Int,
+                    openSnd: SoundEvent,
+                    closeSnd: SoundEvent,
+                    alertSnd: SoundEvent
+                ): Int {
+                    return when {
+                        nowOpen && !prevOpen -> { soundManager.play(openSnd); 0 }
+                        !nowOpen && prevOpen -> { soundManager.play(closeSnd); 0 }
+                        nowOpen -> {
+                            val next = ticks + 1
+                            if (next == doorAlertSec) soundManager.play(alertSnd)
+                            next
+                        }
+                        else -> 0
                     }
                 }
-                prevDoorOpen = snapshot.doorOpen
+                doorFlTicks = handleDoor(snapshot.doorFlOpen, prevDoorFl, doorFlTicks, SoundEvent.DOOR_OPEN, SoundEvent.DOOR_CLOSE, SoundEvent.DOOR_ALERT)
+                doorFrTicks = handleDoor(snapshot.doorFrOpen, prevDoorFr, doorFrTicks, SoundEvent.DOOR_FR_OPEN_EMPTY, SoundEvent.DOOR_FR_CLOSE_EMPTY, SoundEvent.ALERT_FR)
+                doorRlTicks = handleDoor(snapshot.doorRlOpen, prevDoorRl, doorRlTicks, SoundEvent.DOOR_RL_OPEN, SoundEvent.DOOR_RL_CLOSE, SoundEvent.ALERT_RL)
+                doorRrTicks = handleDoor(snapshot.doorRrOpen, prevDoorRr, doorRrTicks, SoundEvent.DOOR_RR_OPEN, SoundEvent.DOOR_RR_CLOSE, SoundEvent.ALERT_RR)
+                prevDoorFl = snapshot.doorFlOpen
+                prevDoorFr = snapshot.doorFrOpen
+                prevDoorRl = snapshot.doorRlOpen
+                prevDoorRr = snapshot.doorRrOpen
             }
 
             // 同步高德广播与通知栏歌词 + 自动行程/加油识别
@@ -1187,9 +1211,19 @@ private fun CockpitApp(
                 hardBrakeCooldown = 4
             }
 
-            // V12.9 基于转速的发动机启停判定与熄火自动弹出本回合报告
-            val curRpm = snapshot.rpm ?: 0
-            if (curRpm >= 350) {
+            // V14.1 基于转速的发动机启停判定：打开软件时若发动机已在运行，静默识别不播报“发动机启动”
+            val liveRpm = snapshot.rpm
+            val curRpm = liveRpm ?: 0
+            if (!engineStateInitialized && liveRpm != null) {
+                engineStateInitialized = true
+                if (curRpm >= 350) {
+                    engineRunning = true
+                    roundStartMs = now.time
+                    roundStartOdo = snapshot.odoKm
+                } else {
+                    engineRunning = false
+                }
+            } else if (curRpm >= 350) {
                 rpmHighTicks++
                 rpmZeroTicks = 0
                 if (!engineRunning && rpmHighTicks >= 2) {
@@ -3788,11 +3822,13 @@ private fun ControlScreen(
                         val (_, msg) = onBridge.setHvacExact(CarProperties.HVAC_FUNC_AUTO, if (hvacAutoOn) 1 else 0)
                         hvacHint = msg
                     },
-                    HvacQuickBtn("双区同步", hvacSyncOn) {
-                        hvacSyncOn = !hvacSyncOn
-                        if (hvacSyncOn) passTemp = driverTemp
-                        val (_, msg) = onBridge.setHvacExact(CarProperties.HVAC_FUNC_CLIMATE_ZONE, if (hvacSyncOn) 0 else CarProperties.HVAC_CLIMATE_ZONE_DUAL)
-                        hvacHint = msg
+                    HvacQuickBtn("双区同步", false) {
+                        // V14.1 改为单次同步触发按钮（非开关模式）
+                        hvacSyncOn = true
+                        passTemp = driverTemp
+                        val (_, msg) = onBridge.setHvacExact(CarProperties.HVAC_FUNC_CLIMATE_ZONE, 0x10010501)
+                        onBridge.setHvacDynamic(listOf("TEMP"), floatValue = driverTemp, areaId = 4)
+                        hvacHint = "已同步副驾至 ${String.format("%.1f°C", driverTemp)} · $msg"
                     },
                     HvacQuickBtn("前除雾", hvacFrontDefrost) {
                         hvacFrontDefrost = !hvacFrontDefrost

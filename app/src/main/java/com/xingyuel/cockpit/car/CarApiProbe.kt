@@ -236,7 +236,7 @@ object CarApiProbe {
                     .sortedBy { it.first }
                 if (fields.isNotEmpty()) {
                     sb.appendLine("• $clsName（真实属性 ${fields.size} 项）")
-                    fields.take(120).forEach { (name, v) ->
+                    fields.take(400).forEach { (name, v) ->
                         val hex = "0x" + Integer.toHexString(v).uppercase()
                         sb.appendLine("  $name = $hex")
                         val (zh, cat) = InterfaceDictionaryStore.inferZhMeaning(name)

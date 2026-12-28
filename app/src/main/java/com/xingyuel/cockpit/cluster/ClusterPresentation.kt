@@ -50,7 +50,7 @@ class ClusterPresentation(
                     WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
             )
             clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-            setBackgroundDrawableResource(android.R.color.transparent)
+            setBackgroundDrawableResource(android.R.color.black)
         }
         val view = ClusterNativeView(context).apply {
             update(skin, latestSnapshot, triggerIntro = true)
@@ -80,7 +80,25 @@ class ClusterPresentation(
             val appCtx = hostContext.applicationContext
             val displayCtx = runCatching { appCtx.createDisplayContext(display) }.getOrDefault(hostContext)
 
-            // 1. 优先尝试悬浮层模式（Android 9 在多屏常驻最稳，切走主界面不消失）
+            // V14.1.1 实车视频确认：#2 1080p 是星越L 仪表右侧媒体卡片槽位！
+            // 吉利 DIM 合成器对 TYPE_APPLICATION_OVERLAY 会渲染成黑框，因此 #1/#2 优先使用标准 TYPE_PRESENTATION！
+            val isDimDisplay = display.displayId == 1 || display.displayId == 2
+            if (isDimDisplay) {
+                runCatching {
+                    val p = ClusterPresentation(displayCtx, display, skin)
+                    p.show()
+                    p.updateSnapshot(snapshot)
+                    return p
+                }
+                runCatching {
+                    val p = ClusterPresentation(hostContext, display, skin)
+                    p.show()
+                    p.updateSnapshot(snapshot)
+                    return p
+                }
+            }
+
+            // 非 DIM 屏或标准模式失败时，再回退悬浮层模式
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && Settings.canDrawOverlays(appCtx)) {
                 try {
                     val p = ClusterPresentation(displayCtx, display, skin)
@@ -89,11 +107,10 @@ class ClusterPresentation(
                     p.updateSnapshot(snapshot)
                     return p
                 } catch (_: Throwable) {
-                    // 回退标准 Presentation
+                    // 继续回退
                 }
             }
 
-            // 2. 兜底标准 Presentation 模式
             return runCatching {
                 val p = ClusterPresentation(hostContext, display, skin)
                 p.show()
@@ -198,13 +215,8 @@ private class ClusterNativeView(context: Context) : View(context) {
         val fullH = height.toFloat()
         if (fullW <= 10f || fullH <= 10f) return
 
-        // 如果屏幕是 1920x1080（KX11 仪表+HUD合屏），仪表区只画上半 720px，下半留黑
-        val drawH = if (fullW >= 1800f && fullH >= 1000f) 720f else fullH
-        if (drawH < fullH) {
-            bgPaint.shader = null
-            bgPaint.color = Color.BLACK
-            canvas.drawRect(0f, drawH, fullW, fullH, bgPaint)
-        }
+        // V14.1.1 全幅铺满绘制（#2 仪表右侧媒体卡片槽位会整帧缩放/裁剪，不再下半留黑）
+        val drawH = fullH
 
         // 1. 铺底背景（自定义图片或主题渐变）
         val bmp = cachedBitmap

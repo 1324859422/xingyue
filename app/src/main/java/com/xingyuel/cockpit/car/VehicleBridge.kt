@@ -40,6 +40,10 @@ data class VehicleSnapshot(
     val trunkState: Int = CarProperties.TRUNK_STATE_UNKNOWN,
     val trunkOpen: Boolean = false,
     val doorOpen: Boolean = false,
+    val doorFlOpen: Boolean = false,
+    val doorFrOpen: Boolean = false,
+    val doorRlOpen: Boolean = false,
+    val doorRrOpen: Boolean = false,
     val tpmsFlBar: Float? = null,
     val tpmsFrBar: Float? = null,
     val tpmsRlBar: Float? = null,
@@ -269,6 +273,17 @@ class VehicleBridge(private val context: Context) {
         val rangeRaw = safeSensor(car, SENSOR_RANGE_FUEL, 1f, 1800f)
             ?: safeSensor(car, SENSOR_RANGE, 1f, 1800f)
 
+        // 四门独立状态读取（V14.1 实车确认 BCM_FUNC_DOOR 0x21020100 四门 0x1/0x4/0x10/0x40 实时返回 0/1）
+        val dFlRaw = runCatching { car.getIntProperty(CarProperties.BCM_FUNC_DOOR, CarProperties.AREA_DOOR_FL) }.getOrNull()
+        val dFrRaw = runCatching { car.getIntProperty(CarProperties.BCM_FUNC_DOOR, CarProperties.AREA_DOOR_FR) }.getOrNull()
+        val dRlRaw = runCatching { car.getIntProperty(CarProperties.BCM_FUNC_DOOR, CarProperties.AREA_DOOR_RL) }.getOrNull()
+        val dRrRaw = runCatching { car.getIntProperty(CarProperties.BCM_FUNC_DOOR, CarProperties.AREA_DOOR_RR) }.getOrNull()
+        val doorFl = if (dFlRaw == 0 || dFlRaw == 1) { ApiCallTracker.markCalled("ecarx_door"); dFlRaw == 1 } else prev.doorFlOpen
+        val doorFr = if (dFrRaw == 0 || dFrRaw == 1) { ApiCallTracker.markCalled("ecarx_door"); dFrRaw == 1 } else prev.doorFrOpen
+        val doorRl = if (dRlRaw == 0 || dRlRaw == 1) { ApiCallTracker.markCalled("ecarx_door"); dRlRaw == 1 } else prev.doorRlOpen
+        val doorRr = if (dRrRaw == 0 || dRrRaw == 1) { ApiCallTracker.markCalled("ecarx_door"); dRrRaw == 1 } else prev.doorRrOpen
+        val anyDoorOpen = doorFl || doorFr || doorRl || doorRr
+
         // 后备箱实时状态
         val tState = runCatching { car.getIntProperty(CarProperties.TRUNK_STATE, CarProperties.AREA_TRUNK) }
             .getOrDefault(prev.trunkState)
@@ -324,28 +339,11 @@ class VehicleBridge(private val context: Context) {
             trunkState = tState,
             recirculationOn = liveRecirc,
             trunkOpen = CarProperties.isTrunkOpen(tState),
-            doorOpen = runCatching {
-                // V14.0 实车探测确认：0x21021A00 全返回 255 不支持，BCM_FUNC_DOOR (0x21020100) 四门实时返回 0/1！
-                val doorAreas = intArrayOf(
-                    CarProperties.AREA_DOOR_FL,
-                    CarProperties.AREA_DOOR_FR,
-                    CarProperties.AREA_DOOR_RL,
-                    CarProperties.AREA_DOOR_RR
-                )
-                var validCount = 0
-                var anyOpen = false
-                for (area in doorAreas) {
-                    val st = runCatching { car.getIntProperty(CarProperties.BCM_FUNC_DOOR, area) }.getOrNull()
-                    if (st == 0 || st == 1) {
-                        validCount++
-                        if (st == 1) anyOpen = true
-                    }
-                }
-                if (validCount > 0) {
-                    ApiCallTracker.markCalled("ecarx_door")
-                    anyOpen
-                } else false
-            }.getOrDefault(false),
+            doorOpen = anyDoorOpen,
+            doorFlOpen = doorFl,
+            doorFrOpen = doorFr,
+            doorRlOpen = doorRl,
+            doorRrOpen = doorRr,
             tpmsFlBar = readAaosTirePressureBar(0x1) ?: prev.tpmsFlBar,
             tpmsFrBar = readAaosTirePressureBar(0x2) ?: prev.tpmsFrBar,
             tpmsRlBar = readAaosTirePressureBar(0x4) ?: prev.tpmsRlBar,
@@ -415,13 +413,21 @@ class VehicleBridge(private val context: Context) {
         }
     }
 
-    /** 直接发送后备箱指定指令（打开 / 暂停 / 关闭） */
+    /** 直接发送后备箱指定指令（打开 / 暂停 / 关闭），兼容 KX11 多区域与 DOOR_CONTROL 通道 */
     fun setTrunkDirect(cmd: Int): Boolean {
         ApiCallTracker.markCalled("ecarx_trunk")
         val car = glyCar ?: return false
-        return runCatching {
-            car.setIntProperty(CarProperties.TRUNK_COMMAND, CarProperties.AREA_TRUNK, cmd)
-        }.getOrDefault(false)
+        val props = intArrayOf(CarProperties.TRUNK_COMMAND, 0x21021000) // BCM_FUNC_DOOR & BCM_FUNC_DOOR_CONTROL
+        val areas = intArrayOf(CarProperties.AREA_TRUNK, 0x20000000, 0x0)
+        for (p in props) {
+            for (a in areas) {
+                val ok = runCatching {
+                    if (a == 0) car.setIntProperty(p, cmd) else car.setIntProperty(p, a, cmd)
+                }.getOrDefault(false)
+                if (ok) return true
+            }
+        }
+        return false
     }
 
     /** 独立后备箱暂停指令，随时一键急停 */
@@ -447,17 +453,26 @@ class VehicleBridge(private val context: Context) {
 
     fun setSeatMemory(areaId: Int, index: Int): Boolean {
         val car = glyCar ?: return false
-        val profileVal = CarProperties.seatProfileValue(index)
-        return try {
-            val ok1 = runCatching { car.setIntProperty(CarProperties.SEAT_POSITION_RESTORE, areaId, profileVal) }.getOrDefault(false)
-            if (ok1) return true
-            // 兼容部分 2021 款固件使用无 areaId 或 global 区域
-            val ok2 = runCatching { car.setIntProperty(CarProperties.SEAT_POSITION_RESTORE, profileVal) }.getOrDefault(false)
-            if (ok2) return true
-            runCatching { car.setIntProperty(CarProperties.SEAT_POSITION_RESTORE, 0x10000000, profileVal) }.getOrDefault(false)
-        } catch (_: Throwable) {
-            false
+        val profileValLegacy = CarProperties.seatProfileValue(index)
+        val kx11Slot = (index + 1).coerceIn(1, 3)
+        val kx11Enum = 0x2D400100 or kx11Slot
+        // V14.1 优先尝试 2021 款星越L 实车 ISeat 记忆调用 ID (0x2D400200 / 0x2D400300)，再兜底旧版 0x2D500600
+        val attempts = listOf(
+            Triple(0x2D400200, areaId, kx11Enum),
+            Triple(0x2D400200, areaId, kx11Slot),
+            Triple(0x2D400300, areaId, kx11Enum),
+            Triple(0x2D400300, areaId, kx11Slot),
+            Triple(CarProperties.SEAT_POSITION_RESTORE, areaId, profileValLegacy),
+            Triple(CarProperties.SEAT_POSITION_RESTORE, 0, profileValLegacy),
+            Triple(CarProperties.SEAT_POSITION_RESTORE, 0x10000000, profileValLegacy)
+        )
+        for ((prop, area, value) in attempts) {
+            val ok = runCatching {
+                if (area == 0) car.setIntProperty(prop, value) else car.setIntProperty(prop, area, value)
+            }.getOrDefault(false)
+            if (ok) return true
         }
+        return false
     }
 
     fun setToggle(propertyId: Int, areaId: Int, value: Int): Boolean {
@@ -584,10 +599,23 @@ class VehicleBridge(private val context: Context) {
         return ok to if (ok) "已发送空调指令 ($hex)" else "已下发 ($hex)，若无响应请核对点火状态"
     }
 
-    /** V14.0 精确编码风量挡位：1..9 -> 0x10020101..0x10020109，0 -> 关 */
+    /** V14.1 精确编码风量挡位：自动尝试枚举值 0x10020101..09 与整数 1..9 及多种 areaId */
     fun setHvacFanLevel(level: Int): Pair<Boolean, String> {
+        ApiCallTracker.markCalled("ecarx_hvac_main")
+        val car = glyCar ?: return false to "未连接实车 ECARX（已模拟更新界面）"
         val encoded = if (level <= 0) 0 else CarProperties.HVAC_FUNC_FAN_SPEED or level.coerceIn(1, 9)
-        return setHvacExact(CarProperties.HVAC_FUNC_FAN_SPEED, encoded)
+        val vals = if (level <= 0) intArrayOf(0) else intArrayOf(encoded, level.coerceIn(1, 9))
+        val areas = intArrayOf(0, 1, 0x10000000)
+        for (v in vals) {
+            for (a in areas) {
+                val ok = runCatching {
+                    if (a == 0) car.setIntProperty(CarProperties.HVAC_FUNC_FAN_SPEED, v)
+                    else car.setIntProperty(CarProperties.HVAC_FUNC_FAN_SPEED, a, v)
+                }.getOrDefault(false)
+                if (ok) return true to "已调风量至 ${if (level <= 0) "关闭" else "${level}挡"}"
+            }
+        }
+        return false to "风量指令暂未响应（请重跑一键探测抓取完整空调 ID）"
     }
 
     /** V14.0 实车驾驶模式切换（智能省油 ECO = 0x22010101） */
