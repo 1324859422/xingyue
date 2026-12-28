@@ -95,6 +95,9 @@ import com.xingyuel.cockpit.car.UnifiedProbeReport
 import com.xingyuel.cockpit.car.VehicleSnapshot
 import com.xingyuel.cockpit.cluster.ClusterDashboardView
 import com.xingyuel.cockpit.cluster.ClusterLayoutStyle
+import androidx.compose.ui.viewinterop.AndroidView
+import com.xingyuel.cockpit.cluster.ClusterNativeView
+import com.xingyuel.cockpit.cluster.ClusterOverlayConfig
 import com.xingyuel.cockpit.cluster.ClusterPresentation
 import com.xingyuel.cockpit.cluster.ClusterSkin
 import com.xingyuel.cockpit.cluster.ClusterSkinCatalog
@@ -448,7 +451,12 @@ class MainActivity : ComponentActivity() {
         if (displayId == 1 || displayId == 2) {
             dimSwitchActive = GeelyDimProjection.setProjection(true, this)
         }
-        val pres = ClusterPresentation.createAndShow(this, display, skin, snapshot)
+        val pres = ClusterPresentation.createAndShow(this, display, skin, snapshot) {
+            runOnUiThread {
+                stopClusterCast()
+                showQuickToast("已长按 3 秒退出投射")
+            }
+        }
         if (pres == null) {
             if (dimSwitchActive) {
                 GeelyDimProjection.setProjection(false, this)
@@ -678,6 +686,8 @@ private fun CockpitApp(
     var doorFrTicks by remember { mutableStateOf(0) }
     var doorRlTicks by remember { mutableStateOf(0) }
     var doorRrTicks by remember { mutableStateOf(0) }
+    var prevTrunkOpen by remember { mutableStateOf(false) }
+    var trunkOpenTicks by remember { mutableStateOf(0) }
     var doorPollReadyCount by remember { mutableStateOf(0) }
 
     // 左侧菜单栏也支持长按上下拖动排序并持久化
@@ -1101,7 +1111,8 @@ private fun CockpitApp(
                 prevDoorFr = snapshot.doorFrOpen
                 prevDoorRl = snapshot.doorRlOpen
                 prevDoorRr = snapshot.doorRrOpen
-                doorFlTicks = 0; doorFrTicks = 0; doorRlTicks = 0; doorRrTicks = 0
+                prevTrunkOpen = snapshot.trunkOpen
+                doorFlTicks = 0; doorFrTicks = 0; doorRlTicks = 0; doorRrTicks = 0; trunkOpenTicks = 0
             } else {
                 fun handleDoor(
                     nowOpen: Boolean,
@@ -1126,10 +1137,12 @@ private fun CockpitApp(
                 doorFrTicks = handleDoor(snapshot.doorFrOpen, prevDoorFr, doorFrTicks, SoundEvent.DOOR_FR_OPEN_EMPTY, SoundEvent.DOOR_FR_CLOSE_EMPTY, SoundEvent.ALERT_FR)
                 doorRlTicks = handleDoor(snapshot.doorRlOpen, prevDoorRl, doorRlTicks, SoundEvent.DOOR_RL_OPEN, SoundEvent.DOOR_RL_CLOSE, SoundEvent.ALERT_RL)
                 doorRrTicks = handleDoor(snapshot.doorRrOpen, prevDoorRr, doorRrTicks, SoundEvent.DOOR_RR_OPEN, SoundEvent.DOOR_RR_CLOSE, SoundEvent.ALERT_RR)
+                trunkOpenTicks = handleDoor(snapshot.trunkOpen, prevTrunkOpen, trunkOpenTicks, SoundEvent.TRUNK_OPEN, SoundEvent.TRUNK_CLOSE, SoundEvent.ALERT_TRUNK)
                 prevDoorFl = snapshot.doorFlOpen
                 prevDoorFr = snapshot.doorFrOpen
                 prevDoorRl = snapshot.doorRlOpen
                 prevDoorRr = snapshot.doorRrOpen
+                prevTrunkOpen = snapshot.trunkOpen
             }
 
             // 同步高德广播与通知栏歌词 + 自动行程/加油识别
@@ -1215,11 +1228,12 @@ private fun CockpitApp(
             // V14.1 基于转速的发动机启停判定：打开软件时若发动机已在运行，静默识别不播报“发动机启动”
             val liveRpm = snapshot.rpm
             val curRpm = liveRpm ?: 0
+            // V14.3 阈值提高到 680 rpm + 连续 3 次确认，彻底避免不踩刹车通电时转速跳一下误报“发动机启动”
             if (!engineStateInitialized && liveRpm != null) {
                 engineStateInitialized = true
                 rpmHighTicks = 0
                 rpmZeroTicks = 0
-                if (curRpm >= 350) {
+                if (curRpm >= 680) {
                     engineRunning = true
                     roundStartMs = now.time
                     roundStartOdo = snapshot.odoKm
@@ -1228,10 +1242,10 @@ private fun CockpitApp(
                 }
             } else if (!engineStateInitialized) {
                 // 等待实车第一帧真实转速到达前不做任何启停播报
-            } else if (curRpm >= 350) {
+            } else if (curRpm >= 680) {
                 rpmHighTicks++
                 rpmZeroTicks = 0
-                if (!engineRunning && rpmHighTicks >= 2) {
+                if (!engineRunning && rpmHighTicks >= 3) {
                     engineRunning = true
                     roundSamples.clear()
                     roundSamples.add(sample)
@@ -1812,12 +1826,26 @@ private fun CockpitApp(
                                 },
                                 onExpandMusicDetail = { showMusicDetailOverlay = true },
                                 onSetDriverHeat = { lv ->
+                                    // V14.3 主驾加热与通风互斥：开加热自动关通风
+                                    if (lv > 0 && snapshot.driverSeatVent > 0) {
+                                        onBridge.setSeatLevel(CarProperties.SEAT_VENTILATION, CarProperties.AREA_SEAT_DRIVER, 0)
+                                    }
                                     onBridge.setSeatLevel(CarProperties.SEAT_HEATING, CarProperties.AREA_SEAT_DRIVER, lv)
-                                    snapshot = snapshot.copy(driverSeatHeat = lv)
+                                    snapshot = snapshot.copy(
+                                        driverSeatHeat = lv,
+                                        driverSeatVent = if (lv > 0) 0 else snapshot.driverSeatVent
+                                    )
                                 },
                                 onSetDriverVent = { lv ->
+                                    // V14.3 主驾通风与加热互斥：开通风自动关加热
+                                    if (lv > 0 && snapshot.driverSeatHeat > 0) {
+                                        onBridge.setSeatLevel(CarProperties.SEAT_HEATING, CarProperties.AREA_SEAT_DRIVER, 0)
+                                    }
                                     onBridge.setSeatLevel(CarProperties.SEAT_VENTILATION, CarProperties.AREA_SEAT_DRIVER, lv)
-                                    snapshot = snapshot.copy(driverSeatVent = lv)
+                                    snapshot = snapshot.copy(
+                                        driverSeatVent = lv,
+                                        driverSeatHeat = if (lv > 0) 0 else snapshot.driverSeatHeat
+                                    )
                                 },
                                 onTrunkDirect = { cmd ->
                                     val label = when (cmd) {
@@ -2013,6 +2041,7 @@ private fun CockpitApp(
                                         casting = onStartCast(selectedDisplayId, activeSkin, snapshot)
                                     }
                                 },
+                                onToggleGridRefresh = { clusterPresentation?.refreshOverlay() },
                                 ui = ui
                             )
                             CockpitTab.CONTROL -> ControlScreen(
@@ -3215,49 +3244,58 @@ private fun HomeScreenV9(
                         verticalArrangement = Arrangement.SpaceBetween
                     ) {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(6.dp))
-                                .bubbleClickable { manualSeatPage = !showVentPage },
+                            modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                Text(
-                                    if (showVentPage) "主驾通风" else "主驾加热",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = ui.textPrimary
-                                )
-                                Text(
-                                    if (manualSeatPage != null) "手动" else if (autoPrefersVent) "自动·夏" else "自动·冬",
-                                    fontSize = 9.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = modeAccent.copy(alpha = 0.9f)
-                                )
-                            }
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                // 双小圆点切换指示（加热 / 通风）
+                            // V14.3 改为明确独立的「加热 | 通风」分段标签，不再误触整行来回切页
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(ui.bgCard)
+                                    .padding(2.dp),
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(6.dp)
-                                        .clip(CircleShape)
-                                        .background(if (!showVentPage) Color(0xFFFF7043) else ui.border)
-                                )
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(if (!showVentPage) Color(0xFFFF7043) else Color.Transparent)
+                                        .bubbleClickable { manualSeatPage = false }
+                                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                                ) {
+                                    Text(
+                                        "加热",
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (!showVentPage) Color.White else ui.textSecondary
+                                    )
+                                }
                                 Box(
                                     modifier = Modifier
-                                        .size(6.dp)
-                                        .clip(CircleShape)
-                                        .background(if (showVentPage) Color(0xFF00B8D4) else ui.border)
-                                )
-                                Spacer(modifier = Modifier.width(2.dp))
-                                Text(
-                                    if (curLv == 0) "已关" else "${curLv}档",
-                                    fontSize = 10.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (curLv > 0) modeAccent else ui.textSecondary
-                                )
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(if (showVentPage) Color(0xFF00B8D4) else Color.Transparent)
+                                        .bubbleClickable { manualSeatPage = true }
+                                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                                ) {
+                                    Text(
+                                        "通风",
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (showVentPage) Color.White else ui.textSecondary
+                                    )
+                                }
                             }
+                            Text(
+                                when {
+                                    curLv > 0 -> "${if (showVentPage) "通风" else "加热"} ${curLv}档"
+                                    snapshot.driverSeatHeat > 0 -> "加热中 ${snapshot.driverSeatHeat}档"
+                                    snapshot.driverSeatVent > 0 -> "通风中 ${snapshot.driverSeatVent}档"
+                                    else -> "已关"
+                                },
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (curLv > 0) modeAccent else ui.textSecondary
+                            )
                         }
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                             listOf("关", "1档", "2档", "3档").forEachIndexed { lv, txt ->
@@ -3633,15 +3671,36 @@ private fun ControlScreen(
         }
 
         // V13.0 顶部平板式大空调控温面板（大字双区温度 + 风量条 + 空调/除雾/内外循环快捷按钮 + 实车接口探测）
-        var hvacPowerOn by remember { mutableStateOf(true) }
+        var hvacPowerOn by remember { mutableStateOf(false) }
         var hvacAcOn by remember { mutableStateOf(false) }
-        var hvacAutoOn by remember { mutableStateOf(true) }
-        var hvacSyncOn by remember { mutableStateOf(true) }
+        var hvacAutoOn by remember { mutableStateOf(false) }
+        var hvacSyncOn by remember { mutableStateOf(false) }
         var hvacFrontDefrost by remember { mutableStateOf(false) }
         var driverTemp by remember { mutableStateOf(23.0f) }
         var passTemp by remember { mutableStateOf(23.0f) }
-        var fanLevel by remember { mutableStateOf(3) }
-        var hvacHint by remember { mutableStateOf("车内 ${snapshot.indoorTempC?.let { String.format("%.1f°C", it) } ?: "--"} · 车外 ${snapshot.ambientTempC?.let { String.format("%.1f°C", it) } ?: "--"}") }
+        var fanLevel by remember { mutableStateOf(0) }
+        var hvacHint by remember { mutableStateOf("正在同步实车空调状态...") }
+
+        // V14.3 进入车控界面时立即读取实车空调当前真实状态并同步所有按钮
+        LaunchedEffect(snapshot.ecarxAvailable) {
+            if (snapshot.ecarxAvailable) {
+                val st = onBridge.readHvacLiveState()
+                st.powerOn?.let { hvacPowerOn = it }
+                st.acOn?.let { hvacAcOn = it }
+                st.autoOn?.let { hvacAutoOn = it }
+                st.frontDefrostOn?.let { hvacFrontDefrost = it }
+                st.fanLevel?.let { fanLevel = it }
+                st.driverTempC?.let { driverTemp = it }
+                st.passTempC?.let { passTemp = it }
+                var nextSnap = snapshot
+                st.rearDefrostOn?.let { nextSnap = nextSnap.copy(rearDefrostOn = it) }
+                st.recirculationOn?.let { nextSnap = nextSnap.copy(recirculationOn = it) }
+                if (nextSnap != snapshot) onUpdate(nextSnap)
+                hvacHint = "已同步实车 · 车内 ${snapshot.indoorTempC?.let { String.format("%.1f°C", it) } ?: "--"} · 车外 ${snapshot.ambientTempC?.let { String.format("%.1f°C", it) } ?: "--"}"
+            } else {
+                hvacHint = "未连接实车 · 车内 ${snapshot.indoorTempC?.let { String.format("%.1f°C", it) } ?: "--"}"
+            }
+        }
 
         Column(
             modifier = Modifier
@@ -4885,6 +4944,36 @@ private fun ImportSkinDialog(ui: UiPalette, onDismiss: () -> Unit, onConfirm: (S
 }
 
 @Composable
+private fun ClusterNativePreview(
+    skin: ClusterSkin,
+    snapshot: VehicleSnapshot,
+    modifier: Modifier = Modifier,
+    triggerIntroKey: Any = skin.id,
+    showCalibrationGrid: Boolean = false
+) {
+    var viewRef by remember { mutableStateOf<ClusterNativeView?>(null) }
+    LaunchedEffect(showCalibrationGrid) {
+        viewRef?.postInvalidate()
+    }
+    LaunchedEffect(triggerIntroKey) {
+        viewRef?.replayIntro()
+    }
+    AndroidView(
+        modifier = modifier.clip(RoundedCornerShape(14.dp)).background(Color.Black),
+        factory = { ctx ->
+            ClusterNativeView(ctx).also {
+                viewRef = it
+                it.update(skin, snapshot, triggerIntro = true)
+            }
+        },
+        update = { view ->
+            viewRef = view
+            view.update(skin, snapshot, triggerIntro = false)
+        }
+    )
+}
+
+@Composable
 private fun ThemePreviewDialog(
     skin: ClusterSkin,
     isCurrent: Boolean,
@@ -4906,7 +4995,7 @@ private fun ThemePreviewDialog(
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Column {
                     Text("预览仪表：${skin.title}", color = ui.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                    Text("${skin.subtitle}（虚线为原厂车速安全镂空参考区）", color = ui.textSecondary, fontSize = 11.sp)
+                    Text("${skin.subtitle}（与实车投射 1:1 同源画面 · 2.4s 渐变入场）", color = ui.textSecondary, fontSize = 11.sp)
                 }
                 if (isCurrent) {
                     Box(modifier = Modifier.clip(RoundedCornerShape(50)).background(Color(0x1F34C759)).padding(horizontal = 10.dp, vertical = 4.dp)) {
@@ -4914,7 +5003,7 @@ private fun ThemePreviewDialog(
                     }
                 }
             }
-            ClusterDashboardView(skin, snapshot, clockText, Modifier.fillMaxWidth().height(250.dp), showSafeZones = true)
+            ClusterNativePreview(skin, snapshot, Modifier.fillMaxWidth().height(250.dp), triggerIntroKey = skin.id)
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 if (onDelete != null) {
                     OutlinedButton(onClick = onDelete, shape = RoundedCornerShape(50)) {
@@ -5032,21 +5121,36 @@ private fun ClusterCastScreen(
     onDiagnoseDim: ((String) -> Unit) -> Unit,
     casting: Boolean,
     onToggleCast: () -> Unit,
+    onToggleGridRefresh: () -> Unit = {},
     ui: UiPalette
 ) {
     var diagText by remember { mutableStateOf<String?>(null) }
     var diagLoading by remember { mutableStateOf(false) }
+    var replayKey by remember { mutableStateOf(0) }
+    var gridEnabled by remember { mutableStateOf(ClusterOverlayConfig.showCalibrationGrid) }
+    var dimMode by remember { mutableStateOf(GeelyDimProjection.currentMode) }
+    var liveNaviMode by remember { mutableStateOf(GeelyDimProjection.getStatusInt()) }
+    val dimCtx = LocalContext.current
     val isCompact = LocalCompactLayout.current
     Box(modifier = Modifier.fillMaxSize()) {
     val castPreviewPanel: @Composable (Modifier) -> Unit = { mod ->
         Column(modifier = mod.clip(RoundedCornerShape(18.dp)).background(ui.bgPanel).border(1.dp, ui.border, RoundedCornerShape(18.dp)).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("当前投射画面（${activeSkin.title}）", color = ui.textPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-            ClusterDashboardView(
-                activeSkin,
-                snapshot,
-                clockText,
-                if (isCompact) Modifier.fillMaxWidth().height(190.dp) else Modifier.fillMaxWidth().weight(1f),
-                showSafeZones = true
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("当前投射画面（${activeSkin.title} · 1:1 实车同源）", color = ui.textPrimary, fontWeight = FontWeight.Bold, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                Text(
+                    "重播入场",
+                    color = ui.accent,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.bubbleClickable { replayKey++ }
+                )
+            }
+            ClusterNativePreview(
+                skin = activeSkin,
+                snapshot = snapshot,
+                modifier = if (isCompact) Modifier.fillMaxWidth().height(190.dp) else Modifier.fillMaxWidth().weight(1f),
+                triggerIntroKey = "${activeSkin.id}_$replayKey",
+                showCalibrationGrid = gridEnabled
             )
             Text(
                 if (dimAvailable) "已检测到 dimprotocol / DimInteraction 飞屏通道，实车推荐 #2 仪表放歌卡片槽位" else "实车推荐选 #2 主驾仪表屏（放歌卡片 · 1920×1080）",
@@ -5066,6 +5170,17 @@ private fun ClusterCastScreen(
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.bubbleClickable { onDiagnoseDim {} }
+                    )
+                    Text(
+                        if (gridEnabled) "关闭网格" else "校准网格",
+                        color = if (gridEnabled) ui.danger else ui.accent,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.bubbleClickable {
+                            gridEnabled = !gridEnabled
+                            ClusterOverlayConfig.showCalibrationGrid = gridEnabled
+                            onToggleGridRefresh()
+                        }
                     )
                     Text("刷新", color = ui.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.bubbleClickable { onRefreshDisplays() })
                 }
@@ -5094,6 +5209,38 @@ private fun ClusterCastScreen(
                     }
                 }
             }
+            // V14.4.1 DIM 飞屏模式切换（1 / 2 / 3 / 4）+ 实时 NaviMode 回读，实车验证哪个模式能撑满 #2 全屏
+            Row(
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(ui.bgCard).border(1.dp, ui.border, RoundedCornerShape(10.dp)).padding(horizontal = 8.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "DIM 模式${liveNaviMode?.let { "($it)" } ?: ""}",
+                    color = ui.textSecondary,
+                    fontSize = 10.5.sp,
+                    modifier = Modifier.padding(end = 2.dp)
+                )
+                listOf(1, 2, 3, 4).forEach { m ->
+                    val sel = dimMode == m
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (sel) ui.accent else ui.bgPanel)
+                            .border(1.dp, if (sel) ui.accent else ui.border, RoundedCornerShape(8.dp))
+                            .bubbleClickable {
+                                dimMode = m
+                                GeelyDimProjection.setProjection(true, dimCtx, m)
+                                liveNaviMode = GeelyDimProjection.getStatusInt()
+                            }
+                            .padding(vertical = 4.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("$m", color = if (sel) Color.White else ui.textPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
             // 仪表盘投射总开关（关闭即回原车原始仪表，开启即按上方所选屏幕与皮肤投射；也支持绑定到方向盘自定义按键）
             Row(
                 modifier = Modifier
@@ -5114,7 +5261,7 @@ private fun ClusterCastScreen(
                         fontSize = 12.5.sp
                     )
                     Text(
-                        if (casting) "点此关闭可立即退回原车仪表 · 支持方向盘快捷键绑定" else "开启后按当前所选屏幕与皮肤投射 · 可绑定方向盘按键",
+                        if (casting) "触控屏可长按画面 3 秒直接退出 · 点此亦可立即关闭" else "开启后按所选屏幕投射 · #0/#3 支持长按 3 秒退出",
                         color = ui.textSecondary,
                         fontSize = 9.5.sp
                     )

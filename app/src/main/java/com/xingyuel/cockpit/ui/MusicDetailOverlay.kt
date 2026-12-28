@@ -383,15 +383,32 @@ fun MusicDetailOverlay(
                                     }
                                 }
                                 .pointerInput(nowPlaying.durationMs) {
-                                    detectHorizontalDragGestures { change, _ ->
-                                        if (nowPlaying.durationMs > 0L) {
-                                            change.consume()
-                                            val ratio = (change.position.x / progressTrackWidthPx.toFloat()).coerceIn(0f, 1f)
-                                            val target = (nowPlaying.durationMs * ratio).toLong()
-                                            livePosMs = target
-                                            onSeekTo(target)
+                                    var pendingTargetMs = -1L
+                                    detectHorizontalDragGestures(
+                                        onDragStart = { offset ->
+                                            if (nowPlaying.durationMs > 0L) {
+                                                val ratio = (offset.x / progressTrackWidthPx.toFloat()).coerceIn(0f, 1f)
+                                                pendingTargetMs = (nowPlaying.durationMs * ratio).toLong()
+                                                livePosMs = pendingTargetMs
+                                            }
+                                        },
+                                        onDragEnd = {
+                                            // 松手后才下发一次 seek，彻底消除拖动卡顿与音频滋滋杂音
+                                            if (pendingTargetMs >= 0L) onSeekTo(pendingTargetMs)
+                                            pendingTargetMs = -1L
+                                        },
+                                        onDragCancel = {
+                                            pendingTargetMs = -1L
+                                        },
+                                        onHorizontalDrag = { change, _ ->
+                                            if (nowPlaying.durationMs > 0L) {
+                                                change.consume()
+                                                val ratio = (change.position.x / progressTrackWidthPx.toFloat()).coerceIn(0f, 1f)
+                                                pendingTargetMs = (nowPlaying.durationMs * ratio).toLong()
+                                                livePosMs = pendingTargetMs
+                                            }
                                         }
-                                    }
+                                    )
                                 },
                             contentAlignment = Alignment.CenterStart
                         ) {

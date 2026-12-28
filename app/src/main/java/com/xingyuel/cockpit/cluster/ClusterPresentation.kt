@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.Display
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
@@ -30,10 +31,19 @@ import kotlin.math.sin
  * - 底部中区 (36%~80%) 实时同步歌词 + 动态音频声浪柱
  * - 自动兼容星越L Display #2（1920x1080 时仅渲染上半 1920x720 仪表区，不侵入下半 HUD）
  */
+/**
+ * V14.4.0 投射与预览共享状态（#2 仪表放歌卡片槽位坐标校准网格）
+ */
+object ClusterOverlayConfig {
+    @Volatile
+    var showCalibrationGrid: Boolean = false
+}
+
 class ClusterPresentation(
     context: Context,
     display: Display,
-    private var skin: ClusterSkin = ClusterSkinCatalog.builtInSkins.first()
+    private var skin: ClusterSkin = ClusterSkinCatalog.builtInSkins.first(),
+    private val onRequestExit: (() -> Unit)? = null
 ) : Presentation(context, display) {
 
     private var canvasView: ClusterNativeView? = null
@@ -42,17 +52,17 @@ class ClusterPresentation(
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window?.apply {
-            addFlags(
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-                    WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
-            )
+            val isNonTouchDim = display.displayId == 1 || display.displayId == 2
+            val baseFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+            addFlags(if (isNonTouchDim) (baseFlags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) else baseFlags)
             clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
             setBackgroundDrawableResource(android.R.color.black)
         }
         val view = ClusterNativeView(context).apply {
+            onLongPressExit = onRequestExit
             update(skin, latestSnapshot, triggerIntro = true)
         }
         canvasView = view
@@ -70,12 +80,21 @@ class ClusterPresentation(
         canvasView?.update(skin, latestSnapshot, triggerIntro = false)
     }
 
+    fun replayIntro() {
+        canvasView?.replayIntro()
+    }
+
+    fun refreshOverlay() {
+        canvasView?.postInvalidate()
+    }
+
     companion object {
         fun createAndShow(
             hostContext: Context,
             display: Display,
             skin: ClusterSkin,
-            snapshot: VehicleSnapshot
+            snapshot: VehicleSnapshot,
+            onRequestExit: (() -> Unit)? = null
         ): ClusterPresentation? {
             val appCtx = hostContext.applicationContext
             val displayCtx = runCatching { appCtx.createDisplayContext(display) }.getOrDefault(hostContext)
@@ -85,13 +104,13 @@ class ClusterPresentation(
             val isDimDisplay = display.displayId == 1 || display.displayId == 2
             if (isDimDisplay) {
                 runCatching {
-                    val p = ClusterPresentation(displayCtx, display, skin)
+                    val p = ClusterPresentation(displayCtx, display, skin, onRequestExit)
                     p.show()
                     p.updateSnapshot(snapshot)
                     return p
                 }
                 runCatching {
-                    val p = ClusterPresentation(hostContext, display, skin)
+                    val p = ClusterPresentation(hostContext, display, skin, onRequestExit)
                     p.show()
                     p.updateSnapshot(snapshot)
                     return p
@@ -101,7 +120,7 @@ class ClusterPresentation(
             // 非 DIM 屏或标准模式失败时，再回退悬浮层模式
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && Settings.canDrawOverlays(appCtx)) {
                 try {
-                    val p = ClusterPresentation(displayCtx, display, skin)
+                    val p = ClusterPresentation(displayCtx, display, skin, onRequestExit)
                     p.window?.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
                     p.show()
                     p.updateSnapshot(snapshot)
@@ -112,7 +131,7 @@ class ClusterPresentation(
             }
 
             return runCatching {
-                val p = ClusterPresentation(hostContext, display, skin)
+                val p = ClusterPresentation(hostContext, display, skin, onRequestExit)
                 p.show()
                 p.updateSnapshot(snapshot)
                 p
@@ -121,18 +140,25 @@ class ClusterPresentation(
     }
 }
 
-private class ClusterNativeView(context: Context) : View(context) {
+class ClusterNativeView(context: Context) : View(context) {
     private var skin: ClusterSkin = ClusterSkinCatalog.builtInSkins.first()
     private var snapshot: VehicleSnapshot = VehicleSnapshot()
     private var cachedImagePath: String? = null
     private var cachedBitmap: Bitmap? = null
 
-    // 开场动态加载过场进度 (0f -> 1f，约 1.15 秒)
+    // V14.4.0 开场动态加载过场进度 (0f -> 1f，约 2.4 秒：先柔和渐变显影，再拉开帷幕并扫表)
     private var introProgress: Float = 1f
     private var introAnimator: ValueAnimator? = null
     // 柔和声浪律动相位
     private var eqPhase: Float = 0f
     private var eqAnimator: ValueAnimator? = null
+
+    // V14.4.1 长按 3 秒自动退出当前投射（#0 中控 / #3 副驾等触控屏直接长按画面任意位置即可）
+    var onLongPressExit: (() -> Unit)? = null
+    private var holdProgress: Float = 0f
+    private var holdX: Float = 0f
+    private var holdY: Float = 0f
+    private var holdAnimator: ValueAnimator? = null
 
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
@@ -159,6 +185,8 @@ private class ClusterNativeView(context: Context) : View(context) {
         introAnimator = null
         eqAnimator?.cancel()
         eqAnimator = null
+        holdAnimator?.cancel()
+        holdAnimator = null
         super.onDetachedFromWindow()
     }
 
@@ -177,12 +205,16 @@ private class ClusterNativeView(context: Context) : View(context) {
         }
     }
 
+    fun replayIntro() {
+        startIntroAnimation()
+    }
+
     private fun startIntroAnimation() {
         introAnimator?.cancel()
         introProgress = 0f
         introAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 1150L
-            interpolator = DecelerateInterpolator(1.6f)
+            duration = 2400L
+            interpolator = DecelerateInterpolator(1.25f)
             addUpdateListener {
                 introProgress = it.animatedValue as Float
                 postInvalidateOnAnimation()
@@ -207,6 +239,49 @@ private class ClusterNativeView(context: Context) : View(context) {
         } else {
             postInvalidate()
         }
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        val exitCb = onLongPressExit ?: return super.onTouchEvent(event)
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                holdX = event.x
+                holdY = event.y
+                holdProgress = 0f
+                holdAnimator?.cancel()
+                holdAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+                    duration = 3000L
+                    addUpdateListener {
+                        holdProgress = it.animatedValue as Float
+                        postInvalidateOnAnimation()
+                        if (holdProgress >= 0.999f) {
+                            holdAnimator?.cancel()
+                            holdAnimator = null
+                            holdProgress = 0f
+                            postInvalidate()
+                            exitCb.invoke()
+                        }
+                    }
+                    start()
+                }
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                holdX = event.x
+                holdY = event.y
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                holdAnimator?.cancel()
+                holdAnimator = null
+                if (holdProgress > 0f) {
+                    holdProgress = 0f
+                    postInvalidate()
+                }
+                return true
+            }
+        }
+        return super.onTouchEvent(event)
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -235,14 +310,14 @@ private class ClusterNativeView(context: Context) : View(context) {
             canvas.drawRect(0f, 0f, fullW, drawH, bgPaint)
         }
 
-        // 2. 自检扫表进度计算：开场 0.35~0.95 秒自动做一次 0 -> 100% -> 实车值 的丝滑扫表
+        // 2. 自检扫表进度计算：V14.4.0 配合 2.4 秒动画，优雅渐变后扫表 0 -> 92% -> 实车值
         val realRpmFrac = ((snapshot.rpm ?: 0) / 8000f).coerceIn(0f, 1f)
         val realSpdFrac = ((snapshot.speedKmh ?: 0) / 240f).coerceIn(0f, 1f)
         val sweepFactor = when {
-            introProgress < 0.35f -> 0f
-            introProgress < 0.68f -> ((introProgress - 0.35f) / 0.33f).coerceIn(0f, 1f)
+            introProgress < 0.42f -> 0f
+            introProgress < 0.72f -> ((introProgress - 0.42f) / 0.30f).coerceIn(0f, 1f)
             introProgress < 1f -> {
-                val back = ((introProgress - 0.68f) / 0.32f).coerceIn(0f, 1f)
+                val back = ((introProgress - 0.72f) / 0.28f).coerceIn(0f, 1f)
                 1f - back
             }
             else -> 0f
@@ -257,9 +332,19 @@ private class ClusterNativeView(context: Context) : View(context) {
             ClusterLayoutStyle.APPLE_CLEAN, ClusterLayoutStyle.SUNNY_MINIMAL -> drawCleanMinimalTheme(canvas, fullW, drawH, displayRpmFrac, displaySpdFrac)
         }
 
-        // 4. 开场动态过场动画层（前 0.55 秒完成炫酷开合过场）
-        if (introProgress < 0.62f) {
-            drawDynamicIntroCurtain(canvas, fullW, drawH, introProgress / 0.62f)
+        // 4. V14.4.0 开场动态过场动画层（0~0.78 进度：先柔和渐变显影 -> 短暂停留 -> 左右丝滑拉开）
+        if (introProgress < 0.78f) {
+            drawDynamicIntroCurtain(canvas, fullW, drawH, introProgress / 0.78f)
+        }
+
+        // 5. #2 仪表放歌卡片槽位坐标校准网格（开启后方便实车拍照确定可见裁切区域）
+        if (ClusterOverlayConfig.showCalibrationGrid) {
+            drawCalibrationGrid(canvas, fullW, drawH)
+        }
+
+        // 6. V14.4.1 长按 3 秒退出倒计时圆环
+        if (holdProgress > 0.01f && onLongPressExit != null) {
+            drawHoldToExitRing(canvas, holdX, holdY, holdProgress)
         }
     }
 
@@ -472,9 +557,16 @@ private class ClusterNativeView(context: Context) : View(context) {
      */
     private fun drawDynamicIntroCurtain(canvas: Canvas, w: Float, h: Float, t: Float) {
         val clamped = t.coerceIn(0f, 1f)
-        // 前 40% 停留展示炫酷撞色开场，后 60% 向左右丝滑拉开露出表盘
-        val openFrac = if (clamped < 0.38f) 0f else ((clamped - 0.38f) / 0.62f).coerceIn(0f, 1f)
-        val alpha = ((1f - openFrac * 0.85f) * 255f).toInt().coerceIn(0, 255)
+        // V14.4.0: 0~0.28 先柔和渐变显影，0.28~0.46 短暂停留展示主题开场，0.46~1.0 向左右丝滑拉开
+        val fadeInFrac = (clamped / 0.28f).coerceIn(0f, 1f)
+        val openFrac = if (clamped < 0.46f) 0f else ((clamped - 0.46f) / 0.54f).coerceIn(0f, 1f)
+        val fadeOutFrac = (1f - openFrac * 0.90f).coerceIn(0f, 1f)
+        val alpha = (fadeInFrac * fadeOutFrac * 255f).toInt().coerceIn(0, 255)
+        // 渐变入场初期叠一层暗幕，保证真正从黑到亮柔和过渡
+        if (fadeInFrac < 1f) {
+            fillPaint.color = Color.argb(((1f - fadeInFrac) * 235f).toInt().coerceIn(0, 235), 0, 0, 0)
+            canvas.drawRect(0f, 0f, w, h, fillPaint)
+        }
         val halfW = w * 0.5f
         val slideOffset = halfW * openFrac * 1.12f
 
@@ -517,7 +609,7 @@ private class ClusterNativeView(context: Context) : View(context) {
 
             // 中央星芒爆发 + 主题标题
             if (openFrac < 0.7f) {
-                val burstAlpha = ((1f - openFrac / 0.7f) * 255f).toInt().coerceIn(0, 255)
+                val burstAlpha = (fadeInFrac * (1f - openFrac / 0.7f) * 255f).toInt().coerceIn(0, 255)
                 val cx = halfW
                 val cy = h * 0.52f
                 val burstR = h * (0.28f + openFrac * 0.14f)
@@ -541,6 +633,70 @@ private class ClusterNativeView(context: Context) : View(context) {
                 textPaint.typeface = Typeface.DEFAULT_BOLD
                 textPaint.textSize = h * 0.056f
                 canvas.drawText(skin.title, cx, cy + h * 0.02f, textPaint)
+            }
+        }
+    }
+
+    /**
+     * #2 仪表右侧放歌卡片槽位坐标校准网格（10×10 分格 + X/Y 编号 + 十字准星）
+     * 实车拍一张照片即可精确锁定该槽位裁切出的矩形区域。
+     */
+    private fun drawHoldToExitRing(canvas: Canvas, cx: Float, cy: Float, progress: Float) {
+        val r = 68f
+        fillPaint.color = Color.argb(185, 0, 0, 0)
+        canvas.drawCircle(cx, cy, r + 10f, fillPaint)
+        strokePaint.strokeWidth = 10f
+        strokePaint.color = Color.argb(90, 255, 255, 255)
+        val rect = RectF(cx - r, cy - r, cx + r, cy + r)
+        canvas.drawArc(rect, -90f, 360f, false, strokePaint)
+        strokePaint.color = Color.rgb(239, 68, 68)
+        canvas.drawArc(rect, -90f, 360f * progress.coerceIn(0f, 1f), false, strokePaint)
+
+        val remainSec = ((1f - progress) * 3f).coerceAtLeast(0f)
+        textPaint.textAlign = Paint.Align.CENTER
+        textPaint.typeface = Typeface.DEFAULT_BOLD
+        textPaint.color = Color.WHITE
+        textPaint.textSize = 26f
+        canvas.drawText(String.format("%.1fs", remainSec), cx, cy + 4f, textPaint)
+        textPaint.textSize = 15f
+        textPaint.color = Color.argb(220, 255, 255, 255)
+        canvas.drawText("松开取消", cx, cy + 28f, textPaint)
+    }
+
+    private fun drawCalibrationGrid(canvas: Canvas, w: Float, h: Float) {
+        val cols = 10
+        val rows = 10
+        // 半透明深底提高数字可读性
+        fillPaint.color = Color.argb(115, 0, 0, 0)
+        canvas.drawRect(0f, 0f, w, h, fillPaint)
+
+        strokePaint.color = Color.argb(190, 0, 230, 255)
+        strokePaint.strokeWidth = 2.5f
+        for (i in 0..cols) {
+            val x = w * i / cols
+            canvas.drawLine(x, 0f, x, h, strokePaint)
+        }
+        for (j in 0..rows) {
+            val y = h * j / rows
+            canvas.drawLine(0f, y, w, y, strokePaint)
+        }
+
+        // 中心红十字准星
+        strokePaint.color = Color.argb(230, 255, 82, 82)
+        strokePaint.strokeWidth = 4f
+        canvas.drawLine(w * 0.5f, 0f, w * 0.5f, h, strokePaint)
+        canvas.drawLine(0f, h * 0.5f, w, h * 0.5f, strokePaint)
+
+        // 每个格子中心标注 "列,行"（例如 7,4）方便被小窗裁切时也能一眼看清位置
+        textPaint.textAlign = Paint.Align.CENTER
+        textPaint.typeface = Typeface.DEFAULT_BOLD
+        textPaint.textSize = (min(w / cols, h / rows) * 0.30f).coerceIn(14f, 34f)
+        for (i in 0 until cols) {
+            for (j in 0 until rows) {
+                val cx = w * (i + 0.5f) / cols
+                val cy = h * (j + 0.5f) / rows + textPaint.textSize * 0.35f
+                textPaint.color = Color.argb(245, 255, 235, 59)
+                canvas.drawText("$i,$j", cx, cy, textPaint)
             }
         }
     }

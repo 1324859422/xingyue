@@ -5,6 +5,18 @@ import com.geely.os.car.GlyCar
 import com.geely.os.car.IGlyCar
 import com.xingyuel.cockpit.bridge.ApiCallTracker
 
+data class HvacLiveState(
+    val powerOn: Boolean? = null,
+    val acOn: Boolean? = null,
+    val autoOn: Boolean? = null,
+    val frontDefrostOn: Boolean? = null,
+    val rearDefrostOn: Boolean? = null,
+    val recirculationOn: Boolean? = null,
+    val fanLevel: Int? = null,
+    val driverTempC: Float? = null,
+    val passTempC: Float? = null
+)
+
 data class VehicleSnapshot(
     val ecarxAvailable: Boolean = false,
     val statusMessage: String = "模拟模式（未检测到原厂 ECARX 服务）",
@@ -601,6 +613,88 @@ class VehicleBridge(private val context: Context) {
         return ok to if (ok) "已发送空调指令 ($hex)" else "已下发 ($hex)，若无响应请核对点火状态"
     }
 
+    /** V14.3 反射调用原生 ECARX ICarFunction（兼容 setCustomizeFunctionValue float 写入温度） */
+    private fun tryEcarxFunctionWriteFloat(propId: Int, areaId: Int, value: Float): Boolean {
+        val car = glyCar ?: return false
+        return runCatching {
+            val fnField = car.javaClass.declaredFields.firstOrNull {
+                it.type.name.contains("ICarFunction") || it.name.contains("function", ignoreCase = true)
+            }?.apply { isAccessible = true }?.get(car)
+                ?: car.javaClass.methods.firstOrNull { it.name == "getICarFunction" }?.invoke(car)
+                ?: return false
+            val m = fnField.javaClass.methods.firstOrNull {
+                it.name == "setCustomizeFunctionValue" && it.parameterTypes.size == 3 &&
+                    it.parameterTypes[2] == Float::class.javaPrimitiveType
+            } ?: return false
+            m.invoke(fnField, propId, areaId, value)
+            true
+        }.getOrDefault(false)
+    }
+
+    /** V14.3 进入车控界面时读取实车空调当前真实状态，让按钮立即同步车内状态 */
+    fun readHvacLiveState(): HvacLiveState {
+        val car = glyCar ?: return HvacLiveState()
+        if (!car.isConnected) return HvacLiveState()
+
+        fun readBool(propId: Int, areas: IntArray = intArrayOf(0, 1, 0x10000000)): Boolean? {
+            for (a in areas) {
+                val v = runCatching {
+                    if (a == 0) car.getIntProperty(propId, 0) else car.getIntProperty(propId, a)
+                }.getOrNull() ?: continue
+                if (v == 0) return false
+                if (v == 1) return true
+            }
+            return null
+        }
+
+        fun readTemp(areaId: Int): Float? {
+            val getFloat = runCatching {
+                car.javaClass.getMethod("getFloatProperty", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
+            }.getOrNull()
+            if (getFloat != null) {
+                val fv = runCatching { getFloat.invoke(car, CarProperties.HVAC_FUNC_TEMP, areaId) as? Float }.getOrNull()
+                if (fv != null && !fv.isNaN() && fv in 15f..33f) return fv
+            }
+            val iv = runCatching { car.getIntProperty(CarProperties.HVAC_FUNC_TEMP, areaId) }.getOrNull()
+            return when {
+                iv != null && iv in 15..33 -> iv.toFloat()
+                iv != null && iv in 150..330 -> iv / 10f
+                else -> null
+            }
+        }
+
+        val fanRaw = listOf(0, 1, 0x10000000).firstNotNullOfOrNull { a ->
+            runCatching { car.getIntProperty(CarProperties.HVAC_FUNC_FAN_SPEED, a) }.getOrNull()
+                ?.takeIf { !CarProperties.isUnavailable(it) && it >= 0 }
+        }
+        val fanLv = when {
+            fanRaw == null -> null
+            fanRaw in 0x10020101..0x10020109 -> fanRaw - 0x10020100
+            fanRaw in 0..9 -> fanRaw
+            else -> null
+        }
+        val circRaw = listOf(0, 1, 0x10000000).firstNotNullOfOrNull { a ->
+            runCatching { car.getIntProperty(CarProperties.AIR_CIRCULATION, a) }.getOrNull()
+                ?.takeIf { !CarProperties.isUnavailable(it) && it >= 0 }
+        }
+        val recirc = when (circRaw) {
+            CarProperties.CIRCULATION_INNER, 1 -> true
+            CarProperties.CIRCULATION_OUTSIDE, 0 -> false
+            else -> null
+        }
+        return HvacLiveState(
+            powerOn = readBool(CarProperties.HVAC_FUNC_POWER),
+            acOn = readBool(CarProperties.HVAC_FUNC_AC),
+            autoOn = readBool(CarProperties.HVAC_FUNC_AUTO),
+            frontDefrostOn = readBool(CarProperties.HVAC_FUNC_DEFROST_FRONT),
+            rearDefrostOn = readBool(CarProperties.HVAC_FUNC_DEFROST_REAR),
+            recirculationOn = recirc,
+            fanLevel = fanLv,
+            driverTempC = readTemp(1),
+            passTempC = readTemp(4)
+        )
+    }
+
     /** V14.2 精确控制空调总开关（实车确认 HVAC_FUNC_POWER = 0x10010100） */
     fun setHvacPower(on: Boolean): Pair<Boolean, String> {
         ApiCallTracker.markCalled("ecarx_hvac_main")
@@ -632,6 +726,9 @@ class VehicleBridge(private val context: Context) {
             car.javaClass.getMethod("setFloatProperty", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType, Float::class.javaPrimitiveType)
         }.getOrNull()
         for (a in areas.distinct()) {
+            if (tryEcarxFunctionWriteFloat(CarProperties.HVAC_FUNC_TEMP, a, clamped)) {
+                return true to "已调温至 ${String.format("%.1f°C", clamped)} (0x10060100)"
+            }
             if (setFloatMethod != null) {
                 val okF = runCatching {
                     (setFloatMethod.invoke(car, CarProperties.HVAC_FUNC_TEMP, a, clamped) as? Boolean) == true

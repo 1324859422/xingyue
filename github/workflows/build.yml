@@ -1,0 +1,159 @@
+name: 自动打包星越L APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: 拉取代码
+        uses: actions/checkout@v4
+
+      - name: 安装 JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: 配置 Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: 赋予 gradlew 执行权限
+        run: chmod +x gradlew
+
+      - name: 编译调试版 APK
+        run: ./gradlew assembleDebug --no-daemon
+
+      - name: 上传 APK 供手机下载
+        uses: actions/upload-artifact@v4
+        with:
+          name: XingyueLCockpit-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+
+      - name: 发布 GitHub Release 直链并同步 Gitee version.json（双通道兜底）
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+        run: |
+          OWNER="byteing"
+          REPO="bin"
+          BRANCH="master"
+          APK_PATH=$(ls app/build/outputs/apk/debug/*.apk | head -n1)
+          VCODE=$(grep -oP 'versionCode\s*=\s*\K[0-9]+' app/build.gradle.kts | head -n1)
+          VNAME=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts | head -n1)
+          TAG="v${VNAME}"
+          ATTACH_NAME="Binz-V${VNAME}.apk"
+          cp "$APK_PATH" "/tmp/${ATTACH_NAME}"
+          echo "准备发布: V${VNAME} (code=${VCODE}) -> ${APK_PATH} ($(du -h "$APK_PATH" | cut -f1))"
+
+          # 1. 先发 GitHub Release（同机房 2 秒必成功，拿到稳定永久直链）
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "/tmp/${ATTACH_NAME}" --clobber
+          else
+            gh release create "${TAG}" "/tmp/${ATTACH_NAME}" \
+              --title "Binz小助手 V${VNAME}" \
+              --notes "Binz小助手 V${VNAME} (code=${VCODE}) 自动发布"
+          fi
+          GH_RAW_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}/${ATTACH_NAME}"
+          echo "GitHub Release 直链就绪: ${GH_RAW_URL}"
+          sleep 5
+
+          # 实测选出真正返回 200/206 的可用直链，绝不把 404 写进 version.json
+          GH_VERIFIED_URL=""
+          for CAND in \
+            "https://gh-proxy.org/${GH_RAW_URL}" \
+            "https://gh-proxy.com/${GH_RAW_URL}" \
+            "https://ghproxy.net/${GH_RAW_URL}" \
+            "${GH_RAW_URL}"; do
+            TEST_CODE=$(curl -sSL --max-time 15 -r 0-1023 -o /dev/null -w "%{http_code}" "$CAND" || echo "000")
+            echo "探测下载通道 ${CAND} -> HTTP ${TEST_CODE}"
+            if [ "$TEST_CODE" = "200" ] || [ "$TEST_CODE" = "206" ]; then
+              GH_VERIFIED_URL="$CAND"
+              break
+            fi
+          done
+
+          if [ -z "$GITEE_TOKEN" ]; then
+            echo "未配置 GITEE_TOKEN，跳过 Gitee 同步"
+            exit 0
+          fi
+
+          update_version_json() {
+            local PRIMARY_URL="$1"
+            local FALLBACK_URL="$2"
+            local NOTE="$3"
+            python3 - << PYEOF
+          import json
+          ver = {
+              "versionCode": int("${VCODE}"),
+              "versionName": "${VNAME}",
+              "apkUrl": "${PRIMARY_URL}",
+              "fallbackApkUrl": "${FALLBACK_URL}",
+              "changelog": "Binz小助手 V${VNAME} 自动发布"
+          }
+          with open("/tmp/version.json", "w") as f:
+              json.dump(ver, f, ensure_ascii=False, indent=2)
+          PYEOF
+            local API_URL="https://gitee.com/api/v5/repos/${OWNER}/${REPO}/contents/version.json"
+            local SHA
+            SHA=$(curl -sS --http1.1 --max-time 25 "${API_URL}?access_token=${GITEE_TOKEN}&ref=${BRANCH}" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('sha','') if isinstance(d,dict) else '')" 2>/dev/null || echo "")
+            python3 - << PYEOF
+          import base64, json
+          with open("/tmp/version.json", "rb") as f:
+              b64 = base64.b64encode(f.read()).decode("ascii")
+          payload = {
+              "access_token": "${GITEE_TOKEN}",
+              "content": b64,
+              "message": "release: V${VNAME} (${VCODE}) ${NOTE}",
+              "branch": "${BRANCH}"
+          }
+          if "${SHA}":
+              payload["sha"] = "${SHA}"
+          with open("/tmp/ver_payload.json", "w") as out:
+              json.dump(payload, out)
+          PYEOF
+            local METHOD="POST"
+            [ -n "$SHA" ] && METHOD="PUT"
+            local VER_CODE
+            VER_CODE=$(curl -sS --http1.1 --max-time 30 -o /tmp/ver_resp.txt -w "%{http_code}" -X "$METHOD" -H "Content-Type: application/json" --data @/tmp/ver_payload.json "$API_URL" || echo "000")
+            echo "同步 version.json (${NOTE}, ${METHOD}) -> HTTP ${VER_CODE}"
+          }
+
+          # 2. 仓库已公开：先立刻写入 version.json（GitHub 直链主通道 + 加速代理兜底），车机秒收到更新无需等待
+          PRIMARY_GH="${GH_RAW_URL}"
+          FALLBACK_GH="${GH_VERIFIED_URL:-https://gh-proxy.org/${GH_RAW_URL}}"
+          update_version_json "${PRIMARY_GH}" "${FALLBACK_GH}" "gh-first"
+
+          # 3. 再把瘦身后的 ARM 安装包上传到 Gitee Releases，传完后补上 Gitee 国内直链作为备用（国外 2 分钟未下完自动切国内）
+          REL_CREATE_CODE=$(curl -sS --http1.1 --max-time 30 -o /tmp/rel_resp.json -w "%{http_code}" \
+            -X POST "https://gitee.com/api/v5/repos/${OWNER}/${REPO}/releases" \
+            -H "Content-Type: application/json" \
+            -d "{\"access_token\":\"${GITEE_TOKEN}\",\"tag_name\":\"${TAG}\",\"name\":\"Binz小助手 V${VNAME}\",\"body\":\"Binz小助手 V${VNAME} (code=${VCODE}) 自动发布\",\"target_commitish\":\"${BRANCH}\"}" || echo "000")
+          echo "创建 Gitee Release (${TAG}) -> HTTP ${REL_CREATE_CODE}"
+          REL_ID=$(python3 -c "import json; d=json.load(open('/tmp/rel_resp.json')); print(d.get('id','') if isinstance(d,dict) else '')" 2>/dev/null || echo "")
+
+          if [ -z "$REL_ID" ]; then
+            curl -sS --http1.1 --max-time 30 -o /tmp/rel_get.json \
+              "https://gitee.com/api/v5/repos/${OWNER}/${REPO}/releases/tags/${TAG}?access_token=${GITEE_TOKEN}" || true
+            REL_ID=$(python3 -c "import json; d=json.load(open('/tmp/rel_get.json')); print(d.get('id','') if isinstance(d,dict) else '')" 2>/dev/null || echo "")
+          fi
+
+          if [ -n "$REL_ID" ]; then
+            ATTACH_CODE=$(curl -sS --http1.1 --retry 2 --retry-delay 5 --max-time 240 -o /tmp/attach_resp.json -w "%{http_code}" \
+              -X POST "https://gitee.com/api/v5/repos/${OWNER}/${REPO}/releases/${REL_ID}/attach_files" \
+              -F "access_token=${GITEE_TOKEN}" \
+              -F "file=@/tmp/${ATTACH_NAME}" || echo "000")
+            echo "上传 Gitee 附件 ${ATTACH_NAME} -> HTTP ${ATTACH_CODE}"
+            if [ "$ATTACH_CODE" = "200" ] || [ "$ATTACH_CODE" = "201" ]; then
+              GITEE_URL=$(python3 -c "import json; d=json.load(open('/tmp/attach_resp.json')); print(d.get('browser_download_url','') if isinstance(d,dict) else '')" 2>/dev/null || echo "")
+              [ -z "$GITEE_URL" ] && GITEE_URL="https://gitee.com/${OWNER}/${REPO}/releases/download/${TAG}/${ATTACH_NAME}"
+              # 保留 GitHub 主链，同时把 Gitee 国内直链写入 fallbackApkUrl（车机优先试主链，2 分钟未下完或无响应自动切 Gitee 国内直链）
+              update_version_json "${PRIMARY_GH}" "${GITEE_URL}" "gh+gitee-fallback"
+            fi
+          fi

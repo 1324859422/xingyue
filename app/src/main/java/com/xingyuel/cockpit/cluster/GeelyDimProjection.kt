@@ -33,6 +33,9 @@ object GeelyDimProjection {
     var lastChannel: String = ""
         private set
 
+    @Volatile
+    var currentMode: Int = 1
+
     private fun getNamedBinder(serviceName: String): IBinder? = try {
         val sm = Class.forName("android.os.ServiceManager")
         sm.getMethod("getService", String::class.java).invoke(null, serviceName) as? IBinder
@@ -46,7 +49,7 @@ object GeelyDimProjection {
             getNamedBinder(SVC_DIM_NAVI) != null ||
             runCatching { Class.forName("com.ecarx.xui.adaptapi.diminteraction.DimInteraction"); true }.getOrDefault(false)
 
-    private fun tryDimInteraction(context: Context?, on: Boolean): Boolean {
+    private fun tryDimInteraction(context: Context?, on: Boolean, mode: Int): Boolean {
         if (context == null) return false
         return try {
             val dimCls = Class.forName("com.ecarx.xui.adaptapi.diminteraction.DimInteraction")
@@ -62,7 +65,7 @@ object GeelyDimProjection {
                     String::class.java,
                     Boolean::class.javaPrimitiveType
                 )
-                m.invoke(dim, 1, context.packageName, "BinzCockpit", on)
+                m.invoke(dim, mode, context.packageName, "BinzCockpit", on)
                 ok = true
                 lastChannel = "DimInteraction.setPresentationToDimSwitch"
             }
@@ -71,7 +74,7 @@ object GeelyDimProjection {
                 val menu = dimCls.getMethod("getDimMenuInteraction").invoke(dim)
                 if (menu != null) {
                     val res = menu.javaClass.getMethod("switchNaviMode", Int::class.javaPrimitiveType)
-                        .invoke(menu, if (on) 1 else 0)
+                        .invoke(menu, if (on) mode else 0)
                     if (res == true) {
                         ok = true
                         if (lastChannel.isBlank()) lastChannel = "DimMenuInteraction.switchNaviMode"
@@ -86,13 +89,13 @@ object GeelyDimProjection {
         }
     }
 
-    private fun tryDimProtocolBinder(on: Boolean): Boolean {
+    private fun tryDimProtocolBinder(on: Boolean, mode: Int): Boolean {
         val binder = getNamedBinder(SVC_DIM_PROTOCOL) ?: return false
         val data = Parcel.obtain()
         val reply = Parcel.obtain()
         return try {
             data.writeInterfaceToken(DESC_DIM_PROTOCOL)
-            data.writeInt(if (on) 1 else 0)
+            data.writeInt(if (on) mode else 0)
             val handled = binder.transact(TX_DIM_PROTOCOL_SET_NAVI_MODE, data, reply, 0)
             if (!handled) {
                 lastError = "dimprotocol tx12 返回 false"
@@ -111,13 +114,13 @@ object GeelyDimProjection {
         }
     }
 
-    private fun tryDimNaviBinder(on: Boolean): Boolean {
+    private fun tryDimNaviBinder(on: Boolean, mode: Int): Boolean {
         val binder = getNamedBinder(SVC_DIM_NAVI) ?: return false
         val data = Parcel.obtain()
         val reply = Parcel.obtain()
         return try {
             data.writeInterfaceToken(DESC_DIM_NAVI)
-            data.writeInt(if (on) 1 else 0)
+            data.writeInt(if (on) mode else 0)
             val handled = binder.transact(TX_NAVI_SWITCH, data, reply, 0)
             if (!handled) {
                 lastError = "DimNaviService tx9 返回 false"
@@ -130,6 +133,38 @@ object GeelyDimProjection {
         } catch (t: Throwable) {
             lastError = "DimNaviService tx9 失败: ${t.javaClass.simpleName}: ${t.message}"
             false
+        } finally {
+            reply.recycle()
+            data.recycle()
+        }
+    }
+
+    fun getStatusInt(): Int? {
+        getNamedBinder(SVC_DIM_PROTOCOL)?.let { binder ->
+            val data = Parcel.obtain()
+            val reply = Parcel.obtain()
+            try {
+                data.writeInterfaceToken(DESC_DIM_PROTOCOL)
+                if (binder.transact(TX_DIM_PROTOCOL_GET_NAVI_MODE, data, reply, 0)) {
+                    reply.readException()
+                    return reply.readInt()
+                }
+            } catch (_: Throwable) {
+            } finally {
+                reply.recycle()
+                data.recycle()
+            }
+        }
+        val binder = getNamedBinder(SVC_DIM_NAVI) ?: return null
+        val data = Parcel.obtain()
+        val reply = Parcel.obtain()
+        return try {
+            data.writeInterfaceToken(DESC_DIM_NAVI)
+            if (!binder.transact(TX_NAVI_STATUS, data, reply, 0)) return null
+            reply.readException()
+            reply.readInt()
+        } catch (_: Throwable) {
+            null
         } finally {
             reply.recycle()
             data.recycle()
@@ -170,18 +205,30 @@ object GeelyDimProjection {
         }
     }
 
-    fun setProjection(on: Boolean, context: Context? = null): Boolean {
+    fun setProjection(on: Boolean, context: Context? = null, mode: Int = currentMode): Boolean {
+        currentMode = mode.coerceIn(1, 4)
         lastChannel = ""
         val errs = mutableListOf<String>()
-        if (tryDimInteraction(context, on)) return true
-        if (lastError.isNotBlank()) errs.add(lastError)
+        val channels = mutableListOf<String>()
 
-        if (tryDimProtocolBinder(on)) return true
-        if (lastError.isNotBlank()) errs.add(lastError)
+        // V14.4.1 修复：不再因为 DimInteraction 没抛异常就直接 return 而跳过 dimprotocol tx12！
+        val okDim = tryDimInteraction(context, on, currentMode)
+        if (okDim && lastChannel.isNotBlank()) channels.add(lastChannel)
+        if (!okDim && lastError.isNotBlank()) errs.add(lastError)
 
-        if (tryDimNaviBinder(on)) return true
-        if (lastError.isNotBlank()) errs.add(lastError)
+        val okProto = tryDimProtocolBinder(on, currentMode)
+        if (okProto) channels.add("dimprotocol.setNaviMode($currentMode)")
+        if (!okProto && lastError.isNotBlank()) errs.add(lastError)
 
+        val okNavi = tryDimNaviBinder(on, currentMode)
+        if (okNavi) channels.add("DimNaviService.tx9($currentMode)")
+        if (!okNavi && lastError.isNotBlank()) errs.add(lastError)
+
+        if (channels.isNotEmpty()) {
+            lastChannel = channels.joinToString(" + ")
+            lastError = ""
+            return true
+        }
         lastError = if (errs.isEmpty()) "未找到可用 DIM 飞屏通道" else errs.joinToString("；")
         return false
     }
