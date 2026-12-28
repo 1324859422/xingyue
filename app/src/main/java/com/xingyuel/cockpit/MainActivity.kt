@@ -2052,7 +2052,7 @@ private fun CockpitApp(
                                     amapAutoDayNight = !amapAutoDayNight
                                     prefs.edit().putBoolean("amap_auto_day_night", amapAutoDayNight).apply()
                                     if (amapAutoDayNight) {
-                                        AutoNaviBridge.sendDayNightMode(context, darkMode)
+                                        autoNaviBridge.sendDayNightMode(darkMode)
                                         onToast("已启用高德日夜同步，并已下发当前主题模式")
                                     } else {
                                         onToast("已关闭高德自动日夜同步")
