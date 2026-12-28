@@ -87,6 +87,8 @@ import com.xingyuel.cockpit.car.TripSummaryState
 import com.xingyuel.cockpit.car.VehicleBridge
 import com.xingyuel.cockpit.update.AutoUpdater
 import com.xingyuel.cockpit.update.RemoteUpdateInfo
+import com.xingyuel.cockpit.car.CarApiProbe
+import com.xingyuel.cockpit.car.UnifiedProbeReport
 import com.xingyuel.cockpit.car.VehicleSnapshot
 import com.xingyuel.cockpit.cluster.ClusterDashboardView
 import com.xingyuel.cockpit.cluster.ClusterLayoutStyle
@@ -525,6 +527,56 @@ private fun CockpitApp(
     var updateStatusText by remember { mutableStateOf("") }
     var permTick by remember { mutableStateOf(0) }
     var sensorProbeText by remember { mutableStateOf<String?>(null) }
+    var unifiedProbeReport by remember { mutableStateOf<UnifiedProbeReport?>(null) }
+    var unifiedProbeLoading by remember { mutableStateOf(false) }
+    var unifiedProbeTab by remember { mutableStateOf(0) }
+
+    fun launchUnifiedProbe(initialTab: Int = 0) {
+        unifiedProbeTab = initialTab
+        unifiedProbeLoading = true
+        unifiedProbeReport = UnifiedProbeReport(
+            clusterTab = "正在反射探测飞屏接口 (dimprotocol / ecarx_multidisplay / DimInteraction)...",
+            gearDoorTab = "正在读取挡位/门控实时原始值与系统常量...",
+            tpmsSensorTab = "正在反射读取胎压与全车传感器常量...",
+            adbTab = "正在通过 ADB 拉取系统服务与屏幕信息...",
+            savedPath = ""
+        )
+        scope.launch {
+            val (cTab, gTab, tTab) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                Triple(
+                    CarApiProbe.probeClusterSection(),
+                    CarApiProbe.probeGearDoorSection(onBridge),
+                    CarApiProbe.probeTpmsSensorSection()
+                )
+            }
+            val aTab = if (adbClient.isConnected) {
+                val svcs = adbClient.execShell("service list | grep -iE 'dim|navi|cluster|display|car' | head -n 45")
+                val disps = adbClient.execShell("dumpsys display | grep -E 'mDisplayId=|DisplayDeviceInfo' | head -n 20")
+                buildString {
+                    appendLine("【ADB 服务列表】")
+                    appendLine(svcs.output.trim().ifBlank { if (svcs.ok) "(无匹配)" else "(执行失败)" })
+                    appendLine()
+                    appendLine("【ADB 屏幕信息】")
+                    appendLine(disps.output.trim().ifBlank { if (disps.ok) "(无输出)" else "(执行失败)" })
+                }.trim()
+            } else {
+                "【ADB 未连接】连上本机 ADB 后点此可同步拉取系统服务与屏幕详情。"
+            }
+            val fullText = buildString {
+                appendLine("=== 1. 飞屏接口 ===\n$cTab\n")
+                appendLine("=== 2. 挡位与门控 ===\n$gTab\n")
+                appendLine("=== 3. 胎压与传感器 ===\n$tTab\n")
+                appendLine("=== 4. ADB 原始 ===\n$aTab\n")
+            }
+            val saved = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                CarApiProbe.saveFullReport(context, fullText)
+            }
+            unifiedProbeLoading = false
+            if (unifiedProbeReport != null) {
+                unifiedProbeReport = UnifiedProbeReport(cTab, gTab, tTab, aTab, saved)
+            }
+        }
+    }
     var cachedSensorScan by remember { mutableStateOf("") }
     var winterSceneActive by remember { mutableStateOf(false) }
     var summerSceneActive by remember { mutableStateOf(false) }
@@ -1401,26 +1453,7 @@ private fun CockpitApp(
                                 dimAvailable = GeelyDimProjection.isAvailable(),
                                 onSelectDisplay = { selectedDisplayId = it },
                                 onRefreshDisplays = { displays = onReadDisplays() },
-                                onDiagnoseDim = { onResult ->
-                                    scope.launch {
-                                        val localDiag = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                            GeelyDimProjection.diagnose()
-                                        }
-                                        val adbDiag = if (adbClient.isConnected) {
-                                            val svcs = adbClient.execShell("service list | grep -iE 'dim|navi|cluster|display' | head -n 40")
-                                            val disps = adbClient.execShell("dumpsys display | grep -E 'mDisplayId=|DisplayDeviceInfo' | head -n 16")
-                                            buildString {
-                                                appendLine("\n【ADB 服务列表】")
-                                                appendLine(svcs.output.trim().ifBlank { if (svcs.ok) "(无匹配)" else "(执行失败)" })
-                                                appendLine("\n【ADB 屏幕信息】")
-                                                appendLine(disps.output.trim().ifBlank { if (disps.ok) "(无输出)" else "(执行失败)" })
-                                            }.trim()
-                                        } else {
-                                            "\n【ADB】未连接（连上 ADB 后点此可查系统真实服务名）"
-                                        }
-                                        onResult("$localDiag\n$adbDiag")
-                                    }
-                                },
+                                onDiagnoseDim = { _ -> launchUnifiedProbe(0) },
                                 casting = casting,
                                 onToggleCast = {
                                     if (casting) {
@@ -1650,6 +1683,7 @@ private fun CockpitApp(
                                             }
                                     }
                                 },
+                                onOpenUnifiedProbe = { launchUnifiedProbe(0) },
                                 onProbeSensors = {
                                     sensorProbeText = cachedSensorScan.ifBlank { "正在扫描实车传感器 ID..." }
                                     scope.launch {
@@ -2063,6 +2097,92 @@ private fun CockpitApp(
                         colors = ButtonDefaults.buttonColors(containerColor = v8Palette.accent)
                     ) {
                         Text(if (updateBusy) "更新中..." else if (adbConnected) "下载并 ADB 静默安装" else "下载并安装", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    }
+
+    unifiedProbeReport?.let { rep ->
+        Dialog(onDismissRequest = { unifiedProbeReport = null }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(ui.bgPanel)
+                    .border(1.dp, ui.border, RoundedCornerShape(20.dp))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("实车一键反射探测与校准", color = ui.textPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    if (rep.savedPath.isNotBlank()) {
+                        Text("已存 probe_report.txt", color = ui.accent, fontSize = 10.sp)
+                    }
+                }
+                val tabTitles = listOf("飞屏接口", "挡位车门", "胎压传感", "ADB 原始")
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(50))
+                        .background(ui.bgCard)
+                        .border(1.dp, ui.border, RoundedCornerShape(50))
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    tabTitles.forEachIndexed { idx, label ->
+                        val active = unifiedProbeTab == idx
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(50))
+                                .background(if (active) ui.accent else Color.Transparent)
+                                .bubbleClickable { unifiedProbeTab = idx }
+                                .padding(vertical = 6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                label,
+                                color = if (active) Color.White else ui.textSecondary,
+                                fontSize = 11.sp,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
+                            )
+                        }
+                    }
+                }
+                val bodyText = when (unifiedProbeTab) {
+                    0 -> rep.clusterTab
+                    1 -> rep.gearDoorTab
+                    2 -> rep.tpmsSensorTab
+                    else -> rep.adbTab
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 180.dp, max = 300.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(ui.bgCard)
+                        .border(1.dp, ui.border, RoundedCornerShape(12.dp))
+                        .verticalScroll(rememberScrollState())
+                        .padding(10.dp)
+                ) {
+                    Text(bodyText, color = ui.textPrimary, fontSize = 11.sp)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(onClick = { launchUnifiedProbe(unifiedProbeTab) }) {
+                        Text(if (unifiedProbeLoading) "探测中..." else "刷新实时值", color = ui.accent, fontWeight = FontWeight.Bold)
+                    }
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Button(onClick = { unifiedProbeReport = null }, shape = RoundedCornerShape(50)) {
+                        Text("关闭")
                     }
                 }
             }
@@ -3318,6 +3438,7 @@ private fun ToolsScreen(
     onConnectObd: (String, String) -> Unit,
     onOpenPermissionCenter: () -> Unit = {},
     onCheckUpdate: () -> Unit = {},
+    onOpenUnifiedProbe: () -> Unit = {},
     onProbeSensors: () -> Unit = {},
     onDisconnectObd: () -> Unit,
     installedApps: List<InstalledAppItem>,
@@ -3432,8 +3553,12 @@ private fun ToolsScreen(
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 SmallToggle("权限授权", false, ui, Modifier.weight(1f)) { onOpenPermissionCenter() }
-                SmallToggle("扫传感器", false, ui, Modifier.weight(1f)) { onProbeSensors() }
+                SmallToggle("一键探测", false, ui, Modifier.weight(1f)) { onOpenUnifiedProbe() }
                 SmallToggle("检查更新", false, ui, Modifier.weight(1f)) { onCheckUpdate() }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SmallToggle("扫传感器数值", false, ui, Modifier.weight(1f)) { onProbeSensors() }
+                Spacer(modifier = Modifier.weight(2f))
             }
         }
 
@@ -3732,19 +3857,11 @@ private fun ClusterCastScreen(
                 Text("目标屏幕（推荐 #2 主驾屏）", color = ui.textPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        if (diagLoading) "检测中..." else "检测飞屏",
+                        "一键探测",
                         color = ui.accent,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.bubbleClickable {
-                            if (!diagLoading) {
-                                diagLoading = true
-                                onDiagnoseDim { res ->
-                                    diagLoading = false
-                                    diagText = res
-                                }
-                            }
-                        }
+                        modifier = Modifier.bubbleClickable { onDiagnoseDim {} }
                     )
                     Text("刷新", color = ui.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.bubbleClickable { onRefreshDisplays() })
                 }
@@ -3753,10 +3870,10 @@ private fun ClusterCastScreen(
                 displays.forEach { d ->
                     val sel = d.displayId == selectedDisplayId
                     val roleTag = when (d.displayId) {
-                        0 -> "中控屏"
-                        1 -> "副驾屏"
+                        0 -> "中控主屏"
+                        1 -> "中控扩展层"
                         2 -> "主驾仪表屏"
-                        3 -> "扩展/HUD"
+                        3 -> "副驾娱乐屏"
                         else -> d.name
                     }
                     Row(

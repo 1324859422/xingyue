@@ -165,7 +165,7 @@ fun ClusterDashboardView(
             ) {
                 val fs = (9.5f * scale).coerceIn(7f, 12f).sp
                 Text("油量 ${String.format("%.0f", snapshot.fuelPercent)}% · ${String.format("%.1f", snapshot.fuelLiters)}L", color = skin.textPrimary, fontSize = fs, fontWeight = FontWeight.Medium)
-                Text("电压 ${snapshot.voltage?.let { String.format("%.1f", it) + "V" } ?: "--"}", color = skin.textPrimary, fontSize = fs, fontWeight = FontWeight.Medium)
+                Text("机油 ${snapshot.oilLevelPct?.let { "${it}%" } ?: "--"}", color = skin.textPrimary, fontSize = fs, fontWeight = FontWeight.Medium)
                 Text("油耗 ${snapshot.avgFuelL100?.let { String.format("%.1f", it) } ?: "--"}", color = skin.textPrimary, fontSize = fs, fontWeight = FontWeight.Medium)
                 Text("${snapshot.gear} 挡", color = if (customBitmap != null) Color(0xFF38BDF8) else skin.accent, fontSize = fs, fontWeight = FontWeight.Bold)
             }

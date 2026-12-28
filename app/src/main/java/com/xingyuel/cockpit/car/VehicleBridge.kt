@@ -138,7 +138,7 @@ class VehicleBridge(private val context: Context) {
         val (pct, liters) = readFuel(prev.fuelPercent)
 
         // 车速：ECARX 优先，AAOS 兜底（AAOS 单位 m/s -> km/h）
-        val speedRaw = safeSensor(car, SENSOR_CAR_SPEED, 0f, 300f)
+        val speedRaw = safeSensor(car, SENSOR_CAR_SPEED, 0f, 90f)?.let { (it * 3.6f).coerceIn(0f, 300f) }
             ?: readAaosFloat(AAOS_PERF_VEHICLE_SPEED)?.let { (it * 3.6f).coerceIn(0f, 300f) }
         if (speedRaw != null) ApiCallTracker.markCalled("ecarx_speed")
 
@@ -152,7 +152,7 @@ class VehicleBridge(private val context: Context) {
         val maintKmRaw = safeSensor(car, SENSOR_MAINT_KM, 0f, 50000f)
         val maintHoursRaw = safeSensor(car, SENSOR_MAINT_HOURS, 1f, 20000f)
             ?: safeSensor(car, SENSOR_MAINT_HOURS_ALT, 1f, 20000f)
-        val steeringRaw = safeSensor(car, SENSOR_STEERING_CAND, -900f, 900f)
+        val steeringRaw = safeSensor(car, SENSOR_STEERING_CAND, -15f, 15f)?.let { Math.toDegrees(it.toDouble()).toFloat() }
 
         // 水温
         val coolantRaw = safeSensor(car, SENSOR_COOLANT_TEMP, -30f, 150f)
@@ -217,6 +217,27 @@ class VehicleBridge(private val context: Context) {
                 ev > 0
             }.getOrDefault(prev.doorOpen)
         )
+    }
+
+    fun readLiveGearAndDoorRaw(): String {
+        val car = glyCar
+        if (car == null || !car.isConnected) return "• ECARX 未连接，无法读取实时原始值"
+        val sb = StringBuilder()
+        val gEv = runCatching { car.getSensorEvent(SENSOR_GEAR) }.getOrNull()
+        val gVal = runCatching { car.getSensorValue(SENSOR_GEAR) }.getOrNull()
+        val gHex = gEv?.let { "0x${Integer.toHexString(it).uppercase()}" } ?: "null"
+        sb.appendLine("• 挡位 0x200200: event=$gHex ($gEv) | value=$gVal")
+        val dEv = runCatching { car.getSensorEvent(SENSOR_DOOR_OPEN) }.getOrNull()
+        val dHex = dEv?.let { "0x${Integer.toHexString(it).uppercase()}" } ?: "null"
+        sb.appendLine("• 门控 0x200400: event=$dHex ($dEv)")
+        val tState = runCatching { car.getIntProperty(CarProperties.TRUNK_STATE, CarProperties.AREA_TRUNK) }.getOrNull()
+        val tHex = tState?.let { "0x${Integer.toHexString(it).uppercase()}" } ?: "null"
+        sb.appendLine("• 后备箱 0x2C020600: state=$tHex ($tState)")
+        val spd = runCatching { car.getSensorValue(SENSOR_CAR_SPEED) }.getOrNull()
+        val str = runCatching { car.getSensorValue(SENSOR_STEERING_CAND) }.getOrNull()
+        sb.appendLine("• 车速 0x100100: raw=$spd m/s (${spd?.let { String.format("%.1f", it * 3.6f) } ?: "--"} km/h)")
+        sb.appendLine("• 方向盘 0x101000: raw=$str rad (${str?.let { String.format("%.1f", Math.toDegrees(it.toDouble())) } ?: "--"}°)")
+        return sb.toString().trim()
     }
 
     fun readFuel(fallbackPercent: Float = 0f): Pair<Float, Float> {

@@ -1759,7 +1759,7 @@ fun HomeSteeringCard(
     modifier: Modifier = Modifier
 ) {
     val steerDeg = (steeringRaw ?: 0f).coerceIn(-540f, 540f)
-    val wheelVisualDeg = if (kotlin.math.abs(steerDeg) < 2f) steerDeg * 25f else steerDeg
+    val wheelVisualDeg = -steerDeg
     Row(
         modifier = modifier
             .fillMaxSize()

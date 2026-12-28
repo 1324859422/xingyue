@@ -26,7 +26,17 @@ object GeelyDimProjection {
         null
     }
 
-    fun isAvailable(): Boolean = getBinder() != null
+    private fun getNamedBinder(serviceName: String): IBinder? = try {
+        val sm = Class.forName("android.os.ServiceManager")
+        sm.getMethod("getService", String::class.java).invoke(null, serviceName) as? IBinder
+    } catch (_: Throwable) {
+        null
+    }
+
+    fun isAvailable(): Boolean =
+        getNamedBinder("dimprotocol") != null ||
+            getNamedBinder("ecarx_multidisplay") != null ||
+            getBinder() != null
 
     fun getStatus(): Boolean? {
         val binder = getBinder() ?: return null
