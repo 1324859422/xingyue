@@ -59,7 +59,12 @@ data class VehicleSnapshot(
     val tpmsFlBar: Float? = null,
     val tpmsFrBar: Float? = null,
     val tpmsRlBar: Float? = null,
-    val tpmsRrBar: Float? = null
+    val tpmsRrBar: Float? = null,
+    val tpmsFlTempC: Int? = null,
+    val tpmsFrTempC: Int? = null,
+    val tpmsRlTempC: Int? = null,
+    val tpmsRrTempC: Int? = null,
+    val tpmsIsLive: Boolean = false
 )
 
 /**
@@ -102,6 +107,15 @@ class VehicleBridge(private val context: Context) {
         private const val SENSOR_GEAR = 0x200200               // 挡位事件
         private const val SENSOR_DOOR_OPEN = 0x200400          // 车门开关事件（避开 0x200100 点火状态冲突）
         private const val SENSOR_FUEL_PERCENT = 0x404500       // 4211968 油量 %
+        // V15.6.0 实车实锤 2021款星越L 四轮胎压(kPa)与四轮胎温(°C)
+        private const val SENSOR_TPMS_FL_KPA = 0x500100        // 左前胎压 kPa (÷100 = bar)
+        private const val SENSOR_TPMS_FR_KPA = 0x500200        // 右前胎压 kPa
+        private const val SENSOR_TPMS_RL_KPA = 0x500300        // 左后胎压 kPa
+        private const val SENSOR_TPMS_RR_KPA = 0x500400        // 右后胎压 kPa
+        private const val SENSOR_TPMS_FL_TEMP = 0x500500       // 左前胎温 °C
+        private const val SENSOR_TPMS_FR_TEMP = 0x500600       // 右前胎温 °C
+        private const val SENSOR_TPMS_RL_TEMP = 0x500700       // 左后胎温 °C
+        private const val SENSOR_TPMS_RR_TEMP = 0x500800       // 右后胎温 °C
 
         // AAOS VehiclePropertyIds 兜底
         private const val AAOS_ENGINE_RPM = 291504897
@@ -328,6 +342,53 @@ class VehicleBridge(private val context: Context) {
         if (oilLevelRaw != null) ApiCallTracker.markCalled("ecarx_oil")
         if (maintKmRaw != null || maintHoursRaw != null) ApiCallTracker.markCalled("ecarx_maint")
         if (indoorRaw != null || ambientRaw != null) ApiCallTracker.markCalled("ecarx_temp")
+        // V15.6.0 实车四轮胎压(0x500100~0x500400 kPa->bar) + 胎温(0x500500~0x500800 °C) + 休眠期间本地缓存与实时标识
+        fun readTpmsBar(sensorId: Int): Float? {
+            val kpa = runCatching { car.getSensorValue(sensorId) }.getOrNull() ?: return null
+            if (kpa.isNaN() || kpa.isInfinite() || kpa < 60f || kpa > 500f) return null
+            return kpa / 100f
+        }
+        fun readTpmsTemp(sensorId: Int): Int? {
+            val t = runCatching { car.getSensorValue(sensorId) }.getOrNull() ?: return null
+            if (t.isNaN() || t.isInfinite() || t < -40f || t > 120f) return null
+            return t.toInt()
+        }
+        val liveFlBar = readTpmsBar(SENSOR_TPMS_FL_KPA) ?: readAaosTirePressureBar(0x1)
+        val liveFrBar = readTpmsBar(SENSOR_TPMS_FR_KPA) ?: readAaosTirePressureBar(0x2)
+        val liveRlBar = readTpmsBar(SENSOR_TPMS_RL_KPA) ?: readAaosTirePressureBar(0x4)
+        val liveRrBar = readTpmsBar(SENSOR_TPMS_RR_KPA) ?: readAaosTirePressureBar(0x8)
+        val liveFlTemp = readTpmsTemp(SENSOR_TPMS_FL_TEMP)
+        val liveFrTemp = readTpmsTemp(SENSOR_TPMS_FR_TEMP)
+        val liveRlTemp = readTpmsTemp(SENSOR_TPMS_RL_TEMP)
+        val liveRrTemp = readTpmsTemp(SENSOR_TPMS_RR_TEMP)
+        val hasLiveTpms = liveFlBar != null || liveFrBar != null || liveRlBar != null || liveRrBar != null
+
+        val tpmsSp = context.getSharedPreferences("binz_tpms_cache", Context.MODE_PRIVATE)
+        if (hasLiveTpms) {
+            tpmsSp.edit().apply {
+                liveFlBar?.let { putFloat("fl_bar", it) }
+                liveFrBar?.let { putFloat("fr_bar", it) }
+                liveRlBar?.let { putFloat("rl_bar", it) }
+                liveRrBar?.let { putFloat("rr_bar", it) }
+                liveFlTemp?.let { putInt("fl_temp", it) }
+                liveFrTemp?.let { putInt("fr_temp", it) }
+                liveRlTemp?.let { putInt("rl_temp", it) }
+                liveRrTemp?.let { putInt("rr_temp", it) }
+                putLong("updated_ms", System.currentTimeMillis())
+            }.apply()
+        }
+        fun cachedBar(key: String): Float? = if (tpmsSp.contains(key)) tpmsSp.getFloat(key, 0f).takeIf { it > 0.5f } else null
+        fun cachedTemp(key: String): Int? = if (tpmsSp.contains(key)) tpmsSp.getInt(key, -999).takeIf { it > -100 } else null
+
+        val finalTpmsFlBar = liveFlBar ?: prev.tpmsFlBar ?: cachedBar("fl_bar")
+        val finalTpmsFrBar = liveFrBar ?: prev.tpmsFrBar ?: cachedBar("fr_bar")
+        val finalTpmsRlBar = liveRlBar ?: prev.tpmsRlBar ?: cachedBar("rl_bar")
+        val finalTpmsRrBar = liveRrBar ?: prev.tpmsRrBar ?: cachedBar("rr_bar")
+        val finalTpmsFlTemp = liveFlTemp ?: prev.tpmsFlTempC ?: cachedTemp("fl_temp")
+        val finalTpmsFrTemp = liveFrTemp ?: prev.tpmsFrTempC ?: cachedTemp("fr_temp")
+        val finalTpmsRlTemp = liveRlTemp ?: prev.tpmsRlTempC ?: cachedTemp("rl_temp")
+        val finalTpmsRrTemp = liveRrTemp ?: prev.tpmsRrTempC ?: cachedTemp("rr_temp")
+
         return prev.copy(
             ecarxAvailable = true,
             statusMessage = "ECARX 实车已连",
@@ -356,10 +417,15 @@ class VehicleBridge(private val context: Context) {
             doorFrOpen = doorFr,
             doorRlOpen = doorRl,
             doorRrOpen = doorRr,
-            tpmsFlBar = readAaosTirePressureBar(0x1) ?: prev.tpmsFlBar,
-            tpmsFrBar = readAaosTirePressureBar(0x2) ?: prev.tpmsFrBar,
-            tpmsRlBar = readAaosTirePressureBar(0x4) ?: prev.tpmsRlBar,
-            tpmsRrBar = readAaosTirePressureBar(0x8) ?: prev.tpmsRrBar
+            tpmsFlBar = finalTpmsFlBar,
+            tpmsFrBar = finalTpmsFrBar,
+            tpmsRlBar = finalTpmsRlBar,
+            tpmsRrBar = finalTpmsRrBar,
+            tpmsFlTempC = finalTpmsFlTemp,
+            tpmsFrTempC = finalTpmsFrTemp,
+            tpmsRlTempC = finalTpmsRlTemp,
+            tpmsRrTempC = finalTpmsRrTemp,
+            tpmsIsLive = hasLiveTpms
         )
     }
 
@@ -749,7 +815,15 @@ class VehicleBridge(private val context: Context) {
             powerOn = readBool(CarProperties.HVAC_FUNC_POWER),
             acOn = readBool(CarProperties.HVAC_FUNC_AC),
             autoOn = readBool(CarProperties.HVAC_FUNC_AUTO),
-            frontDefrostOn = readBool(CarProperties.HVAC_FUNC_DEFROST_FRONT),
+            frontDefrostOn = run {
+                val maxOn = readBool(CarProperties.HVAC_FUNC_DEFROST_FRONT_MAX)
+                val stdOn = readBool(CarProperties.HVAC_FUNC_DEFROST_FRONT)
+                when {
+                    maxOn == true || stdOn == true -> true
+                    maxOn == false || stdOn == false -> false
+                    else -> null
+                }
+            },
             rearDefrostOn = readBool(CarProperties.DEFROST_REAR),
             recirculationOn = recirc,
             fanLevel = fanLv,

@@ -2455,86 +2455,111 @@ private fun TpmsCornerBadge(
 @Composable
 fun HomeTpmsCard(
     palette: CockpitPalette,
+    flBar: Float? = null,
+    frBar: Float? = null,
+    rlBar: Float? = null,
+    rrBar: Float? = null,
+    flTempC: Int? = null,
+    frTempC: Int? = null,
+    rlTempC: Int? = null,
+    rrTempC: Int? = null,
+    isLive: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    Row(
+    val hasAny = flBar != null || frBar != null || rlBar != null || rrBar != null
+    fun fmtBar(v: Float?): String = v?.let { String.format(java.util.Locale.US, "%.2f bar", it) } ?: "-- bar"
+    fun fmtTemp(v: Int?): String = v?.let { "${it}°C" } ?: "-- °C"
+    val statusText = when {
+        isLive -> "● 实时胎压"
+        hasAny -> "上次记录 · 等待行驶刷新"
+        else -> "启动行驶后自动唤醒"
+    }
+    val statusColor = when {
+        isLive -> Color(0xFF22C55E)
+        hasAny -> Color(0xFFF59E0B)
+        else -> palette.textSecondary
+    }
+
+    Column(
         modifier = modifier
             .fillMaxSize()
             .clip(RoundedCornerShape(palette.cardCornerDp.dp))
             .background(palette.bgPanel)
             .border(1.dp, palette.border, RoundedCornerShape(palette.cardCornerDp.dp))
-            .padding(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalArrangement = Arrangement.SpaceBetween
     ) {
-        Column(
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            horizontalAlignment = Alignment.End,
-            modifier = Modifier.weight(1f)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            TpmsCornerBadge("左前 FL", "-- kPa", "-- °C", palette)
-            TpmsCornerBadge("左后 RL", "-- kPa", "-- °C", palette)
+            Text("四轮胎压", color = palette.textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
+            Text(statusText, color = statusColor, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
         }
-        Box(
-            modifier = Modifier
-                .padding(horizontal = 10.dp)
-                .width(56.dp)
-                .height(102.dp),
-            contentAlignment = Alignment.Center
+        Row(
+            modifier = Modifier.fillMaxWidth().weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
-                val w = size.width
-                val h = size.height
-                drawRoundRect(
-                    color = palette.accentSoft,
-                    topLeft = androidx.compose.ui.geometry.Offset(w * 0.14f, h * 0.04f),
-                    size = androidx.compose.ui.geometry.Size(w * 0.72f, h * 0.92f),
-                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(16f, 16f)
-                )
-                drawRoundRect(
-                    color = palette.accent,
-                    topLeft = androidx.compose.ui.geometry.Offset(w * 0.14f, h * 0.04f),
-                    size = androidx.compose.ui.geometry.Size(w * 0.72f, h * 0.92f),
-                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(16f, 16f),
-                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.5f)
-                )
-                drawRoundRect(
-                    color = palette.accent.copy(alpha = 0.25f),
-                    topLeft = androidx.compose.ui.geometry.Offset(w * 0.22f, h * 0.22f),
-                    size = androidx.compose.ui.geometry.Size(w * 0.56f, h * 0.16f),
-                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(6f, 6f)
-                )
-                drawRoundRect(
-                    color = palette.accent.copy(alpha = 0.18f),
-                    topLeft = androidx.compose.ui.geometry.Offset(w * 0.24f, h * 0.68f),
-                    size = androidx.compose.ui.geometry.Size(w * 0.52f, h * 0.11f),
-                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(5f, 5f)
-                )
-                val tireW = w * 0.13f
-                val tireH = h * 0.18f
-                listOf(
-                    androidx.compose.ui.geometry.Offset(0f, h * 0.15f),
-                    androidx.compose.ui.geometry.Offset(w - tireW, h * 0.15f),
-                    androidx.compose.ui.geometry.Offset(0f, h * 0.68f),
-                    androidx.compose.ui.geometry.Offset(w - tireW, h * 0.68f)
-                ).forEach { pos ->
-                    drawRoundRect(
-                        color = palette.textSecondary.copy(alpha = 0.65f),
-                        topLeft = pos,
-                        size = androidx.compose.ui.geometry.Size(tireW, tireH),
-                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(4f, 4f)
-                    )
-                }
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalAlignment = Alignment.End,
+                modifier = Modifier.weight(1f)
+            ) {
+                TpmsCornerBadge("左前 FL", fmtBar(flBar), fmtTemp(flTempC), palette)
+                TpmsCornerBadge("左后 RL", fmtBar(rlBar), fmtTemp(rlTempC), palette)
             }
-            Text("星越L", color = palette.accent, fontSize = 8.5.sp, fontWeight = FontWeight.Bold)
-        }
-        Column(
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            horizontalAlignment = Alignment.Start,
-            modifier = Modifier.weight(1f)
-        ) {
-            TpmsCornerBadge("右前 FR", "-- kPa", "-- °C", palette)
-            TpmsCornerBadge("右后 RR", "-- kPa", "-- °C", palette)
+            Box(
+                modifier = Modifier
+                    .padding(horizontal = 8.dp)
+                    .width(50.dp)
+                    .height(86.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
+                    val w = size.width
+                    val h = size.height
+                    drawRoundRect(
+                        color = palette.accentSoft,
+                        topLeft = androidx.compose.ui.geometry.Offset(w * 0.14f, h * 0.04f),
+                        size = androidx.compose.ui.geometry.Size(w * 0.72f, h * 0.92f),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(14f, 14f)
+                    )
+                    drawRoundRect(
+                        color = palette.accent,
+                        topLeft = androidx.compose.ui.geometry.Offset(w * 0.14f, h * 0.04f),
+                        size = androidx.compose.ui.geometry.Size(w * 0.72f, h * 0.92f),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(14f, 14f),
+                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.2f)
+                    )
+                    val tireW = w * 0.13f
+                    val tireH = h * 0.18f
+                    val tireCol = if (isLive) Color(0xFF22C55E) else if (hasAny) Color(0xFFF59E0B) else palette.textSecondary.copy(alpha = 0.65f)
+                    listOf(
+                        androidx.compose.ui.geometry.Offset(0f, h * 0.15f),
+                        androidx.compose.ui.geometry.Offset(w - tireW, h * 0.15f),
+                        androidx.compose.ui.geometry.Offset(0f, h * 0.68f),
+                        androidx.compose.ui.geometry.Offset(w - tireW, h * 0.68f)
+                    ).forEach { pos ->
+                        drawRoundRect(
+                            color = tireCol,
+                            topLeft = pos,
+                            size = androidx.compose.ui.geometry.Size(tireW, tireH),
+                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(4f, 4f)
+                        )
+                    }
+                }
+                Text("星越L", color = palette.accent, fontSize = 8.sp, fontWeight = FontWeight.Bold)
+            }
+            Column(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalAlignment = Alignment.Start,
+                modifier = Modifier.weight(1f)
+            ) {
+                TpmsCornerBadge("右前 FR", fmtBar(frBar), fmtTemp(frTempC), palette)
+                TpmsCornerBadge("右后 RR", fmtBar(rrBar), fmtTemp(rrTempC), palette)
+            }
         }
     }
 }

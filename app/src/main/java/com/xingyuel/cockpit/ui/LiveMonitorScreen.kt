@@ -230,15 +230,41 @@ fun LiveMonitorScreen(
                     .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                val hasRealTpms = snapshot.tpmsFlBar != null || snapshot.tpmsFrBar != null || snapshot.tpmsRlBar != null || snapshot.tpmsRrBar != null
+                val tpmsBadgeText = when {
+                    snapshot.tpmsIsLive -> "● 实时胎压 · 建模 ↗"
+                    hasRealTpms -> "上次记录 · 等待刷新 ↗"
+                    simDriving -> "模拟正常 · 建模 ↗"
+                    else -> "行驶后自动唤醒 · 建模 ↗"
+                }
+                val tpmsBadgeColor = when {
+                    snapshot.tpmsIsLive -> Color(0xFF22C55E)
+                    hasRealTpms -> Color(0xFFF59E0B)
+                    else -> accent
+                }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Text("四轮胎压监测 (TPMS)", color = textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    Text(if (simDriving) "模拟正常 · 建模 ↗" else "点此查看底盘建模 ↗", color = accent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    Text(tpmsBadgeText, color = tpmsBadgeColor, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                 }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    val pF = if (simDriving) "2.4 bar" else "--"
-                    val pR = if (simDriving) "2.5 bar" else "--"
-                    val pCol = if (simDriving) Color(0xFF28A745) else textSecondary
-                    listOf("左前" to pF, "右前" to pF, "左后" to pR, "右后" to pR).forEach { (wName, wVal) ->
+                    fun fmtTireBar(v: Float?, simDefault: Float): String {
+                        val eff = v ?: if (simDriving) simDefault else null
+                        return eff?.let { String.format(java.util.Locale.US, "%.2f bar", it) } ?: "--"
+                    }
+                    fun fmtTireTemp(t: Int?): String = t?.let { "${it}°C" } ?: if (simDriving) "12°C" else "--"
+                    val tires = listOf(
+                        Triple("左前", fmtTireBar(snapshot.tpmsFlBar, 2.43f), fmtTireTemp(snapshot.tpmsFlTempC)),
+                        Triple("右前", fmtTireBar(snapshot.tpmsFrBar, 2.38f), fmtTireTemp(snapshot.tpmsFrTempC)),
+                        Triple("左后", fmtTireBar(snapshot.tpmsRlBar, 2.36f), fmtTireTemp(snapshot.tpmsRlTempC)),
+                        Triple("右后", fmtTireBar(snapshot.tpmsRrBar, 2.36f), fmtTireTemp(snapshot.tpmsRrTempC))
+                    )
+                    val pCol = when {
+                        snapshot.tpmsIsLive -> Color(0xFF22C55E)
+                        hasRealTpms -> Color(0xFFF59E0B)
+                        simDriving -> Color(0xFF28A745)
+                        else -> textSecondary
+                    }
+                    tires.forEach { (wName, wBar, wTemp) ->
                         Column(
                             modifier = Modifier
                                 .weight(1f)
@@ -248,7 +274,8 @@ fun LiveMonitorScreen(
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             Text(wName, color = textSecondary, fontSize = 9.5.sp)
-                            Text(wVal, color = pCol, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
+                            Text(wBar, color = pCol, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                            Text(wTemp, color = textSecondary, fontSize = 9.sp)
                         }
                     }
                 }

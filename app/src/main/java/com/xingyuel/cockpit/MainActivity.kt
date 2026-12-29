@@ -2140,8 +2140,10 @@ private fun CockpitApp(
                                 accent = ui.accent,
                                 onSelectDetail = { activeMonitorDetail = it },
                                 onToggleFrontDefrost = { next ->
-                                    val (_, msg) = onBridge.setHvacExact(CarProperties.HVAC_FUNC_DEFROST_FRONT, if (next) 1 else 0)
-                                    onToast(if (next) "已开启前风挡除雾（$msg）" else "已关闭前风挡除雾（$msg）")
+                                    val v = if (next) 1 else 0
+                                    onBridge.setToggle(CarProperties.HVAC_FUNC_DEFROST_FRONT_MAX, 0, v)
+                                    onBridge.setToggle(CarProperties.HVAC_FUNC_DEFROST_FRONT, 0, v)
+                                    onToast(if (next) "已开启前风挡强力除雾" else "已关闭前风挡除雾")
                                 },
                                 onToggleRearDefrost = {
                                     val next = !snapshot.rearDefrostOn
@@ -3717,7 +3719,18 @@ private fun HomeScreenV9(
                 }
             }
 
-            "tpms" -> HomeTpmsCard(palette = palette)
+            "tpms" -> HomeTpmsCard(
+                palette = palette,
+                flBar = snapshot.tpmsFlBar,
+                frBar = snapshot.tpmsFrBar,
+                rlBar = snapshot.tpmsRlBar,
+                rrBar = snapshot.tpmsRrBar,
+                flTempC = snapshot.tpmsFlTempC,
+                frTempC = snapshot.tpmsFrTempC,
+                rlTempC = snapshot.tpmsRlTempC,
+                rrTempC = snapshot.tpmsRrTempC,
+                isLive = snapshot.tpmsIsLive
+            )
 
             "steering" -> HomeSteeringCard(
                 palette = palette,
@@ -4158,6 +4171,7 @@ private fun ControlScreen(
                 val drvScope = rememberCoroutineScope()
                 fun stepDriver(delta: Float) {
                     lastLocalHvacOpMs = System.currentTimeMillis()
+                    hvacPowerOn = true
                     driverTemp = (driverTemp + delta).coerceIn(16f, 32f)
                     if (hvacSyncOn) passTemp = driverTemp
                     drvPulseTick++
@@ -4409,6 +4423,7 @@ private fun ControlScreen(
                 val passScope = rememberCoroutineScope()
                 fun stepPass(delta: Float) {
                     hvacSyncOn = false
+                    hvacPowerOn = true
                     lastLocalHvacOpMs = System.currentTimeMillis()
                     passTemp = (passTemp + delta).coerceIn(16f, 32f)
                     passPulseTick++
@@ -4681,8 +4696,10 @@ private fun ControlScreen(
                     val next = !hvacFrontDefrost
                     if (next) hvacPowerOn = true
                     hvacFrontDefrost = next
-                    val (_, msg) = onBridge.setHvacExact(CarProperties.HVAC_FUNC_DEFROST_FRONT, if (next) 1 else 0)
-                    hvacHint = msg
+                    val v = if (next) 1 else 0
+                    val (_, msg1) = onBridge.setToggle(CarProperties.HVAC_FUNC_DEFROST_FRONT_MAX, 0, v)
+                    onBridge.setToggle(CarProperties.HVAC_FUNC_DEFROST_FRONT, 0, v)
+                    hvacHint = if (next) "前风挡除雾已开启 · $msg1" else "前风挡除雾已关闭 · $msg1" 
                 }
                 TactileIconButton(
                     label = "后除雾",
