@@ -33,8 +33,8 @@ enum class AiProvider(
         id = "doubao",
         label = "豆包方舟",
         defaultEndpoint = "https://ark.cn-beijing.volces.com/api/v3/chat/completions",
-        defaultModel = "doubao-1-5-pro-32k-250115",
-        keyHint = "填入火山引擎方舟 API Key（模型栏可填 ep-xxx 接入点）"
+        defaultModel = "doubao-seed-2-2-turbo-261215",
+        keyHint = "填入火山引擎方舟 API Key（只需填一次秘钥）"
     ),
     QWEN(
         id = "qwen",
@@ -57,6 +57,37 @@ enum class AiProvider(
     }
 }
 
+
+data class AiModelPreset(
+    val modelId: String,
+    val label: String,
+    val isCustom: Boolean = false
+)
+
+object AiModelPresets {
+    fun builtInFor(provider: AiProvider): List<AiModelPreset> = when (provider) {
+        AiProvider.DOUBAO -> listOf(
+            AiModelPreset("doubao-seed-2-2-turbo-261215", "Seed-2.2-Turbo ★推荐"),
+            AiModelPreset("doubao-1-5-pro-32k-250115", "豆包 1.5-Pro"),
+            AiModelPreset("doubao-1-5-lite-32k-250115", "豆包 1.5-Lite 极速"),
+            AiModelPreset("deepseek-v3-250324", "方舟 DeepSeek-V3"),
+            AiModelPreset("deepseek-r1-250120", "方舟 DeepSeek-R1")
+        )
+        AiProvider.DEEPSEEK -> listOf(
+            AiModelPreset("deepseek-chat", "DeepSeek-V3 ★推荐"),
+            AiModelPreset("deepseek-reasoner", "DeepSeek-R1 思考")
+        )
+        AiProvider.QWEN -> listOf(
+            AiModelPreset("qwen-plus", "Qwen-Plus ★推荐"),
+            AiModelPreset("qwen-turbo", "Qwen-Turbo 极速"),
+            AiModelPreset("qwen-max", "Qwen-Max 旗舰")
+        )
+        AiProvider.CUSTOM -> listOf(
+            AiModelPreset("gpt-4o-mini", "GPT-4o-mini")
+        )
+    }
+}
+
 data class AiConfig(
     val providerId: String = AiProvider.DEEPSEEK.id,
     val apiKey: String = "",
@@ -64,6 +95,10 @@ data class AiConfig(
     val model: String = AiProvider.DEEPSEEK.defaultModel,
     val autoSpeakReply: Boolean = true,
     val carControlEnabled: Boolean = true,
+    val continuousMode: Boolean = true,
+    val aecEnabled: Boolean = true,
+    val bargeInEnabled: Boolean = true,
+    val fastNoThinking: Boolean = true,
     val customPrompt: String = ""
 ) {
     val provider: AiProvider get() = AiProvider.fromId(providerId)
@@ -77,9 +112,127 @@ data class AiChatMessage(
     val timeText: String = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
 )
 
+data class AiTurnUsage(
+    val promptTokens: Int = 0,
+    val completionTokens: Int = 0,
+    val totalTokens: Int = 0,
+    val cachedTokens: Int = 0
+)
+
+data class AiUsageStats(
+    val todayDate: String = "",
+    val todayTokens: Long = 0L,
+    val totalTokens: Long = 0L,
+    val promptTokens: Long = 0L,
+    val completionTokens: Long = 0L,
+    val cachedTokens: Long = 0L,
+    val requestCount: Int = 0,
+    val lastTurnTokens: Int = 0,
+    val quotaTotalTokens: Long = 500_000L,
+    val officialBalanceText: String = ""
+) {
+    val remainingTokens: Long
+        get() = (quotaTotalTokens - totalTokens).coerceAtLeast(0L)
+
+    val usedPercent: Float
+        get() = if (quotaTotalTokens > 0L) (totalTokens.toFloat() / quotaTotalTokens.toFloat()).coerceIn(0f, 1f) else 0f
+
+    fun estimateCostYuan(provider: AiProvider): Double {
+        val uncachedIn = (promptTokens - cachedTokens).coerceAtLeast(0L)
+        return when (provider) {
+            AiProvider.DOUBAO -> (uncachedIn * 3.0 + cachedTokens * 0.15 + completionTokens * 15.0) / 1_000_000.0
+            AiProvider.DEEPSEEK -> (uncachedIn * 2.0 + cachedTokens * 0.5 + completionTokens * 8.0) / 1_000_000.0
+            AiProvider.QWEN -> (uncachedIn * 0.8 + cachedTokens * 0.16 + completionTokens * 2.0) / 1_000_000.0
+            AiProvider.CUSTOM -> (totalTokens * 2.0) / 1_000_000.0
+        }
+    }
+}
+
+object AiUsageStore {
+    private const val PREFS = "xyl_ai_usage_prefs"
+
+    private fun todayKey(): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+
+    fun load(context: Context, providerId: String): AiUsageStats {
+        val sp = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val savedDate = sp.getString("date_$providerId", "") ?: ""
+        val today = todayKey()
+        val todayTok = if (savedDate == today) sp.getLong("today_$providerId", 0L) else 0L
+        return AiUsageStats(
+            todayDate = today,
+            todayTokens = todayTok,
+            totalTokens = sp.getLong("total_$providerId", 0L),
+            promptTokens = sp.getLong("prompt_$providerId", 0L),
+            completionTokens = sp.getLong("comp_$providerId", 0L),
+            cachedTokens = sp.getLong("cached_$providerId", 0L),
+            requestCount = sp.getInt("reqs_$providerId", 0),
+            lastTurnTokens = sp.getInt("last_$providerId", 0),
+            quotaTotalTokens = sp.getLong("quota_$providerId", 500_000L).coerceAtLeast(10_000L),
+            officialBalanceText = sp.getString("bal_$providerId", "") ?: ""
+        )
+    }
+
+    fun recordTurn(context: Context, providerId: String, usage: AiTurnUsage): AiUsageStats {
+        val cur = load(context, providerId)
+        val today = todayKey()
+        val next = cur.copy(
+            todayDate = today,
+            todayTokens = cur.todayTokens + usage.totalTokens.toLong(),
+            totalTokens = cur.totalTokens + usage.totalTokens.toLong(),
+            promptTokens = cur.promptTokens + usage.promptTokens.toLong(),
+            completionTokens = cur.completionTokens + usage.completionTokens.toLong(),
+            cachedTokens = cur.cachedTokens + usage.cachedTokens.toLong(),
+            requestCount = cur.requestCount + 1,
+            lastTurnTokens = usage.totalTokens
+        )
+        save(context, providerId, next)
+        return next
+    }
+
+    fun setQuota(context: Context, providerId: String, quotaTokens: Long): AiUsageStats {
+        val next = load(context, providerId).copy(quotaTotalTokens = quotaTokens.coerceAtLeast(10_000L))
+        save(context, providerId, next)
+        return next
+    }
+
+    fun setOfficialBalance(context: Context, providerId: String, text: String): AiUsageStats {
+        val next = load(context, providerId).copy(officialBalanceText = text)
+        save(context, providerId, next)
+        return next
+    }
+
+    fun reset(context: Context, providerId: String): AiUsageStats {
+        val cur = load(context, providerId)
+        val next = AiUsageStats(
+            todayDate = todayKey(),
+            quotaTotalTokens = cur.quotaTotalTokens,
+            officialBalanceText = cur.officialBalanceText
+        )
+        save(context, providerId, next)
+        return next
+    }
+
+    private fun save(context: Context, providerId: String, s: AiUsageStats) {
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString("date_$providerId", s.todayDate)
+            .putLong("today_$providerId", s.todayTokens)
+            .putLong("total_$providerId", s.totalTokens)
+            .putLong("prompt_$providerId", s.promptTokens)
+            .putLong("comp_$providerId", s.completionTokens)
+            .putLong("cached_$providerId", s.cachedTokens)
+            .putInt("reqs_$providerId", s.requestCount)
+            .putInt("last_$providerId", s.lastTurnTokens)
+            .putLong("quota_$providerId", s.quotaTotalTokens)
+            .putString("bal_$providerId", s.officialBalanceText)
+            .apply()
+    }
+}
+
 data class AiReply(
     val displayText: String,
-    val commands: List<String>
+    val commands: List<String>,
+    val usage: AiTurnUsage = AiTurnUsage()
 )
 
 object AiConfigStore {
@@ -98,6 +251,10 @@ object AiConfigStore {
                 ?.takeIf { it.isNotBlank() } ?: provider.defaultModel,
             autoSpeakReply = sp.getBoolean("auto_speak", true),
             carControlEnabled = sp.getBoolean("car_control", true),
+            continuousMode = sp.getBoolean("continuous_mode", true),
+            aecEnabled = sp.getBoolean("aec_enabled", true),
+            bargeInEnabled = sp.getBoolean("barge_in_enabled", true),
+            fastNoThinking = sp.getBoolean("fast_no_thinking", true),
             customPrompt = sp.getString("custom_prompt", "") ?: ""
         )
     }
@@ -117,7 +274,59 @@ object AiConfigStore {
             .putString("model_${config.providerId}", config.model.trim())
             .putBoolean("auto_speak", config.autoSpeakReply)
             .putBoolean("car_control", config.carControlEnabled)
+            .putBoolean("continuous_mode", config.continuousMode)
+            .putBoolean("aec_enabled", config.aecEnabled)
+            .putBoolean("barge_in_enabled", config.bargeInEnabled)
+            .putBoolean("fast_no_thinking", config.fastNoThinking)
             .putString("custom_prompt", config.customPrompt.trim())
+            .apply()
+    }
+
+    fun loadCustomModels(context: Context, providerId: String): List<AiModelPreset> {
+        val raw = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString("custom_models_$providerId", null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            val list = mutableListOf<AiModelPreset>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                val mid = obj.optString("id").trim()
+                if (mid.isNotBlank()) {
+                    val lbl = obj.optString("label").trim().ifBlank { mid }
+                    list.add(AiModelPreset(modelId = mid, label = lbl, isCustom = true))
+                }
+            }
+            list
+        }.getOrDefault(emptyList())
+    }
+
+    fun addCustomModel(context: Context, providerId: String, modelId: String, label: String): List<AiModelPreset> {
+        val cleanId = modelId.trim()
+        if (cleanId.isBlank()) return loadCustomModels(context, providerId)
+        val cleanLabel = label.trim().ifBlank { cleanId }
+        val current = loadCustomModels(context, providerId).filterNot { it.modelId == cleanId }
+        val next = current + AiModelPreset(cleanId, cleanLabel, isCustom = true)
+        saveCustomModels(context, providerId, next)
+        return next
+    }
+
+    fun removeCustomModel(context: Context, providerId: String, modelId: String): List<AiModelPreset> {
+        val next = loadCustomModels(context, providerId).filterNot { it.modelId == modelId }
+        saveCustomModels(context, providerId, next)
+        return next
+    }
+
+    private fun saveCustomModels(context: Context, providerId: String, list: List<AiModelPreset>) {
+        val arr = JSONArray()
+        list.forEach { item ->
+            arr.put(JSONObject().apply {
+                put("id", item.modelId)
+                put("label", item.label)
+            })
+        }
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString("custom_models_$providerId", arr.toString())
             .apply()
     }
 }
@@ -161,6 +370,9 @@ object AiAssistantClient {
                 put("temperature", 0.65)
                 put("max_tokens", 512)
                 put("stream", false)
+                if (config.fastNoThinking && config.provider == AiProvider.DOUBAO && modelName.contains("seed", ignoreCase = true)) {
+                    put("thinking", JSONObject().apply { put("type", "disabled") })
+                }
             }
 
             val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
@@ -216,8 +428,52 @@ object AiAssistantClient {
             } else {
                 emptyList()
             }
+            val usageObj = root.optJSONObject("usage")
+            val promptTok = usageObj?.optInt("prompt_tokens", 0) ?: 0
+            val compTok = usageObj?.optInt("completion_tokens", 0) ?: 0
+            val totalTok = usageObj?.optInt("total_tokens", promptTok + compTok) ?: (promptTok + compTok)
+            val cachedTok = usageObj?.optJSONObject("prompt_tokens_details")?.optInt("cached_tokens", 0) ?: 0
             val cleanText = CMD_REGEX.replace(rawContent, "").trim().ifBlank { "好的，已为你执行。" }
-            AiReply(displayText = cleanText, commands = cmds)
+            AiReply(
+                displayText = cleanText,
+                commands = cmds,
+                usage = AiTurnUsage(
+                    promptTokens = promptTok,
+                    completionTokens = compTok,
+                    totalTokens = totalTok,
+                    cachedTokens = cachedTok
+                )
+            )
+        }
+    }
+
+    suspend fun fetchDeepSeekBalance(apiKey: String): Result<String> = withContext(Dispatchers.IO) {
+        val key = apiKey.trim()
+        if (key.isBlank()) {
+            return@withContext Result.failure(IllegalStateException("请先填入 DeepSeek API Key"))
+        }
+        runCatching {
+            val conn = (URL("https://api.deepseek.com/user/balance").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 10000
+                readTimeout = 12000
+                setRequestProperty("Authorization", "Bearer $key")
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.let { BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { r -> r.readText() } }.orEmpty()
+            conn.disconnect()
+            if (code !in 200..299) {
+                throw IllegalStateException("查询失败 HTTP $code")
+            }
+            val root = JSONObject(text)
+            val infos = root.optJSONArray("balance_infos")
+            val first = infos?.optJSONObject(0)
+            val cur = first?.optString("currency", "CNY") ?: "CNY"
+            val total = first?.optString("total_balance", "--") ?: "--"
+            val avail = root.optBoolean("is_available", true)
+            val sym = if (cur == "CNY") "¥" else "$cur "
+            if (avail) "可用余额：$sym$total" else "余额已耗尽 ($sym$total)"
         }
     }
 

@@ -2488,7 +2488,7 @@ private fun CockpitApp(
                             CockpitTab.AI_ASSISTANT -> AiAssistantScreen(
                                 snapshot = snapshot,
                                 voiceTriggerToken = aiVoiceTriggerToken,
-                                onSpeakText = { txt -> soundManager.speakText(txt) },
+                                onSpeakTextWithCallback = { txt, useComm, onDone -> soundManager.speakTextWithCallback(txt, useComm, onDone) },
                                 onStopSpeaking = { soundManager.stopSpeaking() },
                                 onExecuteCarCommands = { cmds ->
                                     val executed = mutableListOf<String>()

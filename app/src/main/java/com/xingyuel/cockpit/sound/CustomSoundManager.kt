@@ -8,6 +8,9 @@ import android.media.ToneGenerator
 import android.os.Build
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import android.os.Handler
+import android.os.Looper
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -127,6 +130,8 @@ class CustomSoundManager(context: Context) {
     private var toneGenMusic: ToneGenerator? = null
 
     private var tts: TextToSpeech? = null
+    private val ttsCallbacks = ConcurrentHashMap<String, () -> Unit>()
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val _ttsReady = MutableStateFlow(false)
     val ttsReady: StateFlow<Boolean> = _ttsReady.asStateFlow()
 
@@ -159,6 +164,25 @@ class CustomSoundManager(context: Context) {
                         } else r1
                     }.getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
                     val ok = langRes != TextToSpeech.LANG_MISSING_DATA && langRes != TextToSpeech.LANG_NOT_SUPPORTED
+                    tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                        override fun onStart(utteranceId: String?) = Unit
+                        override fun onDone(utteranceId: String?) {
+                            if (utteranceId != null) {
+                                ttsCallbacks.remove(utteranceId)?.let { cb -> mainHandler.post(cb) }
+                            }
+                        }
+                        @Deprecated("Deprecated in Java")
+                        override fun onError(utteranceId: String?) {
+                            if (utteranceId != null) {
+                                ttsCallbacks.remove(utteranceId)?.let { cb -> mainHandler.post(cb) }
+                            }
+                        }
+                        override fun onError(utteranceId: String?, errorCode: Int) {
+                            if (utteranceId != null) {
+                                ttsCallbacks.remove(utteranceId)?.let { cb -> mainHandler.post(cb) }
+                            }
+                        }
+                    })
                     _ttsReady.value = true
                     _ttsStatusLabel.value = if (isCarHeadUnit) {
                         if (ok) "车机中文语音已就绪" else "车机语音已就绪（默认音色）"
@@ -407,29 +431,54 @@ class CustomSoundManager(context: Context) {
     }
 
     fun stopSpeaking() {
+        ttsCallbacks.clear()
         runCatching { tts?.stop() }
     }
 
-    fun speakText(text: String): Boolean {
+    fun speakText(text: String): Boolean = speakTextWithCallback(text, useCommAudio = false, onDone = null)
+
+    fun speakTextWithCallback(
+        text: String,
+        useCommAudio: Boolean = false,
+        onDone: (() -> Unit)? = null
+    ): Boolean {
         val engine = tts ?: return false
         if (!_ttsReady.value || text.isBlank()) return false
         return runCatching {
-            // 手机端确定走系统媒体通道，避免导航/辅助通道在部分手机上被静音或路由异常
-            val ch = if (!isCarHeadUnit && prefs.getString("audio_channel", null) == null) {
-                SoundAudioChannel.MEDIA
+            val usage: Int
+            val stream: Int
+            if (useCommAudio) {
+                // AEC 回声消除模式：走通话语音通道，让硬件 DSP 精准消除多喇叭外放回声
+                usage = AudioAttributes.USAGE_VOICE_COMMUNICATION
+                stream = android.media.AudioManager.STREAM_VOICE_CALL
             } else {
-                audioChannel
+                val ch = if (!isCarHeadUnit && prefs.getString("audio_channel", null) == null) {
+                    SoundAudioChannel.MEDIA
+                } else {
+                    audioChannel
+                }
+                usage = ch.usage
+                stream = ch.streamType
             }
             val attrs = AudioAttributes.Builder()
-                .setUsage(ch.usage)
+                .setUsage(usage)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                 .build()
             engine.setAudioAttributes(attrs)
             val params = Bundle().apply {
-                putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, ch.streamType)
+                putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, stream)
             }
-            val code = engine.speak(text, TextToSpeech.QUEUE_FLUSH, params, "binz_${System.currentTimeMillis()}")
-            code == TextToSpeech.SUCCESS
+            val uttId = "binz_${System.currentTimeMillis()}"
+            if (onDone != null) {
+                ttsCallbacks[uttId] = onDone
+            }
+            val code = engine.speak(text, TextToSpeech.QUEUE_FLUSH, params, uttId)
+            if (code != TextToSpeech.SUCCESS) {
+                ttsCallbacks.remove(uttId)
+                false
+            } else {
+                true
+            }
         }.getOrDefault(false)
     }
 
