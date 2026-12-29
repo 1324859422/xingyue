@@ -234,21 +234,39 @@ class CustomSoundManager(context: Context) {
         get() = prefs.getInt("door_alert_seconds", 8).coerceIn(3, 60)
         set(v) = prefs.edit().putInt("door_alert_seconds", v.coerceIn(3, 60)).apply()
 
-    // ── 年检 & 保险到期提醒规则（3 个可自定义提前天数节点 + 到期当天必报 + 每日最多播报次数） ──
-    fun getDueLeadDays(): List<Int> = listOf(
-        prefs.getInt("due_lead_day_0", 15).coerceIn(1, 60),
-        prefs.getInt("due_lead_day_1", 10).coerceIn(1, 60),
-        prefs.getInt("due_lead_day_2", 5).coerceIn(1, 60)
-    )
+    // ── 年检 & 保险到期提醒规则（每项独立 3 个提前天数节点 + 到期当天必报 + 每日最多播报次数） ──
+    fun getDueLeadDays(event: SoundEvent? = null): List<Int> {
+        val g0 = prefs.getInt("due_lead_day_0", 15).coerceIn(1, 90)
+        val g1 = prefs.getInt("due_lead_day_1", 10).coerceIn(1, 90)
+        val g2 = prefs.getInt("due_lead_day_2", 5).coerceIn(1, 90)
+        if (event == null) return listOf(g0, g1, g2)
+        return listOf(
+            prefs.getInt("due_lead_${event.id}_0", g0).coerceIn(1, 90),
+            prefs.getInt("due_lead_${event.id}_1", g1).coerceIn(1, 90),
+            prefs.getInt("due_lead_${event.id}_2", g2).coerceIn(1, 90)
+        )
+    }
 
     fun setDueLeadDay(slot: Int, days: Int) {
         if (slot !in 0..2) return
-        prefs.edit().putInt("due_lead_day_$slot", days.coerceIn(1, 60)).apply()
+        prefs.edit().putInt("due_lead_day_$slot", days.coerceIn(1, 90)).apply()
+    }
+
+    fun setDueLeadDay(event: SoundEvent, slot: Int, days: Int) {
+        if (slot !in 0..2) return
+        prefs.edit().putInt("due_lead_${event.id}_$slot", days.coerceIn(1, 90)).apply()
     }
 
     var dueMaxPerDay: Int
         get() = prefs.getInt("due_max_per_day", 3).coerceIn(1, 5)
         set(v) = prefs.edit().putInt("due_max_per_day", v.coerceIn(1, 5)).apply()
+
+    fun getDueMaxPerDay(event: SoundEvent): Int =
+        prefs.getInt("due_max_${event.id}", dueMaxPerDay).coerceIn(1, 5)
+
+    fun setDueMaxPerDay(event: SoundEvent, cap: Int) {
+        prefs.edit().putInt("due_max_${event.id}", cap.coerceIn(1, 5)).apply()
+    }
 
     private fun todayDateKey(): String {
         val sdf = java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US)
@@ -294,13 +312,13 @@ class CustomSoundManager(context: Context) {
         forceTest: Boolean = false
     ): List<String> {
         if (!masterEnabled && !forceTest) return emptyList()
-        val leadSet = getDueLeadDays().toSet()
-        val maxCnt = dueMaxPerDay
         val spoken = mutableListOf<String>()
 
         fun handleOne(event: SoundEvent, label: String, actionVerb: String, daysLeft: Int?) {
             if (!forceTest && !isEventEnabled(event)) return
             if (daysLeft == null) return
+            val leadSet = getDueLeadDays(event).toSet()
+            val maxCnt = getDueMaxPerDay(event)
             val shouldTrigger = forceTest || (daysLeft == 0) || (daysLeft in -3..-1) || (daysLeft in leadSet)
             if (!shouldTrigger) return
             if (!forceTest && getDuePlayedCountToday(event) >= maxCnt) return

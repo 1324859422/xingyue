@@ -1961,7 +1961,7 @@ fun CarProfileScreen(
                     title = "距下次保养",
                     value = if (kmLeft > 0 || liveMaintKm != null) "$kmLeft km" else "0 km",
                     sub = if (liveMaintDays != null) "剩余 ${liveMaintDays} 天 · 实车直读" else "连实车同步或校准",
-                    accent = if (kmLeft in 1..1000) palette.orange else palette.green,
+                    accent = if (kmLeft in 1..1000) palette.danger else palette.accent,
                     palette = palette,
                     modifier = Modifier.weight(1f)
                 )
@@ -1979,7 +1979,7 @@ fun CarProfileScreen(
                     title = "保险到期（点此设置）",
                     value = profile.insuranceDaysLeft?.let { "$it 天" } ?: "未设置",
                     sub = if (profile.insuranceDate.isNotBlank()) "投保 ${profile.insuranceDate} · 一年一保" else "点选投保日期自动算",
-                    accent = if ((profile.insuranceDaysLeft ?: 999) <= 30) palette.danger else palette.orange,
+                    accent = if ((profile.insuranceDaysLeft ?: 999) <= 30) palette.danger else palette.accent,
                     palette = palette,
                     modifier = Modifier.weight(1f).bubbleClickable { onEditInsuranceDate() }
                 )
@@ -1998,7 +1998,7 @@ fun CarProfileScreen(
                     title = "距下次保养",
                     value = if (kmLeft > 0 || liveMaintKm != null) "$kmLeft km" else "0 km",
                     sub = if (liveMaintDays != null) "剩余 ${liveMaintDays} 天 · 实车直读" else "连实车同步或点下方校准",
-                    accent = if (kmLeft in 1..1000) palette.orange else palette.green,
+                    accent = if (kmLeft in 1..1000) palette.danger else palette.accent,
                     palette = palette,
                     modifier = Modifier.weight(1f)
                 )
@@ -2014,10 +2014,133 @@ fun CarProfileScreen(
                     title = "保险到期（点此设置）",
                     value = profile.insuranceDaysLeft?.let { "$it 天" } ?: "未设置",
                     sub = if (profile.insuranceDate.isNotBlank()) "投保 ${profile.insuranceDate} · 一年一保" else "点选投保年月日自动算",
-                    accent = if ((profile.insuranceDaysLeft ?: 999) <= 30) palette.danger else palette.orange,
+                    accent = if ((profile.insuranceDaysLeft ?: 999) <= 30) palette.danger else palette.accent,
                     palette = palette,
                     modifier = Modifier.weight(1f).bubbleClickable { onEditInsuranceDate() }
                 )
+            }
+        }
+
+        // V15.38.0 移除鸡肋的「快捷操作与日期设置」，升级为实用「更多爱车档案 + 保养/加油记录本」
+        val extraCtx = androidx.compose.ui.platform.LocalContext.current
+        val extraPrefs = remember(extraCtx) {
+            extraCtx.applicationContext.getSharedPreferences("xyl_extra_car_profile", android.content.Context.MODE_PRIVATE)
+        }
+        var plateNo by remember { mutableStateOf(extraPrefs.getString("plate_no", "未填写") ?: "未填写") }
+        var carColor by remember { mutableStateOf(extraPrefs.getString("car_color", "珍珠白") ?: "珍珠白") }
+        var carTrim by remember { mutableStateOf(extraPrefs.getString("car_trim", "星越L 2021 尊贵型") ?: "星越L 2021 尊贵型") }
+        var tireNote by remember { mutableStateOf(extraPrefs.getString("tire_note", "未记录") ?: "未记录") }
+        var editingFieldKey by remember { mutableStateOf<String?>(null) }
+        var editingFieldLabel by remember { mutableStateOf("") }
+        var editingFieldValue by remember { mutableStateOf("") }
+
+        var recordsRaw by remember { mutableStateOf(extraPrefs.getString("care_records_v1", "") ?: "") }
+        var showAddRecord by remember { mutableStateOf(false) }
+        var recType by remember { mutableStateOf("保养") }
+        var recCost by remember { mutableStateOf("") }
+        var recNote by remember { mutableStateOf("") }
+
+        val recordItems = remember(recordsRaw) {
+            recordsRaw.split(";;").mapNotNull { entry ->
+                val p = entry.split("|")
+                if (p.size >= 4) p else null
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(palette.cardCornerDp.dp))
+                .background(palette.bgPanel)
+                .border(1.dp, palette.border, RoundedCornerShape(palette.cardCornerDp.dp))
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("爱车扩展档案", fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary)
+                Text("点击任意项即可编辑", fontSize = 10.sp, color = palette.textSecondary)
+            }
+            val metaItems = listOf(
+                Triple("plate_no", "车牌号", plateNo),
+                Triple("car_trim", "车型版本", carTrim),
+                Triple("car_color", "车身颜色", carColor),
+                Triple("tire_note", "轮胎/电瓶", tireNote)
+            )
+            metaItems.chunked(2).forEach { pair ->
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    pair.forEach { (k, label, value) ->
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(palette.bgCard)
+                                .border(1.dp, palette.border.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
+                                .bubbleClickable {
+                                    editingFieldKey = k
+                                    editingFieldLabel = label
+                                    editingFieldValue = if (value == "未填写" || value == "未记录") "" else value
+                                }
+                                .padding(horizontal = 11.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(label, fontSize = 10.sp, color = palette.textSecondary)
+                            Text(
+                                value,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = palette.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+            if (editingFieldKey != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(palette.bgCard)
+                            .border(1.dp, palette.accent.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                    ) {
+                        androidx.compose.foundation.text.BasicTextField(
+                            value = editingFieldValue,
+                            onValueChange = { editingFieldValue = it },
+                            singleLine = true,
+                            textStyle = androidx.compose.ui.text.TextStyle(color = palette.textPrimary, fontSize = 12.sp),
+                            cursorBrush = androidx.compose.ui.graphics.SolidColor(palette.accent),
+                            modifier = Modifier.fillMaxWidth(),
+                            decorationBox = { inner ->
+                                if (editingFieldValue.isEmpty()) Text("输入$editingFieldLabel", color = palette.textSecondary.copy(alpha = 0.7f), fontSize = 11.sp)
+                                inner()
+                            }
+                        )
+                    }
+                    ProfileActionChip("保存", palette.accent, Color.White) {
+                        val k = editingFieldKey!!
+                        val v = editingFieldValue.trim().ifBlank { if (k == "tire_note") "未记录" else "未填写" }
+                        extraPrefs.edit().putString(k, v).apply()
+                        when (k) {
+                            "plate_no" -> plateNo = v
+                            "car_trim" -> carTrim = v
+                            "car_color" -> carColor = v
+                            "tire_note" -> tireNote = v
+                        }
+                        editingFieldKey = null
+                    }
+                    ProfileActionChip("取消", palette.bgCard, palette.textSecondary) { editingFieldKey = null }
+                }
             }
         }
 
@@ -2030,22 +2153,143 @@ fun CarProfileScreen(
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text("快捷操作与日期设置", fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary)
-            if (isCompact) {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ProfileActionChip("设置投保日期", palette.accentSoft, palette.accent, Modifier.weight(1f)) { onEditInsuranceDate() }
-                    ProfileActionChip("设置年检日期", palette.accentSoft, palette.accent, Modifier.weight(1f)) { onEditInspectionDate() }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("养护 / 加油 / 维修记录", fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(palette.bgCard)
+                            .border(1.dp, palette.border, RoundedCornerShape(999.dp))
+                            .bubbleClickable { onMarkMaintenanceDone() }
+                            .padding(horizontal = 9.dp, vertical = 4.dp)
+                    ) { Text("刚保养 +1万km", color = palette.accent, fontSize = 10.sp, fontWeight = FontWeight.Bold) }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(palette.accent)
+                            .bubbleClickable { showAddRecord = !showAddRecord }
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    ) { Text(if (showAddRecord) "收起" else "+ 记一笔", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold) }
                 }
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ProfileActionChip("刚做完保养 (+1万km)", palette.greenSoft, palette.green, Modifier.weight(1f)) { onMarkMaintenanceDone() }
-                    ProfileActionChip("里程 +500km", palette.bgCard, palette.textPrimary, Modifier.weight(1f)) { onAddOdometer(500) }
+            }
+
+            if (showAddRecord) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(palette.bgCard)
+                        .border(1.dp, palette.border, RoundedCornerShape(12.dp))
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("保养", "加油", "维修", "换胎").forEach { t ->
+                            val sel = recType == t
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (sel) palette.accent else palette.bgPanel)
+                                    .border(1.dp, if (sel) palette.accent else palette.border, RoundedCornerShape(8.dp))
+                                    .bubbleClickable { recType = t }
+                                    .padding(vertical = 5.dp),
+                                contentAlignment = Alignment.Center
+                            ) { Text(t, color = if (sel) Color.White else palette.textPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier.weight(0.7f).clip(RoundedCornerShape(8.dp)).background(palette.bgPanel).border(1.dp, palette.border, RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 6.dp)
+                        ) {
+                            androidx.compose.foundation.text.BasicTextField(
+                                value = recCost,
+                                onValueChange = { recCost = it },
+                                singleLine = true,
+                                textStyle = androidx.compose.ui.text.TextStyle(color = palette.textPrimary, fontSize = 11.5.sp),
+                                cursorBrush = androidx.compose.ui.graphics.SolidColor(palette.accent),
+                                modifier = Modifier.fillMaxWidth(),
+                                decorationBox = { inner ->
+                                    if (recCost.isEmpty()) Text("金额(元)", color = palette.textSecondary.copy(alpha = 0.7f), fontSize = 10.5.sp)
+                                    inner()
+                                }
+                            )
+                        }
+                        Box(
+                            modifier = Modifier.weight(1.3f).clip(RoundedCornerShape(8.dp)).background(palette.bgPanel).border(1.dp, palette.border, RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 6.dp)
+                        ) {
+                            androidx.compose.foundation.text.BasicTextField(
+                                value = recNote,
+                                onValueChange = { recNote = it },
+                                singleLine = true,
+                                textStyle = androidx.compose.ui.text.TextStyle(color = palette.textPrimary, fontSize = 11.5.sp),
+                                cursorBrush = androidx.compose.ui.graphics.SolidColor(palette.accent),
+                                modifier = Modifier.fillMaxWidth(),
+                                decorationBox = { inner ->
+                                    if (recNote.isEmpty()) Text("备注（如：换机油机滤）", color = palette.textSecondary.copy(alpha = 0.7f), fontSize = 10.5.sp)
+                                    inner()
+                                }
+                            )
+                        }
+                        Box(
+                            modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(palette.accent).bubbleClickable {
+                                val today = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.getDefault()).format(java.util.Date())
+                                val safeNote = recNote.replace("|", " ").replace(";", " ").trim().ifBlank { "${displayOdo} km" }
+                                val safeCost = recCost.replace("|", "").replace(";", "").trim().ifBlank { "--" }
+                                val entry = "$today|$recType|$safeCost|$safeNote"
+                                val next = (listOf(entry) + recordsRaw.split(";;").filter { it.isNotBlank() }).take(20).joinToString(";;")
+                                recordsRaw = next
+                                extraPrefs.edit().putString("care_records_v1", next).apply()
+                                recCost = ""
+                                recNote = ""
+                                showAddRecord = false
+                            }.padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) { Text("保存", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                    }
                 }
+            }
+
+            if (recordItems.isEmpty()) {
+                Text("暂无记录，点右上角「+ 记一笔」即可登记每次保养、加油或维修", color = palette.textSecondary, fontSize = 11.sp)
             } else {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ProfileActionChip("设置投保日期", palette.accentSoft, palette.accent, Modifier.weight(1.1f)) { onEditInsuranceDate() }
-                    ProfileActionChip("设置年检日期", palette.accentSoft, palette.accent, Modifier.weight(1.1f)) { onEditInspectionDate() }
-                    ProfileActionChip("刚做完保养 (+1万km)", palette.greenSoft, palette.green, Modifier.weight(1.2f)) { onMarkMaintenanceDone() }
-                    ProfileActionChip("里程 +500km", palette.bgCard, palette.textPrimary, Modifier.weight(0.9f)) { onAddOdometer(500) }
+                recordItems.forEachIndexed { idx, p ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(palette.bgCard)
+                            .border(1.dp, palette.border.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("${p[1]} · ${p[3]}", color = palette.textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(p[0], color = palette.textSecondary, fontSize = 9.5.sp)
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(if (p[2] == "--") "--" else "¥${p[2]}", color = palette.accent, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                "删",
+                                color = palette.textSecondary,
+                                fontSize = 10.sp,
+                                modifier = Modifier.bubbleClickable {
+                                    val mutable = recordsRaw.split(";;").filter { it.isNotBlank() }.toMutableList()
+                                    if (idx in mutable.indices) {
+                                        mutable.removeAt(idx)
+                                        val next = mutable.joinToString(";;")
+                                        recordsRaw = next
+                                        extraPrefs.edit().putString("care_records_v1", next).apply()
+                                    }
+                                }
+                            )
+                        }
+                    }
                 }
             }
         }

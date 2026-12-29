@@ -68,6 +68,9 @@ class ClusterPresentation(
 ) : Presentation(context, display) {
 
     private var canvasView: ClusterNativeView? = null
+    private var bgContainer: android.widget.FrameLayout? = null
+    private var bgVideoView: android.widget.VideoView? = null
+    private var currentBgPath: String = ""
     private var latestSnapshot: VehicleSnapshot = VehicleSnapshot()
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -82,13 +85,31 @@ class ClusterPresentation(
             clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
             setBackgroundDrawableResource(android.R.color.black)
         }
+        val root = android.widget.FrameLayout(context)
+        val bgLayer = android.widget.FrameLayout(context)
+        bgContainer = bgLayer
+        root.addView(
+            bgLayer,
+            android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
         val view = ClusterNativeView(context).apply {
             onLongPressExit = onRequestExit
             update(skin, latestSnapshot, triggerIntro = true)
         }
         canvasView = view
+        root.addView(
+            view,
+            android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
         ClusterOverlayConfig.activePresentation = java.lang.ref.WeakReference(this)
-        setContentView(view)
+        applyCustomClusterBackground()
+        setContentView(root)
     }
 
     fun updateSkin(newSkin: ClusterSkin) {
@@ -107,7 +128,64 @@ class ClusterPresentation(
     }
 
     fun refreshOverlay() {
+        applyCustomClusterBackground()
         canvasView?.postInvalidate()
+    }
+
+    private fun applyCustomClusterBackground() {
+        val bg = bgContainer ?: return
+        val activePath = com.xingyuel.cockpit.wallpaper.WallpaperStore.getActiveClusterPath(context, appDarkMode = true)
+        if (activePath == currentBgPath) return
+        currentBgPath = activePath
+        bg.post {
+            runCatching { bgVideoView?.stopPlayback() }
+            bgVideoView = null
+            bg.removeAllViews()
+            if (activePath.isNotBlank() && File(activePath).exists()) {
+                if (com.xingyuel.cockpit.wallpaper.WallpaperStore.isVideoPath(activePath)) {
+                    val vv = android.widget.VideoView(context).apply {
+                        setVideoPath(activePath)
+                        setOnPreparedListener { mp ->
+                            mp.isLooping = true
+                            mp.setVolume(0f, 0f)
+                            start()
+                        }
+                        setOnErrorListener { _, _, _ -> true }
+                    }
+                    bgVideoView = vv
+                    bg.addView(
+                        vv,
+                        android.widget.FrameLayout.LayoutParams(
+                            android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                            android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                            android.view.Gravity.CENTER
+                        )
+                    )
+                } else {
+                    val iv = android.widget.ImageView(context).apply {
+                        scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
+                        runCatching {
+                            val bmp = BitmapFactory.decodeFile(activePath)
+                            if (bmp != null) setImageBitmap(bmp)
+                        }
+                    }
+                    bg.addView(
+                        iv,
+                        android.widget.FrameLayout.LayoutParams(
+                            android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                            android.widget.FrameLayout.LayoutParams.MATCH_PARENT
+                        )
+                    )
+                }
+                bg.alpha = 0.85f
+            }
+        }
+    }
+
+    override fun dismiss() {
+        runCatching { bgVideoView?.stopPlayback() }
+        bgVideoView = null
+        super.dismiss()
     }
 
     companion object {

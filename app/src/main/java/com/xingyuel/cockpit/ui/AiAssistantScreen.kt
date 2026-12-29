@@ -3,12 +3,18 @@ package com.xingyuel.cockpit.ui
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -42,12 +48,11 @@ import androidx.core.content.ContextCompat
 import com.xingyuel.cockpit.ai.AiAssistantClient
 import com.xingyuel.cockpit.ai.AiChatMessage
 import com.xingyuel.cockpit.ai.AiConfigStore
-import android.net.Uri
 import com.xingyuel.cockpit.ai.AiModelPresets
 import com.xingyuel.cockpit.ai.AiProfileStore
+import com.xingyuel.cockpit.ai.AiProvider
 import com.xingyuel.cockpit.ai.AiSavedProfile
 import com.xingyuel.cockpit.ai.AiUsageStore
-import com.xingyuel.cockpit.ai.AiProvider
 import com.xingyuel.cockpit.ai.VoiceAecEngine
 import com.xingyuel.cockpit.car.VehicleSnapshot
 import kotlinx.coroutines.delay
@@ -57,9 +62,10 @@ import java.util.Locale
 private val STOP_DIALOG_KEYWORDS = listOf("退下", "结束对话", "停止对话", "关闭助手", "再见", "拜拜")
 
 /**
- * V15.32.0 Binz 内置 AI 语音助手页面（内置硬件级 AEC 回声消除 + 连续对话 + 播报打断）
- * - 左栏：运行状态（含 AEC 回声消除状态）/ 服务商切换 / API Key / 连续对话 & AEC & 控车开关
- * - 右栏：实时聊天窗 + 语音转文字 + 自动 TTS 播报 + 播完自动续听 + 播报中开口打断
+ * V15.36.0 Binz 内置 AI 语音助手（全宽聊天优先 + 可折叠配置抽屉）
+ * - 默认全宽清爽聊天主界面，顶部一键切换多组已保存配置，右侧点「⚙ 设置」展开/收起配置面板
+ * - 展开面板内分 3 个清晰标签：「秘钥与模型」 / 「Token 额度」 / 「功能与按键」
+ * - 首次未填 API Key 时自动展开「秘钥与模型」，填好后默认收起，省空间又利落
  */
 @Composable
 fun AiAssistantScreen(
@@ -79,7 +85,6 @@ fun AiAssistantScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val isCompact = LocalCompactLayout.current
 
     val aecEngine = remember(context) { VoiceAecEngine(context) }
 
@@ -92,14 +97,77 @@ fun AiAssistantScreen(
     var showAddModelRow by remember { mutableStateOf(false) }
     var newModelId by remember { mutableStateOf("") }
     var newModelLabel by remember { mutableStateOf("") }
+
     var usageStats by remember(config.providerId) {
         mutableStateOf(AiUsageStore.load(context, config.providerId))
     }
     var balanceLoading by remember { mutableStateOf(false) }
     var showQuotaEditor by remember { mutableStateOf(false) }
+
     var savedProfiles by remember { mutableStateOf(AiProfileStore.loadAll(context)) }
     var activeProfileId by remember { mutableStateOf(AiProfileStore.getActiveId(context)) }
     var profileNameInput by remember { mutableStateOf("") }
+
+    // 启动时若存在已激活的保存配置，强制以该配置为准，避免同服务商多配置被覆盖串用
+    LaunchedEffect(Unit) {
+        val activeProf = savedProfiles.firstOrNull { it.id == activeProfileId }
+            ?: savedProfiles.firstOrNull()
+        if (activeProf != null) {
+            activeProfileId = activeProf.id
+            AiProfileStore.setActiveId(context, activeProf.id)
+            if (config.providerId != activeProf.providerId ||
+                config.apiKey.trim() != activeProf.apiKey.trim() ||
+                config.endpointUrl.trim() != activeProf.endpointUrl.trim() ||
+                config.model.trim() != activeProf.model.trim()
+            ) {
+                val synced = config.copy(
+                    providerId = activeProf.providerId,
+                    apiKey = activeProf.apiKey,
+                    endpointUrl = activeProf.endpointUrl,
+                    model = activeProf.model
+                )
+                config = synced
+                AiConfigStore.save(context, synced)
+                usageStats = AiUsageStore.load(context, activeProf.providerId)
+            }
+        }
+    }
+
+    // 折叠面板控制：有 API Key 时默认收起保持全屏聊天清爽；未填 Key 时默认展开方便首次配置
+    var settingsExpanded by remember { mutableStateOf(config.apiKey.isBlank()) }
+    var settingsTab by remember { mutableIntStateOf(0) } // 0=秘钥与模型, 1=Token额度, 2=功能与按键
+
+    var inputText by remember { mutableStateOf("") }
+    var isSending by remember { mutableStateOf(false) }
+    var isListening by remember { mutableStateOf(false) }
+    var isSpeaking by remember { mutableStateOf(false) }
+    var continuousActive by remember { mutableStateOf(false) }
+    var consecutiveSilenceCount by remember { mutableIntStateOf(0) }
+    var voiceStatusHint by remember { mutableStateOf("待机中") }
+    var micGranted by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+    val speechAvailable = remember(context) {
+        runCatching { SpeechRecognizer.isRecognitionAvailable(context) }.getOrDefault(false)
+    }
+
+    var messages by remember {
+        mutableStateOf(
+            listOf(
+                AiChatMessage(
+                    id = 1L,
+                    isUser = false,
+                    content = "你好！我是 Binz AI 副驾助手。点上方「⚙ 设置」可管理多组秘钥与模型、查看 Token 额度或开关 AEC 回声消除与连续对话。"
+                )
+            )
+        )
+    }
+    val listState = rememberLazyListState()
+    var recognizerRef by remember { mutableStateOf<SpeechRecognizer?>(null) }
+    var listenSessionGen by remember { mutableIntStateOf(0) }
+    var permRetryUsed by remember { mutableStateOf(false) }
 
     fun applySavedProfile(p: AiSavedProfile) {
         val nextCfg = config.copy(
@@ -116,52 +184,28 @@ fun AiAssistantScreen(
         CockpitBannerBus.show("已切换配置：${p.name}（${p.provider.label}）")
     }
 
-    var inputText by remember { mutableStateOf("") }
-    var isSending by remember { mutableStateOf(false) }
-    var isListening by remember { mutableStateOf(false) }
-    var isSpeaking by remember { mutableStateOf(false) }
-    var continuousActive by remember { mutableStateOf(false) }
-    var consecutiveSilenceCount by remember { mutableIntStateOf(0) }
-    var voiceStatusHint by remember { mutableStateOf("待机中") }
-    var micGranted by remember {
-        mutableStateOf(
-            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        )
-    }
-    val speechAvailable = remember(context) { runCatching { SpeechRecognizer.isRecognitionAvailable(context) }.getOrDefault(false) }
-
-    var messages by remember {
-        mutableStateOf(
-            listOf(
-                AiChatMessage(
-                    id = 1L,
-                    isUser = false,
-                    content = "你好！我是 Binz AI 副驾助手，已内置 AEC 回声消除与连续对话模式。填好 DeepSeek / 豆包 API Key 后，按一下语音键或方向盘快捷键即可连续自然聊天、控车和导航。"
-                )
-            )
-        )
-    }
-    val listState = rememberLazyListState()
-    var recognizerRef by remember { mutableStateOf<SpeechRecognizer?>(null) }
-
     fun endContinuousSession(reason: String = "待机中") {
+        listenSessionGen++
         continuousActive = false
         consecutiveSilenceCount = 0
+        permRetryUsed = false
         isSpeaking = false
         isListening = false
         aecEngine.stopBargeInMonitor()
         aecEngine.exitCommunicationMode()
         onStopSpeaking()
-        runCatching {
-            recognizerRef?.stopListening()
-            recognizerRef?.cancel()
-            recognizerRef?.destroy()
-        }
+        val old = recognizerRef
         recognizerRef = null
+        runCatching {
+            old?.stopListening()
+            old?.cancel()
+            old?.destroy()
+        }
         voiceStatusHint = reason
     }
 
     lateinit var startVoiceInputNow: () -> Unit
+    lateinit var requestMicPermission: () -> Unit
 
     fun sendUserMessage(rawText: String, fromVoice: Boolean = false) {
         val text = rawText.trim()
@@ -193,15 +237,11 @@ fun AiAssistantScreen(
                 )
                 messages = messages + aiMsg
 
-                if (wantsStop) {
-                    continuousActive = false
-                }
+                if (wantsStop) continuousActive = false
 
                 if (config.autoSpeakReply) {
                     val useCommAec = config.aecEnabled && (continuousActive || fromVoice)
-                    if (useCommAec) {
-                        aecEngine.enterCommunicationMode()
-                    }
+                    if (useCommAec) aecEngine.enterCommunicationMode()
                     isSpeaking = true
                     voiceStatusHint = if (useCommAec && config.bargeInEnabled) {
                         "播报中（AEC 防回声 · 开口可打断）"
@@ -211,17 +251,18 @@ fun AiAssistantScreen(
 
                     val spokenOk = onSpeakTextWithCallback(reply.displayText, useCommAec) {
                         aecEngine.stopBargeInMonitor()
+                        aecEngine.exitCommunicationMode()
                         isSpeaking = false
                         if (continuousActive && config.continuousMode && !wantsStop) {
-                            voiceStatusHint = "消散余音，准备继续聆听..."
+                            voiceStatusHint = "播报完毕，准备继续聆听..."
                             scope.launch {
-                                delay(350L)
+                                // 先彻底退出通话模式并释放麦克风，避免 HyperOS/Android 拒绝系统语音识别录音
+                                delay(420L)
                                 if (continuousActive && !isSending && !isListening && !isSpeaking) {
                                     startVoiceInputNow()
                                 }
                             }
                         } else {
-                            aecEngine.exitCommunicationMode()
                             voiceStatusHint = if (wantsStop) "对话已结束" else "回复完成"
                         }
                     }
@@ -230,13 +271,13 @@ fun AiAssistantScreen(
                         aecEngine.startBargeInMonitor(enableAec = true) {
                             if (isSpeaking) {
                                 isSpeaking = false
+                                aecEngine.stopBargeInMonitor()
+                                aecEngine.exitCommunicationMode()
                                 onStopSpeaking()
                                 voiceStatusHint = "已打断播报，请说..."
                                 scope.launch {
-                                    delay(120L)
-                                    if (!isListening && !isSending) {
-                                        startVoiceInputNow()
-                                    }
+                                    delay(260L)
+                                    if (continuousActive && !isListening && !isSending) startVoiceInputNow()
                                 }
                             }
                         }
@@ -272,44 +313,66 @@ fun AiAssistantScreen(
     }
 
     startVoiceInputNow = {
-        if (!speechAvailable) {
+        val grantedNow = ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+        micGranted = grantedNow
+        if (!grantedNow) {
             continuousActive = false
+            aecEngine.stopBargeInMonitor()
             aecEngine.exitCommunicationMode()
-            voiceStatusHint = "当前设备未内置系统语音识别，请直接打字或用输入法语音"
+            voiceStatusHint = "缺少麦克风权限，请先授权"
+            requestMicPermission()
+        } else if (!speechAvailable) {
+            continuousActive = false
+            aecEngine.stopBargeInMonitor()
+            aecEngine.exitCommunicationMode()
+            voiceStatusHint = "未内置系统语音识别，请打字或用输入法语音"
             CockpitBannerBus.show("当前车机未内置系统语音识别引擎，请直接打字或使用输入法语音")
         } else {
+            val myGen = ++listenSessionGen
+            // 关键修复：启动系统 SpeechRecognizer 前必须释放 AudioRecord 并退出 MODE_IN_COMMUNICATION，
+            // 否则小米 HyperOS / Android 12+ 会拦截跨进程语音识别并返回 ERROR_INSUFFICIENT_PERMISSIONS(9) 无限闪烁！
             aecEngine.stopBargeInMonitor()
+            aecEngine.exitCommunicationMode()
             onStopSpeaking()
             isSpeaking = false
-            if (config.aecEnabled) {
-                aecEngine.enterCommunicationMode()
-            }
             runCatching {
-                recognizerRef?.destroy()
+                val old = recognizerRef
+                recognizerRef = null
+                old?.cancel()
+                old?.destroy()
                 val sr = SpeechRecognizer.createSpeechRecognizer(context)
                 sr.setRecognitionListener(object : RecognitionListener {
                     override fun onReadyForSpeech(params: Bundle?) {
+                        if (myGen != listenSessionGen) return
+                        permRetryUsed = false
                         isListening = true
                         voiceStatusHint = if (continuousActive) "连续对话聆听中，请说话..." else "正在聆听，请说话..."
                     }
                     override fun onBeginningOfSpeech() {
+                        if (myGen != listenSessionGen) return
                         voiceStatusHint = "已检测到说话..."
                     }
                     override fun onRmsChanged(rmsdB: Float) = Unit
                     override fun onBufferReceived(buffer: ByteArray?) = Unit
                     override fun onEndOfSpeech() {
+                        if (myGen != listenSessionGen) return
                         voiceStatusHint = "识别转换中..."
                     }
                     override fun onError(error: Int) {
+                        if (myGen != listenSessionGen) return
                         isListening = false
-                        val isSilentErr = error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+                        val isSilentErr = error == SpeechRecognizer.ERROR_NO_MATCH ||
+                            error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
                         if (continuousActive && config.continuousMode && isSilentErr) {
                             consecutiveSilenceCount++
-                            if (consecutiveSilenceCount < 2) {
+                            if (consecutiveSilenceCount < 3) {
                                 voiceStatusHint = "没听清，继续聆听中..."
                                 scope.launch {
-                                    delay(300L)
-                                    if (continuousActive && !isSending && !isListening && !isSpeaking) {
+                                    delay(450L)
+                                    if (myGen == listenSessionGen && continuousActive && !isSending && !isListening && !isSpeaking) {
                                         startVoiceInputNow()
                                     }
                                 }
@@ -319,19 +382,50 @@ fun AiAssistantScreen(
                                 return
                             }
                         }
+                        if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS && micGranted && !permRetryUsed) {
+                            // 刚退出通话模式麦克风可能尚未完全释放，退避重试一次
+                            permRetryUsed = true
+                            voiceStatusHint = "释放麦克风中，正在重试..."
+                            aecEngine.stopBargeInMonitor()
+                            aecEngine.exitCommunicationMode()
+                            scope.launch {
+                                delay(380L)
+                                if (myGen == listenSessionGen && continuousActive && !isSending && !isListening && !isSpeaking) {
+                                    startVoiceInputNow()
+                                }
+                            }
+                            return
+                        }
+                        if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY && continuousActive && !permRetryUsed) {
+                            permRetryUsed = true
+                            scope.launch {
+                                delay(450L)
+                                if (myGen == listenSessionGen && continuousActive && !isSending && !isListening && !isSpeaking) {
+                                    startVoiceInputNow()
+                                }
+                            }
+                            return
+                        }
                         val reason = when (error) {
                             SpeechRecognizer.ERROR_NO_MATCH -> "没听清，请再说一次"
                             SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "说话超时"
                             SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "语音识别网络异常"
-                            SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "缺少麦克风权限"
+                            SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS ->
+                                if (micGranted) "系统语音服务拦截/被占用，请检查系统语音识别权限"
+                                else "缺少麦克风权限"
+                            SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "语音服务繁忙，请稍后再试"
+                            SpeechRecognizer.ERROR_AUDIO -> "麦克风被占用，请重试"
                             else -> "语音识别中断 ($error)"
                         }
                         continuousActive = false
+                        permRetryUsed = false
                         aecEngine.exitCommunicationMode()
                         voiceStatusHint = reason
                     }
                     override fun onResults(results: Bundle?) {
+                        if (myGen != listenSessionGen) return
                         isListening = false
+                        permRetryUsed = false
                         val spoken = results
                             ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                             ?.firstOrNull()
@@ -342,10 +436,10 @@ fun AiAssistantScreen(
                             sendUserMessage(spoken, fromVoice = true)
                         } else if (continuousActive && config.continuousMode) {
                             consecutiveSilenceCount++
-                            if (consecutiveSilenceCount < 2) {
+                            if (consecutiveSilenceCount < 3) {
                                 scope.launch {
-                                    delay(260L)
-                                    if (continuousActive && !isSending && !isListening) startVoiceInputNow()
+                                    delay(360L)
+                                    if (myGen == listenSessionGen && continuousActive && !isSending && !isListening) startVoiceInputNow()
                                 }
                             } else {
                                 endContinuousSession("未检测到说话，已休眠")
@@ -356,6 +450,7 @@ fun AiAssistantScreen(
                         }
                     }
                     override fun onPartialResults(partialResults: Bundle?) {
+                        if (myGen != listenSessionGen) return
                         val partial = partialResults
                             ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                             ?.firstOrNull()
@@ -368,9 +463,11 @@ fun AiAssistantScreen(
                 recognizerRef = sr
                 val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.CHINA.toLanguageTag())
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, "zh-CN")
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                     putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
                 }
                 sr.startListening(intent)
                 isListening = true
@@ -394,14 +491,21 @@ fun AiAssistantScreen(
         }
     }
 
+    requestMicPermission = {
+        micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+    }
+
     fun toggleVoiceButton() {
         if (isListening || isSpeaking || continuousActive) {
-            // 若正在播报且开启了连续模式，直接打断播报并马上听下一句；否则结束会话
             if (isSpeaking && continuousActive) {
                 isSpeaking = false
                 aecEngine.stopBargeInMonitor()
+                aecEngine.exitCommunicationMode()
                 onStopSpeaking()
-                startVoiceInputNow()
+                scope.launch {
+                    delay(220L)
+                    if (continuousActive && !isListening && !isSending) startVoiceInputNow()
+                }
             } else {
                 endContinuousSession("已结束语音对话")
             }
@@ -416,7 +520,6 @@ fun AiAssistantScreen(
         }
     }
 
-    // 方向盘映射快捷键一键呼出 / 打断播报
     LaunchedEffect(voiceTriggerToken) {
         if (voiceTriggerToken > 0) {
             if (micGranted && speechAvailable) {
@@ -445,987 +548,758 @@ fun AiAssistantScreen(
         }
     }
 
-    val configPane: @Composable (Modifier) -> Unit = { mod ->
-        Column(
-            modifier = mod
-                .clip(RoundedCornerShape(20.dp))
-                .background(bgPanel)
-                .border(1.dp, border, RoundedCornerShape(20.dp))
-                .then(if (!isCompact) Modifier.verticalScroll(rememberScrollState()) else Modifier)
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+    // ── 主体布局：全宽聊天优先 + 底部可折叠配置抽屉（3 个清晰标签）──
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .clip(RoundedCornerShape(20.dp))
+            .background(bgPanel)
+            .border(1.dp, border, RoundedCornerShape(20.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        // 1. 顶部状态栏 + 展开/收起设置按钮
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    "AI 语音助手",
-                    color = textPrimary,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.ExtraBold
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                modifier = Modifier.weight(1f).padding(end = 6.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(9.dp)
+                        .clip(CircleShape)
+                        .background(
+                            when {
+                                isListening -> Color(0xFFEF4444)
+                                isSpeaking -> Color(0xFF22C55E)
+                                isSending -> Color(0xFFF59E0B)
+                                config.apiKey.isNotBlank() -> Color(0xFF22C55E)
+                                else -> textSecondary.copy(alpha = 0.5f)
+                            }
+                        )
                 )
+                val activeProfile = savedProfiles.firstOrNull { it.id == activeProfileId }
+                val activeProfileDirty = activeProfile != null && (
+                    config.providerId != activeProfile.providerId ||
+                        config.apiKey.trim() != activeProfile.apiKey.trim() ||
+                        config.endpointUrl.trim() != activeProfile.endpointUrl.trim() ||
+                        config.model.trim() != activeProfile.model.trim()
+                    )
+                val headerLabel = when {
+                    activeProfile != null && activeProfileDirty -> "${activeProfile.name}(未保存)"
+                    activeProfile != null -> activeProfile.name
+                    else -> config.provider.label
+                }
                 Text(
-                    "支持 DeepSeek / 豆包方舟 / 通义千问，内置 AEC 回声消除与连续自然对话",
-                    color = textSecondary,
-                    fontSize = 10.5.sp
+                    "$headerLabel · $voiceStatusHint",
+                    color = textPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(if (settingsExpanded) accent else accentSoft)
+                        .border(1.dp, accent.copy(alpha = 0.5f), RoundedCornerShape(999.dp))
+                        .bubbleClickable { settingsExpanded = !settingsExpanded }
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        if (settingsExpanded) "收起设置 ▲" else "⚙ 设置 ▼",
+                        color = if (settingsExpanded) Color.White else accent,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(bgCard)
+                        .border(1.dp, border, RoundedCornerShape(999.dp))
+                        .bubbleClickable { endContinuousSession("已静音待机") }
+                        .padding(horizontal = 9.dp, vertical = 4.dp)
+                ) {
+                    Text("停止", color = textSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(bgCard)
+                        .border(1.dp, border, RoundedCornerShape(999.dp))
+                        .bubbleClickable {
+                            messages = listOf(
+                                AiChatMessage(
+                                    id = System.currentTimeMillis(),
+                                    isUser = false,
+                                    content = "对话已清空，随时可以开启连续语音对话或打字找我。"
+                                )
+                            )
+                        }
+                        .padding(horizontal = 9.dp, vertical = 4.dp)
+                ) {
+                    Text("清空", color = textSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
 
-            // 运行状态胶囊（含 AEC 硬件回声消除实时状态）
+        // 2. 聊天框上方：已保存配置一键切换条
+        if (savedProfiles.isNotEmpty()) {
             Row(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                val keyReady = config.apiKey.isNotBlank()
-                AiStatusPill(
-                    label = if (keyReady) "API Key 已填" else "未填 API Key",
-                    ok = keyReady
-                )
-                AiStatusPill(
-                    label = if (micGranted) "麦克风已授权" else "点此授权麦克风",
-                    ok = micGranted,
-                    onClick = if (!micGranted) { { micPermLauncher.launch(Manifest.permission.RECORD_AUDIO) } } else null
-                )
-                AiStatusPill(
-                    label = aecEngine.statusLabel(),
-                    ok = config.aecEnabled && aecEngine.aecHardwareAvailable
-                )
-                AiStatusPill(
-                    label = if (speechAvailable) "语音识别就绪" else "仅文本/输入法语音",
-                    ok = speechAvailable
-                )
+                Text("切换:", color = textSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                savedProfiles.forEach { prof ->
+                    val isActive = prof.id == activeProfileId
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(if (isActive) accent else bgCard)
+                            .border(1.dp, if (isActive) accent else border, RoundedCornerShape(999.dp))
+                            .bubbleClickable { applySavedProfile(prof) }
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Text(
+                            text = prof.name,
+                            color = if (isActive) Color.White else textPrimary,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        Text(
+                            text = "×",
+                            color = if (isActive) Color.White.copy(alpha = 0.8f) else textSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.clickable {
+                                val wasActive = prof.id == activeProfileId
+                                savedProfiles = AiProfileStore.removeProfile(context, prof.id)
+                                val nextId = AiProfileStore.getActiveId(context)
+                                activeProfileId = nextId
+                                if (wasActive) {
+                                    val nextProf = savedProfiles.firstOrNull { it.id == nextId }
+                                    if (nextProf != null) {
+                                        applySavedProfile(nextProf)
+                                    }
+                                }
+                                CockpitBannerBus.show("已删除配置「${prof.name}」")
+                            }
+                        )
+                    }
+                }
             }
+        }
 
-            // 服务商切换卡片
+        // 3. 可折叠设置抽屉（点顶部「⚙ 设置」平滑展开/收起，分 3 个简洁标签）
+        AnimatedVisibility(
+            visible = settingsExpanded,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut()
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(max = 260.dp)
                     .clip(RoundedCornerShape(14.dp))
                     .background(bgCard)
                     .border(1.dp, border, RoundedCornerShape(14.dp))
                     .padding(10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text("模型服务商与凭据", color = textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    AiProvider.values().forEach { p ->
-                        val active = config.provider == p
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(if (active) accent else bgPanel)
-                                .border(1.dp, if (active) accent else border, RoundedCornerShape(999.dp))
-                                .bubbleClickable {
-                                    config = AiConfigStore.switchProvider(context, p)
-                                    showAdvancedUrl = p == AiProvider.CUSTOM
-                                }
-                                .padding(horizontal = 11.dp, vertical = 5.dp)
-                        ) {
-                            Text(
-                                p.label,
-                                color = if (active) Color.White else textPrimary,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                }
-
-                Text("API Key（各平台独立保存）", color = textSecondary, fontSize = 10.sp)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(bgPanel)
-                        .border(1.dp, border, RoundedCornerShape(10.dp))
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    BasicTextField(
-                        value = config.apiKey,
-                        onValueChange = { v ->
-                            config = config.copy(apiKey = v)
-                            AiConfigStore.save(context, config)
-                        },
-                        singleLine = true,
-                        visualTransformation = if (showKeyPlain) VisualTransformation.None else PasswordVisualTransformation(),
-                        textStyle = TextStyle(color = textPrimary, fontSize = 11.5.sp),
-                        cursorBrush = SolidColor(accent),
-                        modifier = Modifier.weight(1f),
-                        decorationBox = { inner ->
-                            if (config.apiKey.isEmpty()) {
-                                Text(config.provider.keyHint, color = textSecondary.copy(alpha = 0.7f), fontSize = 10.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            inner()
-                        }
-                    )
-                    Text(
-                        if (showKeyPlain) "隐藏" else "显示",
-                        color = accent,
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier
-                            .padding(start = 8.dp)
-                            .clickable { showKeyPlain = !showKeyPlain }
-                    )
-                }
-
+                // 3 个子标签页切换
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("快捷选择模型（点一下即用）", color = textSecondary, fontSize = 10.sp)
-                    Text(
-                        if (showAddModelRow) "取消添加" else "+ 永久添加模型",
-                        color = accent,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.clickable { showAddModelRow = !showAddModelRow }
-                    )
-                }
-                val allModels = remember(config.providerId, customModels) {
-                    AiModelPresets.builtInFor(config.provider) + customModels
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    allModels.forEach { preset ->
-                        val isCur = config.model.trim() == preset.modelId
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(if (isCur) accentSoft else bgPanel)
-                                .border(1.dp, if (isCur) accent else border, RoundedCornerShape(999.dp))
-                                .bubbleClickable {
-                                    config = config.copy(model = preset.modelId)
-                                    AiConfigStore.save(context, config)
-                                }
-                                .padding(horizontal = 9.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Text(
-                                preset.label,
-                                color = if (isCur) accent else textPrimary,
-                                fontSize = 10.sp,
-                                fontWeight = if (isCur) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                            if (preset.isCustom) {
-                                Text(
-                                    "×",
-                                    color = textSecondary,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.clickable {
-                                        customModels = AiConfigStore.removeCustomModel(context, config.providerId, preset.modelId)
-                                    }
-                                )
-                            }
-                        }
-                    }
-                }
-                if (showAddModelRow) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(bgPanel)
-                            .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
-                            .padding(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                modifier = Modifier
-                                    .weight(1.3f)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(bgCard)
-                                    .border(1.dp, border, RoundedCornerShape(8.dp))
-                                    .padding(horizontal = 8.dp, vertical = 6.dp)
-                            ) {
-                                BasicTextField(
-                                    value = newModelId,
-                                    onValueChange = { newModelId = it },
-                                    singleLine = true,
-                                    textStyle = TextStyle(color = textPrimary, fontSize = 10.5.sp),
-                                    cursorBrush = SolidColor(accent),
-                                    modifier = Modifier.fillMaxWidth(),
-                                    decorationBox = { inner ->
-                                        if (newModelId.isEmpty()) Text("Model ID / ep-xxx", color = textSecondary.copy(alpha = 0.7f), fontSize = 10.sp, maxLines = 1)
-                                        inner()
-                                    }
-                                )
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(bgCard)
-                                    .border(1.dp, border, RoundedCornerShape(8.dp))
-                                    .padding(horizontal = 8.dp, vertical = 6.dp)
-                            ) {
-                                BasicTextField(
-                                    value = newModelLabel,
-                                    onValueChange = { newModelLabel = it },
-                                    singleLine = true,
-                                    textStyle = TextStyle(color = textPrimary, fontSize = 10.5.sp),
-                                    cursorBrush = SolidColor(accent),
-                                    modifier = Modifier.fillMaxWidth(),
-                                    decorationBox = { inner ->
-                                        if (newModelLabel.isEmpty()) Text("备注名(可选)", color = textSecondary.copy(alpha = 0.7f), fontSize = 10.sp, maxLines = 1)
-                                        inner()
-                                    }
-                                )
-                            }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("秘钥与模型", "Token 额度", "功能与按键").forEachIndexed { idx, label ->
+                            val sel = settingsTab == idx
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(999.dp))
-                                    .background(accent)
-                                    .bubbleClickable {
-                                        val cleanId = newModelId.trim()
-                                        if (cleanId.isNotBlank()) {
-                                            customModels = AiConfigStore.addCustomModel(context, config.providerId, cleanId, newModelLabel)
-                                            config = config.copy(model = cleanId)
-                                            AiConfigStore.save(context, config)
-                                            newModelId = ""
-                                            newModelLabel = ""
-                                            showAddModelRow = false
-                                            CockpitBannerBus.show("已永久添加并切换模型：$cleanId")
-                                        }
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    .background(if (sel) accent else bgPanel)
+                                    .border(1.dp, if (sel) accent else border, RoundedCornerShape(999.dp))
+                                    .bubbleClickable { settingsTab = idx }
+                                    .padding(horizontal = 11.dp, vertical = 4.dp)
                             ) {
-                                Text("保存", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                Text(
+                                    label,
+                                    color = if (sel) Color.White else textPrimary,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
                             }
                         }
                     }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                    // 迷你状态灯
+                    val keyReady = config.apiKey.isNotBlank()
                     Text(
-                        if (config.provider == AiProvider.DOUBAO) "当前 Model ID / 接入点 (ep-xxx)" else "当前模型名称",
-                        color = textSecondary,
-                        fontSize = 10.sp
-                    )
-                    Text(
-                        if (showAdvancedUrl) "收起接口地址" else "自定义接口地址",
-                        color = accent,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.clickable { showAdvancedUrl = !showAdvancedUrl }
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(bgPanel)
-                        .border(1.dp, border, RoundedCornerShape(10.dp))
-                        .padding(horizontal = 10.dp, vertical = 8.dp)
-                ) {
-                    BasicTextField(
-                        value = config.model,
-                        onValueChange = { v ->
-                            config = config.copy(model = v)
-                            AiConfigStore.save(context, config)
-                        },
-                        singleLine = true,
-                        textStyle = TextStyle(color = textPrimary, fontSize = 11.5.sp),
-                        cursorBrush = SolidColor(accent),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-
-                if (showAdvancedUrl) {
-                    Text("接口 URL（OpenAI 兼容格式）", color = textSecondary, fontSize = 10.sp)
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(bgPanel)
-                            .border(1.dp, border, RoundedCornerShape(10.dp))
-                            .padding(horizontal = 10.dp, vertical = 8.dp)
-                    ) {
-                        BasicTextField(
-                            value = config.endpointUrl,
-                            onValueChange = { v ->
-                                config = config.copy(endpointUrl = v)
-                                AiConfigStore.save(context, config)
-                            },
-                            singleLine = true,
-                            textStyle = TextStyle(color = textPrimary, fontSize = 11.sp),
-                            cursorBrush = SolidColor(accent),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                }
-                // 保存当前秘钥+模型为独立预设（可存多组，在聊天框上方一键切换）
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(bgPanel)
-                            .border(1.dp, border, RoundedCornerShape(10.dp))
-                            .padding(horizontal = 10.dp, vertical = 7.dp)
-                    ) {
-                        BasicTextField(
-                            value = profileNameInput,
-                            onValueChange = { profileNameInput = it },
-                            singleLine = true,
-                            textStyle = TextStyle(color = textPrimary, fontSize = 11.sp),
-                            cursorBrush = SolidColor(accent),
-                            modifier = Modifier.fillMaxWidth(),
-                            decorationBox = { inner ->
-                                if (profileNameInput.isEmpty()) {
-                                    Text(
-                                        "给这套配置起个名（如：豆包主力 / DeepSeek）",
-                                        color = textSecondary.copy(alpha = 0.7f),
-                                        fontSize = 10.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                inner()
-                            }
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(if (config.apiKey.isNotBlank()) Color(0xFF22C55E) else border)
-                            .bubbleClickable {
-                                if (config.apiKey.isBlank()) {
-                                    CockpitBannerBus.show("请先填入 API Key 再保存配置")
-                                } else {
-                                    val (savedItem, all) = AiProfileStore.saveProfile(context, profileNameInput, config)
-                                    savedProfiles = all
-                                    activeProfileId = savedItem.id
-                                    profileNameInput = ""
-                                    CockpitBannerBus.show("已保存配置「${savedItem.name}」，可在聊天框上方一键切换")
-                                }
-                            }
-                            .padding(horizontal = 12.dp, vertical = 7.dp)
-                    ) {
-                        Text("保存配置", color = Color.White, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
-                    }
-                }
-            }
-
-            // Token 用量与剩余额度看板
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(bgCard)
-                    .border(1.dp, border, RoundedCornerShape(14.dp))
-                    .padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(7.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Token 用量与剩余额度", color = textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (config.provider == AiProvider.DEEPSEEK) {
-                            Text(
-                                if (balanceLoading) "查询中..." else "查官方余额",
-                                color = accent,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.clickable(enabled = !balanceLoading) {
-                                    balanceLoading = true
-                                    scope.launch {
-                                        val balRes = AiAssistantClient.fetchDeepSeekBalance(config.apiKey)
-                                        balanceLoading = false
-                                        balRes.onSuccess { balText ->
-                                            usageStats = AiUsageStore.setOfficialBalance(context, config.providerId, balText)
-                                            CockpitBannerBus.show(balText)
-                                        }.onFailure { err ->
-                                            CockpitBannerBus.show(err.message ?: "余额查询失败")
-                                        }
-                                    }
-                                }
-                            )
-                        }
-                        Text(
-                            if (showQuotaEditor) "收起" else "设额度",
-                            color = accent,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.clickable { showQuotaEditor = !showQuotaEditor }
-                        )
-                        Text(
-                            "重置",
-                            color = textSecondary,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.clickable {
-                                usageStats = AiUsageStore.reset(context, config.providerId)
-                                CockpitBannerBus.show("已重置 ${config.provider.label} 用量统计")
-                            }
-                        )
-                    }
-                }
-
-                // 剩余进度条
-                val remWan = String.format(Locale.US, "%.2f万", usageStats.remainingTokens / 10000.0)
-                val totWan = String.format(Locale.US, "%.0f万", usageStats.quotaTotalTokens / 10000.0)
-                val remainPct = ((1f - usageStats.usedPercent) * 100f).toInt().coerceIn(0, 100)
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(7.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(bgPanel)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth((1f - usageStats.usedPercent).coerceIn(0.02f, 1f))
-                            .fillMaxHeight()
-                            .clip(RoundedCornerShape(50))
-                            .background(if (remainPct <= 15) Color(0xFFEF4444) else if (remainPct <= 35) Color(0xFFF59E0B) else Color(0xFF22C55E))
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        if (usageStats.officialBalanceText.isNotBlank() && config.provider == AiProvider.DEEPSEEK) {
-                            usageStats.officialBalanceText
-                        } else {
-                            "估算剩余 $remWan / $totWan ($remainPct%)"
-                        },
-                        color = textPrimary,
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                    Text(
-                        "预估约 ¥${String.format(Locale.US, "%.4f", usageStats.estimateCostYuan(config.provider))}",
-                        color = accent,
-                        fontSize = 10.sp,
+                        text = if (keyReady && aecEngine.aecHardwareAvailable) "● AEC就绪" else if (keyReady) "● 已填Key" else "○ 待填Key",
+                        color = if (keyReady) Color(0xFF16A34A) else Color(0xFFD97706),
+                        fontSize = 9.5.sp,
                         fontWeight = FontWeight.Bold
                     )
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text("上轮 ${usageStats.lastTurnTokens}", color = textSecondary, fontSize = 9.5.sp)
-                    Text("今日 ${usageStats.todayTokens}", color = textSecondary, fontSize = 9.5.sp)
-                    Text("累计 ${usageStats.totalTokens}", color = textSecondary, fontSize = 9.5.sp)
-                    Text("缓存 ${usageStats.cachedTokens}", color = textSecondary, fontSize = 9.5.sp)
-                    Text("${usageStats.requestCount}次", color = textSecondary, fontSize = 9.5.sp)
-                }
-
-                if (showQuotaEditor) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("总额度:", color = textSecondary, fontSize = 9.5.sp)
-                        listOf(
-                            500_000L to "50万",
-                            1_000_000L to "100万",
-                            2_000_000L to "200万",
-                            5_000_000L to "500万",
-                            10_000_000L to "1000万"
-                        ).forEach { (q, lbl) ->
-                            val isCurQ = usageStats.quotaTotalTokens == q
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(if (isCurQ) accent else bgPanel)
-                                    .border(1.dp, if (isCurQ) accent else border, RoundedCornerShape(999.dp))
-                                    .bubbleClickable {
-                                        usageStats = AiUsageStore.setQuota(context, config.providerId, q)
-                                    }
-                                    .padding(horizontal = 8.dp, vertical = 3.dp)
-                            ) {
-                                Text(lbl, color = if (isCurQ) Color.White else textPrimary, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
-                }
-
-                // 官方控制台一键查看入口
-                val consoleUrl = when (config.provider) {
-                    AiProvider.DOUBAO -> "https://console.volcengine.com/ark"
-                    AiProvider.DEEPSEEK -> "https://platform.deepseek.com/usage"
-                    AiProvider.QWEN -> "https://bailian.console.aliyun.com/"
-                    AiProvider.CUSTOM -> ""
-                }
-                if (consoleUrl.isNotBlank()) {
-                    Text(
-                        text = if (config.provider == AiProvider.DEEPSEEK) "打开官方控制台核对账单 →" else "说明：${config.provider.label} 不开放余额查询接口，点此打开官方控制台 →",
-                        color = textSecondary,
-                        fontSize = 9.sp,
-                        modifier = Modifier.clickable {
-                            runCatching {
-                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(consoleUrl)).apply {
-                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                }
-                                context.startActivity(intent)
-                            }
-                        }
-                    )
-                }
-            }
-
-            // 回声消除与连续对话设置
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(bgCard)
-                    .border(1.dp, border, RoundedCornerShape(14.dp))
-                    .padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
-                Text("回声消除与连续对话", color = textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                AiToggleRow(
-                    title = "连续自然对话",
-                    subtitle = "AI 播完自动停顿 0.35s 续听，说“退下/再见”结束",
-                    checked = config.continuousMode,
-                    textPrimary = textPrimary,
-                    textSecondary = textSecondary
-                ) { checked ->
-                    config = config.copy(continuousMode = checked)
-                    AiConfigStore.save(context, config)
-                }
-                AiToggleRow(
-                    title = "硬件 AEC 回声消除",
-                    subtitle = "启用通话声道 + DSP 抵消车内多喇叭回声",
-                    checked = config.aecEnabled,
-                    textPrimary = textPrimary,
-                    textSecondary = textSecondary
-                ) { checked ->
-                    config = config.copy(aecEnabled = checked)
-                    AiConfigStore.save(context, config)
-                }
-                AiToggleRow(
-                    title = "极速秒回（关闭深度思考）",
-                    subtitle = "豆包 Seed-2.2 推荐开启，响应更快更省钱",
-                    checked = config.fastNoThinking,
-                    textPrimary = textPrimary,
-                    textSecondary = textSecondary
-                ) { checked ->
-                    config = config.copy(fastNoThinking = checked)
-                    AiConfigStore.save(context, config)
-                }
-                AiToggleRow(
-                    title = "播报中开口随时打断",
-                    subtitle = "AI 说话时直接大声开口可立即静音并听你说",
-                    checked = config.bargeInEnabled,
-                    textPrimary = textPrimary,
-                    textSecondary = textSecondary
-                ) { checked ->
-                    config = config.copy(bargeInEnabled = checked)
-                    AiConfigStore.save(context, config)
-                }
-                AiToggleRow(
-                    title = "自动语音朗读 AI 回复",
-                    subtitle = "手机端走系统 TTS，车机端走车载语音",
-                    checked = config.autoSpeakReply,
-                    textPrimary = textPrimary,
-                    textSecondary = textSecondary
-                ) { checked ->
-                    config = config.copy(autoSpeakReply = checked)
-                    AiConfigStore.save(context, config)
-                }
-                AiToggleRow(
-                    title = "允许 AI 控制车辆与导航",
-                    subtitle = "空调、座椅通风加热、副驾屏、仪表投射、高德导航",
-                    checked = config.carControlEnabled,
-                    textPrimary = textPrimary,
-                    textSecondary = textSecondary
-                ) { checked ->
-                    config = config.copy(carControlEnabled = checked)
-                    AiConfigStore.save(context, config)
-                }
-
-                Text("补充提示词 / 人设（可选）", color = textSecondary, fontSize = 10.sp)
-                Box(
+                // 标签页内容（独立单一纵向滚动容器，绝无嵌套冲突）
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(bgPanel)
-                        .border(1.dp, border, RoundedCornerShape(10.dp))
-                        .padding(horizontal = 10.dp, vertical = 7.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
-                    BasicTextField(
-                        value = config.customPrompt,
-                        onValueChange = { v ->
-                            config = config.copy(customPrompt = v)
-                            AiConfigStore.save(context, config)
-                        },
-                        maxLines = 2,
-                        textStyle = TextStyle(color = textPrimary, fontSize = 11.sp),
-                        cursorBrush = SolidColor(accent),
-                        modifier = Modifier.fillMaxWidth(),
-                        decorationBox = { inner ->
-                            if (config.customPrompt.isEmpty()) {
-                                Text("例如：语气风趣简洁，像老朋友一样聊天", color = textSecondary.copy(alpha = 0.7f), fontSize = 10.sp)
-                            }
-                            inner()
-                        }
-                    )
-                }
-            }
-
-            // 方向盘快捷键绑定入口
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(accentSoft)
-                    .border(1.dp, accent.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
-                    .bubbleClickable { onJumpKeyMapping() }
-                    .padding(horizontal = 12.dp, vertical = 9.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("绑定方向盘快捷键一键唤醒", color = accent, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                    Text("在「系统设置 → 方向盘按键映射」选择「唤醒 AI 语音助手」", color = textSecondary, fontSize = 9.5.sp)
-                }
-                Text("去设置 →", color = accent, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
-            }
-        }
-    }
-
-    val chatPane: @Composable (Modifier) -> Unit = { mod ->
-        Column(
-            modifier = mod
-                .clip(RoundedCornerShape(20.dp))
-                .background(bgPanel)
-                .border(1.dp, border, RoundedCornerShape(20.dp))
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            // 对话标题栏
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(9.dp)
-                            .clip(CircleShape)
-                            .background(
-                                when {
-                                    isListening -> Color(0xFFEF4444)
-                                    isSpeaking -> Color(0xFF22C55E)
-                                    isSending -> Color(0xFFF59E0B)
-                                    config.apiKey.isNotBlank() -> Color(0xFF22C55E)
-                                    else -> textSecondary.copy(alpha = 0.5f)
+                    when (settingsTab) {
+                        0 -> {
+                            // 秘钥与模型
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                AiProvider.values().forEach { p ->
+                                    val active = config.provider == p
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(if (active) accent else bgPanel)
+                                            .border(1.dp, if (active) accent else border, RoundedCornerShape(999.dp))
+                                            .bubbleClickable {
+                                                config = AiConfigStore.switchProvider(context, p)
+                                                showAdvancedUrl = p == AiProvider.CUSTOM
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                                    ) {
+                                        Text(
+                                            p.label,
+                                            color = if (active) Color.White else textPrimary,
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
                                 }
-                            )
-                    )
-                    Text(
-                        "${config.provider.label} · $voiceStatusHint",
-                        color = textPrimary,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(bgCard)
-                            .border(1.dp, border, RoundedCornerShape(999.dp))
-                            .bubbleClickable { endContinuousSession("已静音待机") }
-                            .padding(horizontal = 9.dp, vertical = 4.dp)
-                    ) {
-                        Text("停止", color = textSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                    }
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(bgCard)
-                            .border(1.dp, border, RoundedCornerShape(999.dp))
-                            .bubbleClickable {
-                                messages = listOf(
-                                    AiChatMessage(
-                                        id = System.currentTimeMillis(),
-                                        isUser = false,
-                                        content = "对话已清空，随时可以开启连续语音对话或打字找我。"
-                                    )
+                            }
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(bgPanel)
+                                    .border(1.dp, border, RoundedCornerShape(10.dp))
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                BasicTextField(
+                                    value = config.apiKey,
+                                    onValueChange = { v ->
+                                        config = config.copy(apiKey = v)
+                                        AiConfigStore.save(context, config)
+                                    },
+                                    singleLine = true,
+                                    visualTransformation = if (showKeyPlain) VisualTransformation.None else PasswordVisualTransformation(),
+                                    textStyle = TextStyle(color = textPrimary, fontSize = 11.5.sp),
+                                    cursorBrush = SolidColor(accent),
+                                    modifier = Modifier.weight(1f),
+                                    decorationBox = { inner ->
+                                        if (config.apiKey.isEmpty()) {
+                                            Text(config.provider.keyHint, color = textSecondary.copy(alpha = 0.7f), fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                        inner()
+                                    }
+                                )
+                                Text(
+                                    if (showKeyPlain) "隐藏" else "显示",
+                                    color = accent,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(start = 8.dp).clickable { showKeyPlain = !showKeyPlain }
                                 )
                             }
-                            .padding(horizontal = 9.dp, vertical = 4.dp)
-                    ) {
-                        Text("清空", color = textSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
 
-            // 已保存配置快捷切换栏（聊天框上方一键切换不同秘钥/模型）
-            if (savedProfiles.isNotEmpty()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("配置:", color = textSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                    savedProfiles.forEach { prof ->
-                        val isActive = prof.id == activeProfileId && config.apiKey.trim() == prof.apiKey.trim() && config.model.trim() == prof.model.trim()
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(if (isActive) accent else bgCard)
-                                .border(1.dp, if (isActive) accent else border, RoundedCornerShape(999.dp))
-                                .bubbleClickable { applySavedProfile(prof) }
-                                .padding(horizontal = 10.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Text(
-                                text = prof.name,
-                                color = if (isActive) Color.White else textPrimary,
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                            Text(
-                                text = "×",
-                                color = if (isActive) Color.White.copy(alpha = 0.8f) else textSecondary,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.clickable {
-                                    savedProfiles = AiProfileStore.removeProfile(context, prof.id)
-                                    activeProfileId = AiProfileStore.getActiveId(context)
-                                    CockpitBannerBus.show("已删除配置「${prof.name}」")
-                                }
-                            )
-                        }
-                    }
-                }
-            }
-
-            // 聊天记录区
-            LazyColumn(
-                state = listState,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(bgCard.copy(alpha = 0.55f))
-                    .border(1.dp, border.copy(alpha = 0.7f), RoundedCornerShape(14.dp))
-                    .padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(messages, key = { it.id }) { msg ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = if (msg.isUser) Arrangement.End else Arrangement.Start
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .widthIn(max = 420.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(if (msg.isUser) accent else bgPanel)
-                                .border(
-                                    1.dp,
-                                    if (msg.isUser) accent else border,
-                                    RoundedCornerShape(14.dp)
-                                )
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Text(
-                                text = msg.content,
-                                color = if (msg.isUser) Color.White else textPrimary,
-                                fontSize = 12.5.sp,
-                                lineHeight = 18.sp
-                            )
-                            if (!msg.actionNote.isNullOrBlank()) {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(Color(0x2222C55E))
-                                        .border(1.dp, Color(0x6622C55E), RoundedCornerShape(8.dp))
-                                        .padding(horizontal = 8.dp, vertical = 3.dp)
-                                ) {
-                                    Text(
-                                        "⚡ ${msg.actionNote}",
-                                        color = Color(0xFF16A34A),
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                            }
+                            // 快捷模型选择 + 永久添加
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    msg.timeText,
-                                    color = if (msg.isUser) Color.White.copy(alpha = 0.7f) else textSecondary.copy(alpha = 0.7f),
-                                    fontSize = 9.sp
-                                )
-                                if (!msg.isUser) {
+                                Text("快捷选模型", color = textSecondary, fontSize = 10.sp)
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     Text(
-                                        "🔊 朗读",
+                                        if (showAddModelRow) "取消添加" else "+ 永久添加模型",
                                         color = accent,
-                                        fontSize = 9.5.sp,
+                                        fontSize = 10.sp,
                                         fontWeight = FontWeight.Bold,
-                                        modifier = Modifier
-                                            .padding(start = 10.dp)
-                                            .clickable { onSpeakTextWithCallback(msg.content, false, null) }
+                                        modifier = Modifier.clickable { showAddModelRow = !showAddModelRow }
+                                    )
+                                    Text(
+                                        if (showAdvancedUrl) "收起地址" else "改接口地址",
+                                        color = textSecondary,
+                                        fontSize = 10.sp,
+                                        modifier = Modifier.clickable { showAdvancedUrl = !showAdvancedUrl }
                                     )
                                 }
                             }
+                            val allModels = remember(config.providerId, customModels) {
+                                AiModelPresets.builtInFor(config.provider) + customModels
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                allModels.forEach { preset ->
+                                    val isCur = config.model.trim() == preset.modelId
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(if (isCur) accentSoft else bgPanel)
+                                            .border(1.dp, if (isCur) accent else border, RoundedCornerShape(999.dp))
+                                            .bubbleClickable {
+                                                config = config.copy(model = preset.modelId)
+                                                AiConfigStore.save(context, config)
+                                            }
+                                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(
+                                            preset.label,
+                                            color = if (isCur) accent else textPrimary,
+                                            fontSize = 10.sp,
+                                            fontWeight = if (isCur) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                        if (preset.isCustom) {
+                                            Text(
+                                                "×",
+                                                color = textSecondary,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.clickable {
+                                                    customModels = AiConfigStore.removeCustomModel(context, config.providerId, preset.modelId)
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (showAddModelRow) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Box(
+                                        modifier = Modifier.weight(1.3f).clip(RoundedCornerShape(8.dp)).background(bgPanel).border(1.dp, border, RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 6.dp)
+                                    ) {
+                                        BasicTextField(
+                                            value = newModelId,
+                                            onValueChange = { newModelId = it },
+                                            singleLine = true,
+                                            textStyle = TextStyle(color = textPrimary, fontSize = 10.5.sp),
+                                            cursorBrush = SolidColor(accent),
+                                            modifier = Modifier.fillMaxWidth(),
+                                            decorationBox = { inner ->
+                                                if (newModelId.isEmpty()) Text("Model ID / ep-xxx", color = textSecondary.copy(alpha = 0.7f), fontSize = 10.sp, maxLines = 1)
+                                                inner()
+                                            }
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).background(bgPanel).border(1.dp, border, RoundedCornerShape(8.dp)).padding(horizontal = 8.dp, vertical = 6.dp)
+                                    ) {
+                                        BasicTextField(
+                                            value = newModelLabel,
+                                            onValueChange = { newModelLabel = it },
+                                            singleLine = true,
+                                            textStyle = TextStyle(color = textPrimary, fontSize = 10.5.sp),
+                                            cursorBrush = SolidColor(accent),
+                                            modifier = Modifier.fillMaxWidth(),
+                                            decorationBox = { inner ->
+                                                if (newModelLabel.isEmpty()) Text("备注名(可选)", color = textSecondary.copy(alpha = 0.7f), fontSize = 10.sp, maxLines = 1)
+                                                inner()
+                                            }
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier.clip(RoundedCornerShape(999.dp)).background(accent).bubbleClickable {
+                                            val cleanId = newModelId.trim()
+                                            if (cleanId.isNotBlank()) {
+                                                customModels = AiConfigStore.addCustomModel(context, config.providerId, cleanId, newModelLabel)
+                                                config = config.copy(model = cleanId)
+                                                AiConfigStore.save(context, config)
+                                                newModelId = ""
+                                                newModelLabel = ""
+                                                showAddModelRow = false
+                                                CockpitBannerBus.show("已永久添加模型：$cleanId")
+                                            }
+                                        }.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    ) {
+                                        Text("添加", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+
+                            if (showAdvancedUrl) {
+                                Box(
+                                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(bgPanel).border(1.dp, border, RoundedCornerShape(8.dp)).padding(horizontal = 9.dp, vertical = 6.dp)
+                                ) {
+                                    BasicTextField(
+                                        value = config.endpointUrl,
+                                        onValueChange = { v ->
+                                            config = config.copy(endpointUrl = v)
+                                            AiConfigStore.save(context, config)
+                                        },
+                                        singleLine = true,
+                                        textStyle = TextStyle(color = textPrimary, fontSize = 10.5.sp),
+                                        cursorBrush = SolidColor(accent),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            }
+
+                            // 保存当前配置为独立预设（聊天框上方一键切换）
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    modifier = Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).background(bgPanel).border(1.dp, border, RoundedCornerShape(10.dp)).padding(horizontal = 10.dp, vertical = 7.dp)
+                                ) {
+                                    BasicTextField(
+                                        value = profileNameInput,
+                                        onValueChange = { profileNameInput = it },
+                                        singleLine = true,
+                                        textStyle = TextStyle(color = textPrimary, fontSize = 11.sp),
+                                        cursorBrush = SolidColor(accent),
+                                        modifier = Modifier.fillMaxWidth(),
+                                        decorationBox = { inner ->
+                                            if (profileNameInput.isEmpty()) {
+                                                Text("给配置起个名保存（如：豆包主力 / DeepSeek）", color = textSecondary.copy(alpha = 0.7f), fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            }
+                                            inner()
+                                        }
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier.clip(RoundedCornerShape(999.dp)).background(if (config.apiKey.isNotBlank()) Color(0xFF22C55E) else border).bubbleClickable {
+                                        if (config.apiKey.isBlank()) {
+                                            CockpitBannerBus.show("请先填入 API Key 再保存配置")
+                                        } else {
+                                            val (savedItem, all) = AiProfileStore.saveProfile(context, profileNameInput, config)
+                                            savedProfiles = all
+                                            activeProfileId = savedItem.id
+                                            AiConfigStore.save(context, config)
+                                            profileNameInput = ""
+                                            settingsExpanded = false
+                                            CockpitBannerBus.show("已保存并切换至「${savedItem.name}」")
+                                        }
+                                    }.padding(horizontal = 12.dp, vertical = 7.dp)
+                                ) {
+                                    Text("保存并收起", color = Color.White, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                }
+                            }
+                        }
+
+                        1 -> {
+                            // Token 额度看板
+                            val remWan = String.format(Locale.US, "%.2f万", usageStats.remainingTokens / 10000.0)
+                            val totWan = String.format(Locale.US, "%.0f万", usageStats.quotaTotalTokens / 10000.0)
+                            val remainPct = ((1f - usageStats.usedPercent) * 100f).toInt().coerceIn(0, 100)
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    if (usageStats.officialBalanceText.isNotBlank() && config.provider == AiProvider.DEEPSEEK) usageStats.officialBalanceText
+                                    else "估算剩余 $remWan / $totWan ($remainPct%)",
+                                    color = textPrimary,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                                Text("预估 ¥${String.format(Locale.US, "%.4f", usageStats.estimateCostYuan(config.provider))}", color = accent, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                            }
+                            Box(modifier = Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(50)).background(bgPanel)) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth((1f - usageStats.usedPercent).coerceIn(0.02f, 1f))
+                                        .fillMaxHeight()
+                                        .clip(RoundedCornerShape(50))
+                                        .background(if (remainPct <= 15) Color(0xFFEF4444) else if (remainPct <= 35) Color(0xFFF59E0B) else Color(0xFF22C55E))
+                                )
+                            }
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("上轮 ${usageStats.lastTurnTokens}", color = textSecondary, fontSize = 10.sp)
+                                Text("今日 ${usageStats.todayTokens}", color = textSecondary, fontSize = 10.sp)
+                                Text("累计 ${usageStats.totalTokens}", color = textSecondary, fontSize = 10.sp)
+                                Text("缓存 ${usageStats.cachedTokens}", color = textSecondary, fontSize = 10.sp)
+                                Text("${usageStats.requestCount}次", color = textSecondary, fontSize = 10.sp)
+                            }
+                            Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                if (config.provider == AiProvider.DEEPSEEK) {
+                                    Box(modifier = Modifier.clip(RoundedCornerShape(999.dp)).background(accent).bubbleClickable {
+                                        if (!balanceLoading) {
+                                            balanceLoading = true
+                                            scope.launch {
+                                                val balRes = AiAssistantClient.fetchDeepSeekBalance(config.apiKey)
+                                                balanceLoading = false
+                                                balRes.onSuccess { balText ->
+                                                    usageStats = AiUsageStore.setOfficialBalance(context, config.providerId, balText)
+                                                    CockpitBannerBus.show(balText)
+                                                }.onFailure { err ->
+                                                    CockpitBannerBus.show(err.message ?: "余额查询失败")
+                                                }
+                                            }
+                                        }
+                                    }.padding(horizontal = 10.dp, vertical = 4.dp)) {
+                                        Text(if (balanceLoading) "查询中..." else "查官方余额", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                                listOf(500_000L to "50万", 1_000_000L to "100万", 5_000_000L to "500万", 10_000_000L to "1000万").forEach { (q, lbl) ->
+                                    val isCurQ = usageStats.quotaTotalTokens == q
+                                    Box(modifier = Modifier.clip(RoundedCornerShape(999.dp)).background(if (isCurQ) accent else bgPanel).border(1.dp, if (isCurQ) accent else border, RoundedCornerShape(999.dp)).bubbleClickable {
+                                        usageStats = AiUsageStore.setQuota(context, config.providerId, q)
+                                    }.padding(horizontal = 9.dp, vertical = 4.dp)) {
+                                        Text(lbl, color = if (isCurQ) Color.White else textPrimary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                                Box(modifier = Modifier.clip(RoundedCornerShape(999.dp)).background(bgPanel).border(1.dp, border, RoundedCornerShape(999.dp)).bubbleClickable {
+                                    usageStats = AiUsageStore.reset(context, config.providerId)
+                                    CockpitBannerBus.show("已重置用量统计")
+                                }.padding(horizontal = 9.dp, vertical = 4.dp)) {
+                                    Text("重置", color = textSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            val consoleUrl = when (config.provider) {
+                                AiProvider.DOUBAO -> "https://console.volcengine.com/ark"
+                                AiProvider.DEEPSEEK -> "https://platform.deepseek.com/usage"
+                                AiProvider.QWEN -> "https://bailian.console.aliyun.com/"
+                                AiProvider.CUSTOM -> ""
+                            }
+                            if (consoleUrl.isNotBlank()) {
+                                Text(
+                                    "打开 ${config.provider.label} 官方控制台核对账单 →",
+                                    color = accent,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.clickable {
+                                        runCatching {
+                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(consoleUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                        }
+                                    }
+                                )
+                            }
+                        }
+
+                        else -> {
+                            // 功能与按键
+                            Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                AiStatusPill(label = if (micGranted) "麦克风已授权" else "点此授权麦克风", ok = micGranted, onClick = if (!micGranted) { { micPermLauncher.launch(Manifest.permission.RECORD_AUDIO) } } else null)
+                                AiStatusPill(label = aecEngine.statusLabel(), ok = config.aecEnabled && aecEngine.aecHardwareAvailable)
+                                AiStatusPill(label = if (speechAvailable) "语音识别就绪" else "仅文本/输入法语音", ok = speechAvailable)
+                            }
+                            AiToggleRow("连续自然对话", "AI 播完停顿 0.35s 自动续听", config.continuousMode, textPrimary, textSecondary) {
+                                config = config.copy(continuousMode = it); AiConfigStore.save(context, config)
+                            }
+                            AiToggleRow("硬件 AEC 回声消除", "抵消车内多喇叭外放回声", config.aecEnabled, textPrimary, textSecondary) {
+                                config = config.copy(aecEnabled = it); AiConfigStore.save(context, config)
+                            }
+                            AiToggleRow("播报中开口随时打断", "AI 说话时直接开口静音续听", config.bargeInEnabled, textPrimary, textSecondary) {
+                                config = config.copy(bargeInEnabled = it); AiConfigStore.save(context, config)
+                            }
+                            AiToggleRow("极速秒回（关深度思考）", "豆包 Seed-2.2 更快更省钱", config.fastNoThinking, textPrimary, textSecondary) {
+                                config = config.copy(fastNoThinking = it); AiConfigStore.save(context, config)
+                            }
+                            AiToggleRow("自动语音朗读回复", "手机走系统 TTS，车机走车载语音", config.autoSpeakReply, textPrimary, textSecondary) {
+                                config = config.copy(autoSpeakReply = it); AiConfigStore.save(context, config)
+                            }
+                            AiToggleRow("允许 AI 控制车辆与导航", "空调/座椅/副驾屏/仪表/高德", config.carControlEnabled, textPrimary, textSecondary) {
+                                config = config.copy(carControlEnabled = it); AiConfigStore.save(context, config)
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(accentSoft).border(1.dp, accent.copy(alpha = 0.4f), RoundedCornerShape(10.dp)).bubbleClickable { onJumpKeyMapping() }.padding(horizontal = 10.dp, vertical = 7.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("绑定方向盘快捷键一键唤醒 AI", color = accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                Text("去设置 →", color = accent, fontSize = 10.5.sp, fontWeight = FontWeight.ExtraBold)
+                            }
+                            Box(
+                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(bgPanel).border(1.dp, border, RoundedCornerShape(10.dp)).padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                BasicTextField(
+                                    value = config.customPrompt,
+                                    onValueChange = { v -> config = config.copy(customPrompt = v); AiConfigStore.save(context, config) },
+                                    maxLines = 2,
+                                    textStyle = TextStyle(color = textPrimary, fontSize = 10.5.sp),
+                                    cursorBrush = SolidColor(accent),
+                                    modifier = Modifier.fillMaxWidth(),
+                                    decorationBox = { inner ->
+                                        if (config.customPrompt.isEmpty()) Text("补充人设提示词（可选），如：风趣简洁", color = textSecondary.copy(alpha = 0.7f), fontSize = 10.sp)
+                                        inner()
+                                    }
+                                )
+                            }
                         }
                     }
                 }
             }
+        }
 
-            // 快捷指令条
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                listOf("查一下胎压和剩余续航", "关闭副驾屏", "主驾座椅通风开2档", "帮我导航回家", "空调调到23度").forEach { quick ->
-                    Box(
+        // 4. 全宽聊天记录主区域
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .clip(RoundedCornerShape(14.dp))
+                .background(bgCard.copy(alpha = 0.55f))
+                .border(1.dp, border.copy(alpha = 0.7f), RoundedCornerShape(14.dp))
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            items(messages, key = { it.id }) { msg ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = if (msg.isUser) Arrangement.End else Arrangement.Start
+                ) {
+                    Column(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(bgCard)
-                            .border(1.dp, border, RoundedCornerShape(999.dp))
-                            .bubbleClickable { sendUserMessage(quick, fromVoice = false) }
-                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                            .widthIn(max = 560.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(if (msg.isUser) accent else bgPanel)
+                            .border(1.dp, if (msg.isUser) accent else border, RoundedCornerShape(14.dp))
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Text(quick, color = textSecondary, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = msg.content,
+                            color = if (msg.isUser) Color.White else textPrimary,
+                            fontSize = 13.sp,
+                            lineHeight = 19.sp
+                        )
+                        if (!msg.actionNote.isNullOrBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color(0x2222C55E))
+                                    .border(1.dp, Color(0x6622C55E), RoundedCornerShape(8.dp))
+                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                            ) {
+                                Text("⚡ ${msg.actionNote}", color = Color(0xFF16A34A), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(msg.timeText, color = if (msg.isUser) Color.White.copy(alpha = 0.7f) else textSecondary.copy(alpha = 0.7f), fontSize = 9.sp)
+                            if (!msg.isUser) {
+                                Text(
+                                    "🔊 朗读",
+                                    color = accent,
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(start = 10.dp).clickable { onSpeakTextWithCallback(msg.content, false, null) }
+                                )
+                            }
+                        }
                     }
                 }
             }
+        }
 
-            // 底部输入栏（连续语音 / 打断 + 文本输入 + 发送）
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                val activeRed = isListening || continuousActive
-                val btnLabel = when {
-                    isSpeaking && continuousActive -> "⚡ 打断说话"
-                    isListening -> "■ 结束对话"
-                    continuousActive -> "■ 结束连续"
-                    config.continuousMode -> "🎤 连续对话"
-                    else -> "🎤 语音说话"
-                }
+        // 5. 快捷指令条
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            listOf("查一下胎压和剩余续航", "关闭副驾屏", "主驾座椅通风开2档", "帮我导航回家", "空调调到23度").forEach { quick ->
                 Box(
                     modifier = Modifier
-                        .height(40.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(if (activeRed) Color(0xFFEF4444) else accentSoft)
-                        .border(1.dp, if (activeRed) Color(0xFFEF4444) else accent.copy(alpha = 0.55f), RoundedCornerShape(999.dp))
-                        .bubbleClickable { toggleVoiceButton() }
-                        .padding(horizontal = 13.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        btnLabel,
-                        color = if (activeRed) Color.White else accent,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
-
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(40.dp)
                         .clip(RoundedCornerShape(999.dp))
                         .background(bgCard)
                         .border(1.dp, border, RoundedCornerShape(999.dp))
-                        .padding(horizontal = 14.dp),
-                    contentAlignment = Alignment.CenterStart
+                        .bubbleClickable { sendUserMessage(quick, fromVoice = false) }
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
                 ) {
-                    BasicTextField(
-                        value = inputText,
-                        onValueChange = { inputText = it },
-                        singleLine = true,
-                        textStyle = TextStyle(color = textPrimary, fontSize = 12.sp),
-                        cursorBrush = SolidColor(accent),
-                        modifier = Modifier.fillMaxWidth(),
-                        decorationBox = { inner ->
-                            if (inputText.isEmpty()) {
-                                Text("输入问题或车控指令，发送后自动语音播报...", color = textSecondary.copy(alpha = 0.7f), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            inner()
-                        }
-                    )
-                }
-
-                Box(
-                    modifier = Modifier
-                        .height(40.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(if (isSending || inputText.isBlank()) accent.copy(alpha = 0.45f) else accent)
-                        .bubbleClickable { sendUserMessage(inputText, fromVoice = false) }
-                        .padding(horizontal = 16.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        if (isSending) "思考中" else "发送",
-                        color = Color.White,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
+                    Text(quick, color = textSecondary, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
-    }
 
-    if (isCompact) {
-        Column(
-            modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            chatPane(Modifier.fillMaxWidth().height(420.dp))
-            configPane(Modifier.fillMaxWidth())
-        }
-    } else {
+        // 6. 底部全宽输入栏
         Row(
-            modifier = Modifier.fillMaxSize(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            configPane(Modifier.weight(0.43f).fillMaxHeight())
-            chatPane(Modifier.weight(0.57f).fillMaxHeight())
+            val activeRed = isListening || continuousActive
+            val btnLabel = when {
+                isSpeaking && continuousActive -> "⚡ 打断说话"
+                isListening -> "■ 结束对话"
+                continuousActive -> "■ 结束连续"
+                config.continuousMode -> "🎤 连续对话"
+                else -> "🎤 语音说话"
+            }
+            Box(
+                modifier = Modifier
+                    .height(40.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(if (activeRed) Color(0xFFEF4444) else accentSoft)
+                    .border(1.dp, if (activeRed) Color(0xFFEF4444) else accent.copy(alpha = 0.55f), RoundedCornerShape(999.dp))
+                    .bubbleClickable { toggleVoiceButton() }
+                    .padding(horizontal = 13.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(btnLabel, color = if (activeRed) Color.White else accent, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false)
+            }
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(40.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(bgCard)
+                    .border(1.dp, border, RoundedCornerShape(999.dp))
+                    .padding(horizontal = 14.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                BasicTextField(
+                    value = inputText,
+                    onValueChange = { inputText = it },
+                    singleLine = true,
+                    textStyle = TextStyle(color = textPrimary, fontSize = 12.sp),
+                    cursorBrush = SolidColor(accent),
+                    modifier = Modifier.fillMaxWidth(),
+                    decorationBox = { inner ->
+                        if (inputText.isEmpty()) {
+                            Text("输入问题或车控指令，发送后自动语音播报...", color = textSecondary.copy(alpha = 0.7f), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        inner()
+                    }
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .height(40.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(if (isSending || inputText.isBlank()) accent.copy(alpha = 0.45f) else accent)
+                    .bubbleClickable { sendUserMessage(inputText, fromVoice = false) }
+                    .padding(horizontal = 16.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(if (isSending) "思考中" else "发送", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+            }
         }
     }
 }
@@ -1467,11 +1341,6 @@ private fun AiStatusPill(
         .then(if (onClick != null) Modifier.bubbleClickable { onClick() } else Modifier)
         .padding(horizontal = 9.dp, vertical = 4.dp)
     Box(modifier = mod) {
-        Text(
-            text = (if (ok) "● " else "○ ") + label,
-            color = fg,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Bold
-        )
+        Text(text = (if (ok) "● " else "○ ") + label, color = fg, fontSize = 10.sp, fontWeight = FontWeight.Bold)
     }
 }

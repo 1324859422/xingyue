@@ -393,160 +393,6 @@ fun SoundCenterScreen(
                 }
             }
 
-            // ── 2.5 年检 & 保险到期提醒规则配置卡（选中「到期提醒」分类时显示） ──
-            if (selectedCategory == "到期提醒") {
-                val leadDays = remember(version) { soundManager.getDueLeadDays() }
-                val maxPerDay = remember(version) { soundManager.dueMaxPerDay }
-                val insCntToday = remember(version) { soundManager.getDuePlayedCountToday(SoundEvent.INSURANCE_DUE) }
-                val inspCntToday = remember(version) { soundManager.getDuePlayedCountToday(SoundEvent.INSPECTION_DUE) }
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(bgPanel)
-                        .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(18.dp))
-                        .padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text("年检 & 保险到期语音规则（自动读取「爱车档案」日期）", color = textPrimary, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
-                            val statusSummary = buildString {
-                                append("保险：")
-                                append(insuranceDaysLeft?.let { if (it <= 0) "已到期" else "剩 ${it} 天" } ?: "未设置")
-                                append("（今日已报 ${insCntToday}/${maxPerDay} 次）  ·  年检：")
-                                append(inspectionDaysLeft?.let { if (it <= 0) "已到期" else "剩 ${it} 天" } ?: "未设置")
-                                append("（今日已报 ${inspCntToday}/${maxPerDay} 次）")
-                            }
-                            Text(statusSummary, color = textSecondary, fontSize = 11.sp)
-                        }
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(accent)
-                                .bubbleClickable {
-                                    val spoken = soundManager.checkAndAnnounceDueReminders(
-                                        insuranceDaysLeft = insuranceDaysLeft,
-                                        inspectionDaysLeft = inspectionDaysLeft,
-                                        forceTest = true
-                                    )
-                                    if (spoken.isEmpty()) {
-                                        onToast("请先在「爱车档案」中设置保险或年检日期")
-                                    } else {
-                                        onToast(spoken.joinToString("；"))
-                                    }
-                                }
-                                .padding(horizontal = 14.dp, vertical = 7.dp)
-                        ) {
-                            Text("立即试播提醒", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
-
-                    // 3 个提前提醒天数节点 + 到期当天必报
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("提前提醒节点", color = textSecondary, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                        leadDays.forEachIndexed { idx, d ->
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(bgCard)
-                                    .border(1.dp, border, RoundedCornerShape(12.dp))
-                                    .padding(horizontal = 8.dp, vertical = 5.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text("第${idx + 1}次", color = textSecondary, fontSize = 10.5.sp)
-                                Box(
-                                    modifier = Modifier
-                                        .size(24.dp)
-                                        .clip(CircleShape)
-                                        .background(bgPanel)
-                                        .bubbleClickable {
-                                            soundManager.setDueLeadDay(idx, (d - 1).coerceAtLeast(1))
-                                            onRefreshVersion()
-                                        },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text("−", color = textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                                }
-                                Text("提前 ${d} 天", color = accent, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
-                                Box(
-                                    modifier = Modifier
-                                        .size(24.dp)
-                                        .clip(CircleShape)
-                                        .background(bgPanel)
-                                        .bubbleClickable {
-                                            soundManager.setDueLeadDay(idx, (d + 1).coerceAtMost(60))
-                                            onRefreshVersion()
-                                        },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text("+", color = textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                                }
-                            }
-                        }
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Color(0xFF059669).copy(alpha = 0.14f))
-                                .padding(horizontal = 10.dp, vertical = 6.dp)
-                        ) {
-                            Text("+ 到期当天必报", color = Color(0xFF059669), fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
-
-                    // 每日最多播报次数防刷屏设置
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("单日最多播报", color = textSecondary, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(bgCard)
-                                .border(1.dp, border, RoundedCornerShape(14.dp))
-                                .padding(3.dp),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            (1..5).forEach { cap ->
-                                val sel = maxPerDay == cap
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(11.dp))
-                                        .background(if (sel) accent else Color.Transparent)
-                                        .bubbleClickable {
-                                            soundManager.dueMaxPerDay = cap
-                                            onRefreshVersion()
-                                        }
-                                        .padding(horizontal = 12.dp, vertical = 5.dp)
-                                ) {
-                                    Text(
-                                        text = "每天最多 ${cap} 次",
-                                        color = if (sel) Color.White else textSecondary,
-                                        fontSize = 11.5.sp,
-                                        fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
             // ── 3. 宽屏三列高对比度播报事件卡片 ──
             val cols = if (isCompact) 1 else 3
             val _v = version + fileCacheTick
@@ -582,8 +428,8 @@ fun SoundCenterScreen(
                                 .clip(RoundedCornerShape(18.dp))
                                 .background(if (active) bgPanel else bgCard.copy(alpha = 0.45f))
                                 .border(
-                                    width = if (active) 1.4.dp else 1.dp,
-                                    color = if (active) Color(0xFF22C55E).copy(alpha = 0.65f) else border.copy(alpha = 0.55f),
+                                    width = 1.dp,
+                                    color = if (active) accent.copy(alpha = 0.38f) else border.copy(alpha = 0.6f),
                                     shape = RoundedCornerShape(18.dp)
                                 )
                                 .padding(horizontal = 14.dp, vertical = 12.dp),
@@ -603,7 +449,7 @@ fun SoundCenterScreen(
                                         modifier = Modifier
                                             .size(8.dp)
                                             .clip(CircleShape)
-                                            .background(if (active) Color(0xFF22C55E) else Color(0xFF64748B))
+                                            .background(if (active) accent else textSecondary.copy(alpha = 0.45f))
                                     )
                                     Text(
                                         text = ev.label,
@@ -616,6 +462,7 @@ fun SoundCenterScreen(
                                 }
                                 HighContrastPillSwitch(
                                     checked = enabled,
+                                    activeColor = accent,
                                     onToggle = {
                                         soundManager.setEventEnabled(ev, !enabled)
                                         onRefreshVersion()
@@ -652,6 +499,43 @@ fun SoundCenterScreen(
                                 )
                             }
 
+                            val isDueEv = ev == SoundEvent.INSURANCE_DUE || ev == SoundEvent.INSPECTION_DUE
+                            if (isDueEv) {
+                                val evDays = if (ev == SoundEvent.INSURANCE_DUE) insuranceDaysLeft else inspectionDaysLeft
+                                val evLeads = remember(ev, _v) { soundManager.getDueLeadDays(ev) }
+                                val evCap = remember(ev, _v) { soundManager.getDueMaxPerDay(ev) }
+                                val evPlayed = remember(ev, _v) { soundManager.getDuePlayedCountToday(ev) }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(bgCard.copy(alpha = 0.85f))
+                                        .border(1.dp, border.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                                        .padding(horizontal = 9.dp, vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "提前 ${evLeads.joinToString("/")} 天 · 当天必报",
+                                        color = textPrimary,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = buildString {
+                                            append(evDays?.let { if (it <= 0) "已到期" else "剩${it}天" } ?: "未设日期")
+                                            append(" · $evPlayed/${evCap}次")
+                                        },
+                                        color = if (evDays != null && evDays <= 30) Color(0xFFDC2626) else accent,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -679,7 +563,7 @@ fun SoundCenterScreen(
                                         .bubbleClickable { editingEvent = ev },
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Text("自定义", color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    Text(if (isDueEv) "设置天数/语音" else "自定义", color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
@@ -716,10 +600,11 @@ fun SoundCenterScreen(
 @Composable
 private fun HighContrastPillSwitch(
     checked: Boolean,
+    activeColor: Color = Color(0xFF2563EB),
     onToggle: () -> Unit
 ) {
     val trackColor by animateColorAsState(
-        targetValue = if (checked) Color(0xFF30D158) else Color(0x4794A3B8),
+        targetValue = if (checked) activeColor else Color(0x4794A3B8),
         animationSpec = tween(180),
         label = "pill_sw_color"
     )
@@ -736,7 +621,7 @@ private fun HighContrastPillSwitch(
             .background(trackColor)
             .border(
                 width = 0.8.dp,
-                color = if (checked) Color(0xFF28C840) else Color(0x4464748B),
+                color = if (checked) activeColor else Color(0x4464748B),
                 shape = RoundedCornerShape(999.dp)
             )
             .bubbleClickable { onToggle() },
@@ -768,6 +653,12 @@ private fun SoundEventEditorOverlay(
 ) {
     var mode by remember(event) { mutableStateOf(soundManager.getSourceMode(event)) }
     var textInput by remember(event) { mutableStateOf(soundManager.getCustomText(event)) }
+    val isDueEvent = event == SoundEvent.INSURANCE_DUE || event == SoundEvent.INSPECTION_DUE
+    val initLeads = remember(event) { soundManager.getDueLeadDays(event) }
+    var lead0 by remember(event) { mutableIntStateOf(initLeads[0]) }
+    var lead1 by remember(event) { mutableIntStateOf(initLeads[1]) }
+    var lead2 by remember(event) { mutableIntStateOf(initLeads[2]) }
+    var maxCap by remember(event) { mutableIntStateOf(soundManager.getDueMaxPerDay(event)) }
     val hasRaw = soundManager.hasBuiltinRaw(event)
     val customFile = soundManager.findCustomFile(event)
 
@@ -780,13 +671,14 @@ private fun SoundEventEditorOverlay(
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth(0.68f)
-                .widthIn(min = 340.dp, max = 660.dp)
-                .clip(RoundedCornerShape(26.dp))
+                .fillMaxWidth(if (LocalCompactLayout.current) 0.94f else 0.68f)
+                .widthIn(max = 640.dp)
+                .clip(RoundedCornerShape(24.dp))
                 .background(Brush.verticalGradient(listOf(bgPanel, bgCard)))
-                .border(1.2.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(26.dp))
+                .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(24.dp))
                 .noRippleClickable {}
-                .padding(horizontal = 24.dp, vertical = 20.dp),
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 18.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Row(
@@ -869,6 +761,84 @@ private fun SoundEventEditorOverlay(
                 modifier = Modifier.fillMaxWidth()
             )
 
+            if (isDueEvent) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(bgCard)
+                        .border(1.dp, border, RoundedCornerShape(14.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text("3 次提前提醒节点（到期当天必报）", color = textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        val slots = listOf(
+                            Triple("第1次", lead0) { v: Int -> lead0 = v },
+                            Triple("第2次", lead1) { v: Int -> lead1 = v },
+                            Triple("第3次", lead2) { v: Int -> lead2 = v }
+                        )
+                        slots.forEach { (lbl, valDays, setter) ->
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(bgPanel)
+                                    .border(1.dp, border, RoundedCornerShape(10.dp))
+                                    .padding(vertical = 6.dp, horizontal = 4.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(lbl, color = textSecondary, fontSize = 10.sp)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier.size(22.dp).clip(CircleShape).background(bgCard).bubbleClickable {
+                                            setter((valDays - 1).coerceAtLeast(1))
+                                        },
+                                        contentAlignment = Alignment.Center
+                                    ) { Text("−", color = textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                                    Text("${valDays}天", color = accent, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                                    Box(
+                                        modifier = Modifier.size(22.dp).clip(CircleShape).background(bgCard).bubbleClickable {
+                                            setter((valDays + 1).coerceAtMost(90))
+                                        },
+                                        contentAlignment = Alignment.Center
+                                    ) { Text("+", color = textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                                }
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("单日最多", color = textSecondary, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
+                        (1..5).forEach { cap ->
+                            val sel = maxCap == cap
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(if (sel) accent else bgPanel)
+                                    .border(1.dp, if (sel) accent else border, RoundedCornerShape(9.dp))
+                                    .bubbleClickable { maxCap = cap }
+                                    .padding(vertical = 5.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("${cap}次", color = if (sel) Color.White else textSecondary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -883,6 +853,12 @@ private fun SoundEventEditorOverlay(
                         .bubbleClickable {
                             soundManager.setSourceMode(event, mode)
                             soundManager.setCustomText(event, textInput)
+                            if (isDueEvent) {
+                                soundManager.setDueLeadDay(event, 0, lead0)
+                                soundManager.setDueLeadDay(event, 1, lead1)
+                                soundManager.setDueLeadDay(event, 2, lead2)
+                                soundManager.setDueMaxPerDay(event, maxCap)
+                            }
                             onSaved()
                         },
                     contentAlignment = Alignment.Center

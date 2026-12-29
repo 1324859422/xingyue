@@ -601,6 +601,7 @@ private enum class CockpitTab(val title: String) {
     HOME("首页看板"),
     OVERVIEW("实时监控"),
     CLUSTER("仪表投射"),
+    WALLPAPER("壁纸屏保"),
     CHARTS("数据曲线"),
     CONTROL("车控开关"),
     SOUND("音效提示"),
@@ -852,6 +853,7 @@ private fun CockpitApp(
     }
     var showStartupCheck by remember { mutableStateOf(true) }
     var startupCheckStep by remember { mutableStateOf(0) }
+    var activeScreensaverPath by remember { mutableStateOf<String?>(null) }
     var startupAutoCloseSec by remember { mutableStateOf<Int?>(null) }
 
     // 本机 ADB 状态
@@ -1250,8 +1252,8 @@ private fun CockpitApp(
 
     // 首次启动系统自检动画（放慢节奏每项 550ms；全部通过后进入 10 秒倒计时自动关闭，有未通过项则停留等待手动点确认）
     LaunchedEffect(Unit) {
-        for (step in 1..5) {
-            delay(550)
+        for (step in 1..6) {
+            delay(480)
             startupCheckStep = step
         }
     }
@@ -2485,6 +2487,18 @@ private fun CockpitApp(
                                 inspectionDaysLeft = carProfile.inspectionDaysLeft,
                                 onToast = onToast
                             )
+                            CockpitTab.WALLPAPER -> com.xingyuel.cockpit.ui.WallpaperCenterScreen(
+                                appDarkMode = darkMode,
+                                bgPanel = ui.bgPanel,
+                                bgCard = ui.bgCard,
+                                border = ui.border,
+                                accent = ui.accent,
+                                accentSoft = v8Palette.accentSoft,
+                                textPrimary = ui.textPrimary,
+                                textSecondary = ui.textSecondary,
+                                onToast = onToast,
+                                onShowScreensaver = { path -> activeScreensaverPath = path }
+                            )
                             CockpitTab.AI_ASSISTANT -> AiAssistantScreen(
                                 snapshot = snapshot,
                                 voiceTriggerToken = aiVoiceTriggerToken,
@@ -2908,14 +2922,27 @@ private fun CockpitApp(
             Box(modifier = Modifier.fillMaxSize().background(Color(0x36FF9500)))
         }
 
+        // V15.39.0 全屏自定义屏保覆盖层（支持图片 / 循环静音 MP4 视频 / 默认大字时钟，轻点退出）
+        val saverPath = activeScreensaverPath
+        if (saverPath != null) {
+            com.xingyuel.cockpit.ui.CustomScreensaverOverlay(
+                mediaPath = saverPath,
+                onDismiss = { activeScreensaverPath = null }
+            )
+        }
+
         // 首次启动系统自检浮层（已抽离独立组件避免 CockpitApp 字节码超限）
         if (showStartupCheck) {
             StartupSelfCheckOverlay(
                 checkEcarx = onBridge.isConnected,
                 checkAdb = adbConnected,
-                checkPerms = MediaNotificationStore.isAccessibilityEnabled(context) &&
-                    (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(context)),
+                checkOverlay = Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(context),
+                checkAccessibility = MediaNotificationStore.isAccessibilityEnabled(context),
                 checkMedia = MediaNotificationStore.isNotificationAccessEnabled(context),
+                checkMic = androidx.core.content.ContextCompat.checkSelfPermission(
+                    context,
+                    android.Manifest.permission.RECORD_AUDIO
+                ) == android.content.pm.PackageManager.PERMISSION_GRANTED,
                 startupCheckStep = startupCheckStep,
                 startupAutoCloseSec = startupAutoCloseSec,
                 onUpdateAutoCloseSec = { startupAutoCloseSec = it },
@@ -7715,8 +7742,10 @@ private fun launchGeelyEngineeringModeDirect(context: Context): Boolean {
 private fun StartupSelfCheckOverlay(
     checkEcarx: Boolean,
     checkAdb: Boolean,
-    checkPerms: Boolean,
+    checkOverlay: Boolean,
+    checkAccessibility: Boolean,
     checkMedia: Boolean,
+    checkMic: Boolean,
     startupCheckStep: Int,
     startupAutoCloseSec: Int?,
     onUpdateAutoCloseSec: (Int?) -> Unit,
@@ -7726,14 +7755,15 @@ private fun StartupSelfCheckOverlay(
     val checkRows = listOf(
         Triple("ECARX 实车总线", if (checkEcarx) "已连接实车" else "模拟待命", checkEcarx),
         Triple("本机 ADB 系统通道", if (checkAdb) "通道已就绪" else "后台重连中", checkAdb),
-        Triple("悬浮窗与无障碍服务", if (checkPerms) "权限已达标" else "可点服务状态开启", checkPerms),
-        Triple("本地中文语音引擎", "26 项实车语音就绪", true),
-        Triple("车机多媒体与歌词", if (checkMedia) "已就绪" else "可点服务状态开启", checkMedia)
+        Triple("悬浮窗权限", if (checkOverlay) "已授权" else "未开启，可点服务状态授权", checkOverlay),
+        Triple("无障碍按键服务", if (checkAccessibility) "已开启" else "未开启，可点服务状态开启", checkAccessibility),
+        Triple("车机多媒体与歌词", if (checkMedia) "已就绪" else "未开启通知读取权限", checkMedia),
+        Triple("麦克风与 AI 语音", if (checkMic) "已授权" else "未授权，使用 AI 语音时开启", checkMic)
     )
     val passedCount = checkRows.count { it.third }
     val allPassed = passedCount == checkRows.size
     val checkDone = startupCheckStep >= checkRows.size
-    val progress = (startupCheckStep / 5f).coerceIn(0f, 1f)
+    val progress = (startupCheckStep / checkRows.size.toFloat()).coerceIn(0f, 1f)
 
     LaunchedEffect(checkDone, allPassed) {
         if (checkDone && allPassed) {
@@ -7781,7 +7811,7 @@ private fun StartupSelfCheckOverlay(
                         .padding(horizontal = 10.dp, vertical = 4.dp)
                 ) {
                     Text(
-                        if (startupCheckStep >= 5) "检测完成 $passedCount/5" else "自检中 ${startupCheckStep}/5",
+                        if (checkDone) "检测完成 $passedCount/${checkRows.size}" else "自检中 ${startupCheckStep}/${checkRows.size}",
                         color = palette.accent,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold
