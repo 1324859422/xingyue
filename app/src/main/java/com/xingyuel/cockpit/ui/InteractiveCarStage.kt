@@ -11,6 +11,11 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -38,7 +43,8 @@ import java.util.Locale
 enum class CarZonePopup {
     NONE,
     SEAT,
-    TRUNK
+    TRUNK,
+    AUTOMATION
 }
 
 private enum class Car3DCameraPreset(val jsKey: String, val label: String) {
@@ -415,5 +421,54 @@ private fun StageQuickChip(
             fontSize = 10.sp,
             fontWeight = FontWeight.Bold
         )
+    }
+}
+
+@Composable
+fun CabinTempChip(
+    isOutdoor: Boolean,
+    tempC: Float?,
+    bgCard: Color,
+    border: Color,
+    textSecondary: Color,
+    modifier: Modifier = Modifier
+) {
+    val tempColor = when {
+        tempC == null -> textSecondary
+        tempC < 12f -> Color(0xFF38BDF8)
+        tempC <= 26f -> Color(0xFF34D399)
+        else -> Color(0xFFFB923C)
+    }
+    val label = if (isOutdoor) "车外" else "车内"
+    val valueText = tempC?.let { String.format(Locale.US, "%.1f°C", it) } ?: "--°C"
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(50))
+            .background(bgCard)
+            .border(1.dp, border, RoundedCornerShape(50))
+            .padding(horizontal = 9.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Canvas(modifier = Modifier.size(13.dp)) {
+            val w = size.width
+            val h = size.height
+            val stroke = Stroke(width = 1.5.dp.toPx(), cap = StrokeCap.Round)
+            if (isOutdoor) {
+                drawCircle(color = Color(0xFFFBBF24), radius = w * 0.24f, center = Offset(w * 0.38f, h * 0.36f))
+                drawRoundRect(
+                    color = tempColor,
+                    topLeft = Offset(w * 0.24f, h * 0.54f),
+                    size = Size(w * 0.64f, h * 0.28f),
+                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(h * 0.14f, h * 0.14f)
+                )
+            } else {
+                drawLine(tempColor, Offset(w * 0.5f, h * 0.18f), Offset(w * 0.5f, h * 0.64f), strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round)
+                drawCircle(color = tempColor, radius = w * 0.22f, center = Offset(w * 0.5f, h * 0.74f))
+                drawCircle(color = tempColor.copy(alpha = 0.35f), radius = w * 0.44f, center = Offset(w * 0.5f, h * 0.5f), style = stroke)
+            }
+        }
+        Text(text = label, color = textSecondary, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+        Text(text = valueText, color = tempColor, fontSize = 10.5.sp, fontWeight = FontWeight.ExtraBold)
     }
 }

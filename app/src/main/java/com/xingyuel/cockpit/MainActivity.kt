@@ -54,6 +54,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -6517,7 +6518,7 @@ private fun ClusterCastScreen(
                             fontWeight = FontWeight.Bold
                         )
                     }
-                    val avmRec = castAutoCfg.avmRestoreCluster
+                    val avmRec = castAutoCfg.autoRecoverClusterEnabled
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
@@ -6525,7 +6526,7 @@ private fun ClusterCastScreen(
                             .border(1.dp, if (avmRec) ui.accent else ui.border, RoundedCornerShape(999.dp))
                             .bubbleClickable {
                                 com.xingyuel.cockpit.automation.AutomationPrefs.update(castCtx) {
-                                    it.copy(avmRestoreCluster = !it.avmRestoreCluster)
+                                    it.copy(autoRecoverClusterEnabled = !it.autoRecoverClusterEnabled)
                                 }
                             }
                             .padding(horizontal = 8.dp, vertical = 3.dp)
