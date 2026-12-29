@@ -524,3 +524,39 @@ private fun StudioQuickActionBtn(
         )
     }
 }
+
+@Composable
+fun CabinTempChip(
+    isOutdoor: Boolean,
+    tempC: Float?,
+    bgCard: Color,
+    border: Color,
+    textSecondary: Color
+) {
+    val label = if (isOutdoor) "车外" else "车内"
+    val valueText = if (tempC != null) String.format(Locale.US, "%.1f°C", tempC) else "--°C"
+    val dotColor = if (isOutdoor) Color(0xFF38BDF8) else Color(0xFF34C759)
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(bgCard)
+            .border(1.dp, border, RoundedCornerShape(999.dp))
+            .padding(horizontal = 9.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(dotColor)
+        )
+        Text(
+            text = "$label $valueText",
+            color = textSecondary,
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1
+        )
+    }
+}
