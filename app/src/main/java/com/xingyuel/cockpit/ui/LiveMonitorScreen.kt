@@ -25,6 +25,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.xingyuel.cockpit.automation.AutomationEngine
 import com.xingyuel.cockpit.car.VehicleSnapshot
 import kotlinx.coroutines.delay
 import java.io.File
@@ -357,21 +358,47 @@ fun LiveMonitorScreen(
         }
     }
 
+    val autoStatus by AutomationEngine.status.collectAsState()
     if (isCompact) {
         Column(
             modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            LiveCarDynamicsStage(
+                snapshot = snapshot,
+                vhal = autoStatus.latestVhal,
+                bgPanel = bgPanel,
+                bgCard = bgCard,
+                border = border,
+                textPrimary = textPrimary,
+                textSecondary = textSecondary,
+                accent = accent
+            )
             leftPanel(Modifier.fillMaxWidth())
             rightPanel(Modifier.fillMaxWidth())
         }
     } else {
-        Row(
+        Column(
             modifier = Modifier.fillMaxSize(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            leftPanel(Modifier.weight(1.08f).fillMaxHeight())
-            rightPanel(Modifier.weight(0.95f).fillMaxHeight())
+            LiveCarDynamicsStage(
+                snapshot = snapshot,
+                vhal = autoStatus.latestVhal,
+                bgPanel = bgPanel,
+                bgCard = bgCard,
+                border = border,
+                textPrimary = textPrimary,
+                textSecondary = textSecondary,
+                accent = accent
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth().weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                leftPanel(Modifier.weight(1.08f).fillMaxHeight())
+                rightPanel(Modifier.weight(0.95f).fillMaxHeight())
+            }
         }
     }
 }

@@ -132,6 +132,13 @@ import com.xingyuel.cockpit.ui.AutomationSettingsSection
 import com.xingyuel.cockpit.ui.CarQuickIconType
 import com.xingyuel.cockpit.ui.QnxBackupToolsSection
 import com.xingyuel.cockpit.ui.TactileIconButton
+import com.xingyuel.cockpit.ui.CabinTempChip
+import com.xingyuel.cockpit.ui.CarZonePopup
+import com.xingyuel.cockpit.ui.TopDownInteractiveCarCard
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import com.xingyuel.cockpit.ui.ClusterEditorOverlay
 import com.xingyuel.cockpit.ui.CompactTopMenuOverlay
 import com.xingyuel.cockpit.ui.SettingsActionRow
@@ -3831,6 +3838,10 @@ private fun ControlScreen(
     var dragIdx by remember { mutableStateOf(-1) }
     var hoverIdx by remember { mutableStateOf(-1) }
 
+    var activeZonePopup by remember { mutableStateOf(CarZonePopup.NONE) }
+    val autoCfg by com.xingyuel.cockpit.automation.AutomationPrefs.config.collectAsState()
+
+    Box(modifier = Modifier.fillMaxSize()) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -3951,8 +3962,11 @@ private fun ControlScreen(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("空调温控总控台", color = ui.textPrimary, fontSize = 14.5.sp, fontWeight = FontWeight.ExtraBold)
-                    Text(hvacHint, color = ui.textSecondary, fontSize = 10.5.sp)
+                    Text(hvacHint, color = ui.textSecondary, fontSize = 10.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    CabinTempChip(isOutdoor = true, tempC = snapshot.ambientTempC, bgCard = ui.bgPanel, border = ui.border, textSecondary = ui.textSecondary)
+                    CabinTempChip(isOutdoor = false, tempC = snapshot.indoorTempC, bgCard = ui.bgPanel, border = ui.border, textSecondary = ui.textSecondary)
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
@@ -3966,15 +3980,36 @@ private fun ControlScreen(
                 ) {
                     Text("探测空调接口", color = ui.accent, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
                 }
+                }
             }
 
             val driverZoneBox: @Composable (Modifier) -> Unit = { mod ->
                 // 主驾温区
+                var drvDragAcc by remember { mutableStateOf(0f) }
                 Row(
                     modifier = mod
                         .clip(RoundedCornerShape(13.dp))
                         .background(ui.bgPanel)
                         .border(1.dp, ui.border, RoundedCornerShape(13.dp))
+                        .pointerInput(Unit) {
+                            detectDragGestures(
+                                onDragEnd = { drvDragAcc = 0f },
+                                onDragCancel = { drvDragAcc = 0f }
+                            ) { change, dragAmount ->
+                                change.consume()
+                                val delta = if (kotlin.math.abs(dragAmount.x) >= kotlin.math.abs(dragAmount.y)) dragAmount.x else -dragAmount.y
+                                drvDragAcc += delta
+                                val steps = (drvDragAcc / 26f).toInt()
+                                if (steps != 0) {
+                                    drvDragAcc -= steps * 26f
+                                    lastLocalHvacOpMs = System.currentTimeMillis()
+                                    driverTemp = (driverTemp + steps * 0.5f).coerceIn(16f, 32f)
+                                    if (hvacSyncOn) passTemp = driverTemp
+                                    val (_, msg) = onBridge.setHvacTemp(1, driverTemp)
+                                    hvacHint = "主驾滑动 ${String.format("%.1f°C", driverTemp)} · $msg"
+                                }
+                            }
+                        }
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
@@ -4055,7 +4090,17 @@ private fun ControlScreen(
                             )
                         }
                         Row(
-                            modifier = Modifier.fillMaxWidth().height(22.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(22.dp)
+                                .pointerInput(Unit) {
+                                    detectHorizontalDragGestures { change, _ ->
+                                        change.consume()
+                                        val wPx = size.width.coerceAtLeast(1)
+                                        val lv = ((change.position.x / wPx) * 7f).toInt().coerceIn(0, 6) + 1
+                                        if (lv != fanLevel || !hvacPowerOn) applyFan(lv)
+                                    }
+                                },
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                             verticalAlignment = Alignment.Bottom
                         ) {
@@ -4083,12 +4128,32 @@ private fun ControlScreen(
                 }
             }
             val passZoneBox: @Composable (Modifier) -> Unit = { mod ->
-                // 副驾温区
+                // 副驾温区（支持左右/上下滑动调温）
+                var passDragAcc by remember { mutableStateOf(0f) }
                 Row(
                     modifier = mod
                         .clip(RoundedCornerShape(13.dp))
                         .background(ui.bgPanel)
                         .border(1.dp, ui.border, RoundedCornerShape(13.dp))
+                        .pointerInput(Unit) {
+                            detectDragGestures(
+                                onDragEnd = { passDragAcc = 0f },
+                                onDragCancel = { passDragAcc = 0f }
+                            ) { change, dragAmount ->
+                                change.consume()
+                                val delta = if (kotlin.math.abs(dragAmount.x) >= kotlin.math.abs(dragAmount.y)) dragAmount.x else -dragAmount.y
+                                passDragAcc += delta
+                                val steps = (passDragAcc / 26f).toInt()
+                                if (steps != 0) {
+                                    passDragAcc -= steps * 26f
+                                    hvacSyncOn = false
+                                    lastLocalHvacOpMs = System.currentTimeMillis()
+                                    passTemp = (passTemp + steps * 0.5f).coerceIn(16f, 32f)
+                                    val (_, msg) = onBridge.setHvacTemp(4, passTemp)
+                                    hvacHint = "副驾滑动 ${String.format("%.1f°C", passTemp)} · $msg"
+                                }
+                            }
+                        }
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
@@ -4310,7 +4375,6 @@ private fun ControlScreen(
                     bgInactive = ui.bgPanel,
                     borderInactive = ui.border,
                     textInactive = ui.textPrimary,
-                    badge = "点按",
                     isActionPulse = true,
                     modifier = btnMod2
                 ) {
@@ -4364,14 +4428,13 @@ private fun ControlScreen(
                     hvacHint = if (next) "已开启陡坡缓降" else "已关闭陡坡缓降"
                 }
                 TactileIconButton(
-                    label = "主驾加热",
+                    label = if (snapshot.driverSeatHeat > 0) "加热·${snapshot.driverSeatHeat}档" else "主驾加热",
                     iconType = CarQuickIconType.SEAT_HEAT,
                     active = snapshot.driverSeatHeat > 0,
                     activeColor = Color(0xFFEF4444),
                     bgInactive = ui.bgPanel,
                     borderInactive = ui.border,
                     textInactive = ui.textPrimary,
-                    badge = if (snapshot.driverSeatHeat > 0) "${snapshot.driverSeatHeat}档" else null,
                     modifier = btnMod2
                 ) {
                     val next = (snapshot.driverSeatHeat + 1) % 4
@@ -4380,14 +4443,13 @@ private fun ControlScreen(
                     hvacHint = if (next == 0) "已关闭主驾座椅加热" else "主驾座椅加热：${next}档"
                 }
                 TactileIconButton(
-                    label = "主驾通风",
+                    label = if (snapshot.driverSeatVent > 0) "通风·${snapshot.driverSeatVent}档" else "主驾通风",
                     iconType = CarQuickIconType.SEAT_VENT,
                     active = snapshot.driverSeatVent > 0,
                     activeColor = Color(0xFF0EA5E9),
                     bgInactive = ui.bgPanel,
                     borderInactive = ui.border,
                     textInactive = ui.textPrimary,
-                    badge = if (snapshot.driverSeatVent > 0) "${snapshot.driverSeatVent}档" else null,
                     modifier = btnMod2
                 ) {
                     val next = (snapshot.driverSeatVent + 1) % 4
@@ -4397,6 +4459,37 @@ private fun ControlScreen(
                 }
             }
         }
+
+        // V14.9.0 交互式俯视透视车模：点击前/后挡直接除雾，点击座椅/尾门渐显弹出复用控制窗口
+        TopDownInteractiveCarCard(
+            snapshot = snapshot,
+            frontDefrostOn = hvacFrontDefrost,
+            hvacPowerOn = hvacPowerOn,
+            bgPanel = ui.bgPanel,
+            bgCard = ui.bgCard,
+            border = ui.border,
+            textPrimary = ui.textPrimary,
+            textSecondary = ui.textSecondary,
+            accent = ui.accent,
+            onToggleFrontDefrost = {
+                lastLocalHvacOpMs = System.currentTimeMillis()
+                val next = !hvacFrontDefrost
+                if (next) hvacPowerOn = true
+                hvacFrontDefrost = next
+                val (_, msg) = onBridge.setHvacExact(CarProperties.HVAC_FUNC_DEFROST_FRONT, if (next) 1 else 0)
+                hvacHint = msg
+            },
+            onToggleRearDefrost = {
+                lastLocalHvacOpMs = System.currentTimeMillis()
+                val next = !snapshot.rearDefrostOn
+                onBridge.setToggle(CarProperties.DEFROST_REAR, 0, if (next) 1 else 0)
+                onUpdate(snapshot.copy(rearDefrostOn = next))
+                hvacHint = if (next) "已开启后风挡除雾" else "已关闭后风挡除雾"
+            },
+            onOpenSeatPanel = { activeZonePopup = CarZonePopup.SEAT },
+            onOpenTrunkPanel = { activeZonePopup = CarZonePopup.TRUNK },
+            onOpenAutomationPanel = { activeZonePopup = CarZonePopup.AUTOMATION }
+        )
 
         // 10 张精简实车控制卡片，每行 2 张，全部支持长按自由拖动互换顺序
         cardOrder.chunked(2).forEachIndexed { rowIdx, pair ->
@@ -4607,6 +4700,167 @@ private fun ControlScreen(
                 }
             }
         }
+    }
+
+    // V14.9.0 车模点击渐显复用控制浮层（纯应用内 Compose 浮层，无 Dialog，关闭即零开销释放）
+    AnimatedVisibility(
+        visible = activeZonePopup != CarZonePopup.NONE,
+        enter = fadeIn() + scaleIn(initialScale = 0.94f),
+        exit = fadeOut() + scaleOut(targetScale = 0.95f),
+        modifier = Modifier.fillMaxSize().zIndex(30f)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.56f))
+                .noRippleClickable { activeZonePopup = CarZonePopup.NONE },
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth(0.72f)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(ui.bgPanel)
+                    .border(1.2.dp, ui.accent.copy(alpha = 0.55f), RoundedCornerShape(18.dp))
+                    .noRippleClickable {}
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = when (activeZonePopup) {
+                            CarZonePopup.SEAT -> "座椅温控与记忆（复用面板）"
+                            CarZonePopup.TRUNK -> "电动后备箱控制（复用面板）"
+                            CarZonePopup.AUTOMATION -> "车控就近快捷联动（与系统设置同步）"
+                            CarZonePopup.NONE -> ""
+                        },
+                        color = ui.textPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(ui.bgCard)
+                            .border(1.dp, ui.border, RoundedCornerShape(50))
+                            .bubbleClickable { activeZonePopup = CarZonePopup.NONE }
+                            .padding(horizontal = 12.dp, vertical = 4.dp)
+                    ) {
+                        Text("收起", color = ui.textSecondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+
+                when (activeZonePopup) {
+                    CarZonePopup.SEAT -> {
+                        MultiLevelCard(
+                            title = "主驾座椅加热",
+                            options = listOf("关", "1档", "2档", "3档"),
+                            selectedIndex = snapshot.driverSeatHeat,
+                            levelColorProvider = ::heatLevelColor,
+                            hasOffIndexZero = true,
+                            ui = ui,
+                            modifier = Modifier.fillMaxWidth()
+                        ) { lv ->
+                            onBridge.setSeatLevel(CarProperties.SEAT_HEATING, CarProperties.AREA_SEAT_DRIVER, lv)
+                            onUpdate(snapshot.copy(driverSeatHeat = lv))
+                        }
+                        MultiLevelCard(
+                            title = "主驾座椅通风",
+                            options = listOf("关", "1档", "2档", "3档"),
+                            selectedIndex = snapshot.driverSeatVent,
+                            levelColorProvider = ::ventLevelColor,
+                            hasOffIndexZero = true,
+                            ui = ui,
+                            modifier = Modifier.fillMaxWidth()
+                        ) { lv ->
+                            onBridge.setSeatLevel(CarProperties.SEAT_VENTILATION, CarProperties.AREA_SEAT_DRIVER, lv)
+                            onUpdate(snapshot.copy(driverSeatVent = lv))
+                        }
+                        MultiLevelCard(
+                            title = "副驾座椅加热",
+                            options = listOf("关", "1档", "2档", "3档"),
+                            selectedIndex = snapshot.passengerSeatHeat,
+                            levelColorProvider = ::heatLevelColor,
+                            hasOffIndexZero = true,
+                            ui = ui,
+                            modifier = Modifier.fillMaxWidth()
+                        ) { lv ->
+                            onBridge.setSeatLevel(CarProperties.SEAT_HEATING, CarProperties.AREA_SEAT_PASSENGER, lv)
+                            onUpdate(snapshot.copy(passengerSeatHeat = lv))
+                        }
+                    }
+                    CarZonePopup.TRUNK -> {
+                        ActionGroupCard(
+                            title = "电动后备箱",
+                            subtitle = if (snapshot.trunkOpen) "已开启" else "已关闭",
+                            buttons = listOf(
+                                Triple("打开", ui.accent, CarProperties.TRUNK_OPEN),
+                                Triple("急停", ui.danger, CarProperties.TRUNK_PAUSE),
+                                Triple("关闭", ui.textSecondary, CarProperties.TRUNK_CLOSE)
+                            ),
+                            ui = ui,
+                            modifier = Modifier.fillMaxWidth()
+                        ) { label, cmd ->
+                            val runTrunk = {
+                                val ok = onBridge.setTrunkDirect(cmd)
+                                android.widget.Toast.makeText(
+                                    context,
+                                    if (ok) "电动后备箱：已发送「$label」指令" else "电动后备箱：「$label」未响应（请确认P挡/ECARX）",
+                                    android.widget.Toast.LENGTH_SHORT
+                                ).show()
+                            }
+                            if (cmd == CarProperties.TRUNK_PAUSE) {
+                                runTrunk()
+                            } else {
+                                SafetyConfirmBus.ask(
+                                    title = "确认${label}电动后备箱？",
+                                    message = if (cmd == CarProperties.TRUNK_OPEN) "请确认车尾周围无障碍物且车辆处于安全停放状态。" else "请确认后备箱周围无人，避免夹手。",
+                                    confirmLabel = "确认$label",
+                                    onConfirm = runTrunk
+                                )
+                            }
+                        }
+                    }
+                    CarZonePopup.AUTOMATION -> {
+                        SettingsSwitchRow(
+                            title = "P 挡挂入 D 挡自动开 360",
+                            subtitle = "起步出库自动开启全景影像",
+                            checked = autoCfg.pdAuto360Enabled,
+                            accent = ui.accent, bgCard = ui.bgCard, border = ui.border,
+                            textPrimary = ui.textPrimary, textSecondary = ui.textSecondary
+                        ) {
+                            com.xingyuel.cockpit.automation.AutomationPrefs.update(context) { it.copy(pdAuto360Enabled = !it.pdAuto360Enabled) }
+                            com.xingyuel.cockpit.automation.AutomationEngine.syncSubServices(context)
+                        }
+                        SettingsSwitchRow(
+                            title = "自动昼夜切换",
+                            subtitle = "根据环境光感/近光灯自动同步中控与本应用昼夜",
+                            checked = autoCfg.dayNightEnabled,
+                            accent = ui.accent, bgCard = ui.bgCard, border = ui.border,
+                            textPrimary = ui.textPrimary, textSecondary = ui.textSecondary
+                        ) {
+                            com.xingyuel.cockpit.automation.AutomationPrefs.update(context) { it.copy(dayNightEnabled = !it.dayNightEnabled) }
+                            com.xingyuel.cockpit.automation.AutomationEngine.syncSubServices(context)
+                        }
+                        SettingsSwitchRow(
+                            title = "2021款仪表防遮挡排版",
+                            subtitle = "避开原厂 QNX 底部黑边与右侧档位栏",
+                            checked = autoCfg.clusterAntiOcclusion2021,
+                            accent = ui.accent, bgCard = ui.bgCard, border = ui.border,
+                            textPrimary = ui.textPrimary, textSecondary = ui.textSecondary
+                        ) {
+                            com.xingyuel.cockpit.automation.AutomationPrefs.update(context) { it.copy(clusterAntiOcclusion2021 = !it.clusterAntiOcclusion2021) }
+                        }
+                    }
+                    CarZonePopup.NONE -> Unit
+                }
+            }
+        }
+    }
     }
 }
 
@@ -5770,6 +6024,8 @@ private fun ClusterCastScreen(
     ui: UiPalette
 ) {
     var diagText by remember { mutableStateOf<String?>(null) }
+    val castCtx = LocalContext.current
+    val castAutoCfg by com.xingyuel.cockpit.automation.AutomationPrefs.config.collectAsState()
     var diagLoading by remember { mutableStateOf(false) }
     var replayKey by remember { mutableStateOf(0) }
     var gridEnabled by remember { mutableStateOf(ClusterOverlayConfig.showCalibrationGrid) }
