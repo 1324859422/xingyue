@@ -4697,9 +4697,13 @@ private fun ControlScreen(
                     if (next) hvacPowerOn = true
                     hvacFrontDefrost = next
                     val v = if (next) 1 else 0
-                    val (_, msg1) = onBridge.setToggle(CarProperties.HVAC_FUNC_DEFROST_FRONT_MAX, 0, v)
-                    onBridge.setToggle(CarProperties.HVAC_FUNC_DEFROST_FRONT, 0, v)
-                    hvacHint = if (next) "前风挡除雾已开启 · $msg1" else "前风挡除雾已关闭 · $msg1" 
+                    val ok1 = onBridge.setToggle(CarProperties.HVAC_FUNC_DEFROST_FRONT_MAX, 0, v)
+                    val ok2 = onBridge.setToggle(CarProperties.HVAC_FUNC_DEFROST_FRONT, 0, v)
+                    hvacHint = if (next) {
+                        if (ok1 || ok2) "已开启前风挡除雾" else "前风挡除雾指令已下发"
+                    } else {
+                        if (ok1 || ok2) "已关闭前风挡除雾" else "前风挡除雾关闭指令已下发"
+                    }
                 }
                 TactileIconButton(
                     label = "后除雾",
