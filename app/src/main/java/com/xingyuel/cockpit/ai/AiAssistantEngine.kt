@@ -609,6 +609,8 @@ object AiAssistantClient {
                 - 高德导航：[[CMD:NAVI_HOME]] / [[CMD:NAVI_COMPANY]] / [[CMD:NAVI_GAS]]
                 - 仪表投射：[[CMD:CLUSTER_CAST:ON]] / [[CMD:CLUSTER_CAST:OFF]]
                 - 音乐控制：[[CMD:PLAY_PAUSE]] / [[CMD:NEXT_TRACK]] / [[CMD:PREV_TRACK]]
+                - 本机 ADB Shell（仅在用户明确要求执行 ADB/查屏幕/分辨率/亮度/包名等时使用，不要带 adb shell 前缀）：[[CMD:ADB_SHELL:命令内容]]
+                - 打开壁纸屏保/ADB终端页面：[[CMD:OPEN_TAB:WALLPAPER]] / [[CMD:OPEN_TAB:ADB]]
                 仅在用户确实发出控制请求时输出标签，闲聊或查车况不要输出标签。
                 """.trimIndent()
             )

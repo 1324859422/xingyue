@@ -607,6 +607,7 @@ private enum class CockpitTab(val title: String) {
     SOUND("音效提示"),
     AI_ASSISTANT("AI助手"),
     PROFILE("爱车档案"),
+    ADB("ADB终端"),
     TOOLS("系统设置")
 }
 
@@ -854,6 +855,7 @@ private fun CockpitApp(
     var showStartupCheck by remember { mutableStateOf(true) }
     var startupCheckStep by remember { mutableStateOf(0) }
     var activeScreensaverPath by remember { mutableStateOf<String?>(null) }
+    var adbLogs by remember { mutableStateOf(listOf<com.xingyuel.cockpit.ui.AdbLogEntry>()) }
     var startupAutoCloseSec by remember { mutableStateOf<Int?>(null) }
 
     // 本机 ADB 状态
@@ -2487,6 +2489,22 @@ private fun CockpitApp(
                                 inspectionDaysLeft = carProfile.inspectionDaysLeft,
                                 onToast = onToast
                             )
+                            CockpitTab.ADB -> com.xingyuel.cockpit.ui.AdbTerminalScreen(
+                                adbClient = adbClient,
+                                adbConnected = adbConnected,
+                                logs = adbLogs,
+                                onAppendLog = { entry -> adbLogs = (adbLogs + entry).takeLast(120) },
+                                onClearLogs = { adbLogs = emptyList() },
+                                onReconnectAdb = { connectLocalAdb(silent = false) },
+                                bgPanel = ui.bgPanel,
+                                bgCard = ui.bgCard,
+                                border = ui.border,
+                                accent = ui.accent,
+                                accentSoft = v8Palette.accentSoft,
+                                textPrimary = ui.textPrimary,
+                                textSecondary = ui.textSecondary,
+                                onToast = onToast
+                            )
                             CockpitTab.WALLPAPER -> com.xingyuel.cockpit.ui.WallpaperCenterScreen(
                                 appDarkMode = darkMode,
                                 bgPanel = ui.bgPanel,
@@ -2507,10 +2525,53 @@ private fun CockpitApp(
                                 onExecuteCarCommands = { cmds ->
                                     val executed = mutableListOf<String>()
                                     cmds.forEach { rawCmd ->
-                                        val parts = rawCmd.split(":")
-                                        val op = parts.getOrNull(0)?.uppercase() ?: return@forEach
-                                        val arg = parts.getOrNull(1)?.uppercase().orEmpty()
+                                        val firstColon = rawCmd.indexOf(':')
+                                        val op = (if (firstColon >= 0) rawCmd.substring(0, firstColon) else rawCmd).trim().uppercase()
+                                        val rawArg = if (firstColon >= 0) rawCmd.substring(firstColon + 1).trim() else ""
+                                        val arg = rawArg.uppercase()
                                         when (op) {
+                                            "ADB_SHELL" -> {
+                                                val shellCmd = rawArg.removePrefix("adb shell ").trim()
+                                                if (!com.xingyuel.cockpit.ui.AdbTerminalStore.isAiAllowed(context)) {
+                                                    executed.add("ADB 权限未开启（请在「ADB终端」打开允许豆包执行）")
+                                                } else if (shellCmd.isBlank()) {
+                                                    executed.add("ADB 命令为空")
+                                                } else if (com.xingyuel.cockpit.ui.AdbTerminalStore.isDangerousCommand(shellCmd)) {
+                                                    adbLogs = (adbLogs + com.xingyuel.cockpit.ui.AdbLogEntry(
+                                                        source = "豆包AI",
+                                                        command = shellCmd,
+                                                        ok = false,
+                                                        output = "【安全拦截】高危命令已被阻止执行"
+                                                    )).takeLast(120)
+                                                    executed.add("已拦截高危 ADB 命令")
+                                                } else {
+                                                    executed.add("已在 ADB 终端下发：$shellCmd")
+                                                    scope.launch {
+                                                        val res = runCatching { adbClient.execShell(shellCmd) }
+                                                            .getOrElse { e ->
+                                                                com.xingyuel.cockpit.adb.AdbExecResult(
+                                                                    ok = false,
+                                                                    output = "执行异常：${e.javaClass.simpleName}: ${e.message ?: "请先连接无线 ADB"}"
+                                                                )
+                                                            }
+                                                        val outTxt = res.output.ifBlank { if (res.ok) "（执行成功，无文本输出）" else "（执行失败）" }
+                                                        adbLogs = (adbLogs + com.xingyuel.cockpit.ui.AdbLogEntry(
+                                                            source = "豆包AI",
+                                                            command = shellCmd,
+                                                            ok = res.ok,
+                                                            output = outTxt
+                                                        )).takeLast(120)
+                                                        onToast("ADB ${if (res.ok) "成功" else "失败"}: ${outTxt.lineSequence().firstOrNull().orEmpty().take(40)}")
+                                                    }
+                                                }
+                                            }
+                                            "OPEN_TAB" -> {
+                                                when (arg) {
+                                                    "ADB" -> { activeTab = CockpitTab.ADB; executed.add("已打开 ADB 终端") }
+                                                    "WALLPAPER" -> { activeTab = CockpitTab.WALLPAPER; executed.add("已打开壁纸屏保中心") }
+                                                    else -> Unit
+                                                }
+                                            }
                                             "PASSENGER_SCREEN" -> {
                                                 val on = arg == "ON" || arg == "1"
                                                 com.xingyuel.cockpit.automation.AdvancedVhalBridge.setPassengerScreen(context, on)
