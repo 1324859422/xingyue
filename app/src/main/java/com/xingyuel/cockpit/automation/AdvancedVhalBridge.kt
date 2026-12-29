@@ -35,7 +35,7 @@ data class AdvancedVhalSnapshot(
     val turnLeftOn: Boolean? = null,       // 左转向灯
     val turnRightOn: Boolean? = null,      // 右转向灯
     val avm360Active: Boolean? = null,     // 360 全景状态 (587399424)
-    val passengerScreenOn: Boolean? = null,// 副驾屏状态 (539495936: 0=ON, 1=OFF)
+    val passengerScreenOn: Boolean? = null,// 副驾屏状态 (539495936: 1=ON亮屏, 0=OFF息屏)
     val ignitionState: Int? = null,        // 点火状态 (2097408)
     val gearRaw: Int? = null,              // 挡位枚举 (2097664)
     val ambientNight: Boolean? = null,     // 环境光感是否黑夜
@@ -77,7 +77,7 @@ object AdvancedVhalBridge {
     const val DAY_NIGHT_NIGHT = 538247426
     const val DAY_NIGHT_AUTO = 538247427
 
-    const val FUNC_PASSENGER_SCREEN = 539495936    // 0x20280200 (0=ON, 1=OFF)
+    const val FUNC_PASSENGER_SCREEN = 539495936    // 0x20280200 (1=ON亮屏, 0=OFF息屏)
     const val FUNC_AVM_360 = 587399424             // 0x23030100 (1=ON, 0=OFF)
     const val FUNC_TURN_LEFT = 553980160
     const val FUNC_TURN_RIGHT = 553980416
@@ -89,6 +89,7 @@ object AdvancedVhalBridge {
     const val SIG_NIGHT_MODE = 287310855
     const val SIG_TURN_LEFT = 557873487
     const val SIG_TURN_RIGHT = 557873488
+    const val VHAL_AAOS_TURN_SIGNAL = 289408008    // 标准 AAOS TURN_SIGNAL_STATE (1=右, 2=左, 3=双闪)
 
     // ── IECarXCarProperty IDs ──
     const val PROP_PT_GEAR_ACT = 557874368         // D1..D8 (0..8)
@@ -421,10 +422,66 @@ object AdvancedVhalBridge {
 
     fun setPassengerScreen(context: Context, on: Boolean): Boolean {
         ensureInit(context)
-        // V15.23.0 实车视频 35826.mp4 验证修正（2021款星越L kx11_high：0 = 点亮开启，1 = 息屏关闭）
-        val v = if (on) 0 else 1
+        // V15.26.0 实车视频 35835.mp4 确认修正（2021款星越L kx11_high：1 = 点亮开启，0 = 息屏关闭）
+        val v = if (on) 1 else 0
         return setFunctionValue(FUNC_PASSENGER_SCREEN, v, ZONE_GLOBAL) ||
             setFunctionValue(FUNC_PASSENGER_SCREEN, v, 0)
+    }
+
+    private fun readEcarxPropertyInt(propId: Int): Int? {
+        val prop = ecarxCarProperty ?: return null
+        for (zone in intArrayOf(0, 1, ZONE_GLOBAL)) {
+            val v = runCatching {
+                val m = prop.javaClass.getMethod("getProperty", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
+                val obj = m.invoke(prop, propId, zone) ?: return@runCatching null
+                when (obj) {
+                    is Number -> obj.toInt()
+                    else -> {
+                        val valField = findFieldRecursive(obj.javaClass, "value")
+                        if (valField != null) {
+                            valField.isAccessible = true
+                            (valField.get(obj) as? Number)?.toInt()
+                        } else null
+                    }
+                }
+            }.getOrNull()
+            if (v != null && v != -1 && v != 0xFF) return v
+        }
+        return null
+    }
+
+    /**
+     * V15.27.0 实车左右转向灯 4 路全通道读取：
+     * 1) ECARX ICarFunction (双 zone: ZONE_GLOBAL / 0)
+     * 2) CarSignalManager (SIG_TURN_LEFT / SIG_TURN_RIGHT)
+     * 3) HIDL VHAL (557873487 / 557873488 + 标准 AAOS TURN_SIGNAL_STATE 289408008)
+     * 4) IECarXCarProperty 兜底
+     */
+    fun readTurnSignals(context: Context): Pair<Boolean?, Boolean?> {
+        ensureInit(context)
+        val tlRaw = getFunctionValue(FUNC_TURN_LEFT, ZONE_GLOBAL)
+            ?: getFunctionValue(FUNC_TURN_LEFT, 0)
+            ?: getSignalInt(SIG_TURN_LEFT)
+            ?: readVhalPropValue(SIG_TURN_LEFT, 0)?.toInt()
+            ?: readEcarxPropertyInt(SIG_TURN_LEFT)
+        val trRaw = getFunctionValue(FUNC_TURN_RIGHT, ZONE_GLOBAL)
+            ?: getFunctionValue(FUNC_TURN_RIGHT, 0)
+            ?: getSignalInt(SIG_TURN_RIGHT)
+            ?: readVhalPropValue(SIG_TURN_RIGHT, 0)?.toInt()
+            ?: readEcarxPropertyInt(SIG_TURN_RIGHT)
+
+        var leftOn = tlRaw?.let { it > 0 && it != 0xFF }
+        var rightOn = trRaw?.let { it > 0 && it != 0xFF }
+
+        if (leftOn == null && rightOn == null) {
+            val aaosTurn = readVhalPropValue(VHAL_AAOS_TURN_SIGNAL, 0)?.toInt()
+                ?: getSignalInt(VHAL_AAOS_TURN_SIGNAL)
+            if (aaosTurn != null && aaosTurn in 0..3) {
+                rightOn = (aaosTurn and 1) != 0
+                leftOn = (aaosTurn and 2) != 0
+            }
+        }
+        return leftOn to rightOn
     }
 
     fun readSnapshot(context: Context): AdvancedVhalSnapshot {
@@ -448,8 +505,9 @@ object AdvancedVhalBridge {
         val rr = readVhalPropValue(VHAL_DOOR_RR, 0)
         val tr = readVhalPropValue(VHAL_DOOR_TRUNK, 0)
 
-        val tl = getFunctionValue(FUNC_TURN_LEFT, 0) ?: getSignalInt(SIG_TURN_LEFT)
-        val trn = getFunctionValue(FUNC_TURN_RIGHT, 0) ?: getSignalInt(SIG_TURN_RIGHT)
+        val (turnLeftResolved, turnRightResolved) = readTurnSignals(context)
+        val lowBeamVal = getSignalInt(SIG_LOW_BEAM) ?: readVhalPropValue(SIG_LOW_BEAM, 0)?.toInt()
+        val highBeamVal = getSignalInt(SIG_HIGH_BEAM) ?: readVhalPropValue(SIG_HIGH_BEAM, 0)?.toInt()
         val psd = getFunctionValue(FUNC_PASSENGER_SCREEN, ZONE_GLOBAL) ?: getFunctionValue(FUNC_PASSENGER_SCREEN, 0)
         val avm = getFunctionValue(FUNC_AVM_360, 0) ?: getFunctionValue(FUNC_AVM_360, ZONE_GLOBAL)
 
@@ -480,14 +538,14 @@ object AdvancedVhalBridge {
             doorRlOpen = rl?.let { it != 2.0f },
             doorRrOpen = rr?.let { it != 2.0f },
             trunkOpenVhal = tr?.let { it != 2.0f },
-            lowBeamOn = getSignalInt(SIG_LOW_BEAM)?.let { it > 0 },
-            highBeamOn = getSignalInt(SIG_HIGH_BEAM)?.let { it > 0 },
-            turnLeftOn = tl?.let { it > 0 },
-            turnRightOn = trn?.let { it > 0 },
+            lowBeamOn = lowBeamVal?.let { it > 0 },
+            highBeamOn = highBeamVal?.let { it > 0 },
+            turnLeftOn = turnLeftResolved,
+            turnRightOn = turnRightResolved,
             avm360Active = avm?.let { it == 1 },
             passengerScreenOn = when (psd) {
-                0 -> true
-                1 -> false
+                1 -> true
+                0 -> false
                 else -> null
             },
             ignitionState = getSensorEvent(SENSOR_IGNITION),

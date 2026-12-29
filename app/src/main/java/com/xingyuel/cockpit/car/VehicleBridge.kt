@@ -170,9 +170,9 @@ class VehicleBridge(private val context: Context) {
             val m = mgr.javaClass.getMethod("getFloatProperty", intType, intType)
             val v = m.invoke(mgr, CarProperties.AAOS_TIRE_PRESSURE, areaId) as? Float ?: return null
             if (v.isNaN() || v.isInfinite() || v <= 0f) return null
-            // kPa -> bar (标准胎压 200~320 kPa -> 2.0~3.2 bar)
+            // kPa -> bar (标准胎压 200~320 kPa -> 2.0~3.2 bar；过滤吉利休眠占位值 3.50 bar)
             val bar = if (v > 20f) v / 100f else v
-            if (bar in 0.5f..5.0f) bar else null
+            if (bar in 0.5f..3.45f) bar else null
         } catch (_: Throwable) {
             null
         }
@@ -342,10 +342,12 @@ class VehicleBridge(private val context: Context) {
         if (oilLevelRaw != null) ApiCallTracker.markCalled("ecarx_oil")
         if (maintKmRaw != null || maintHoursRaw != null) ApiCallTracker.markCalled("ecarx_maint")
         if (indoorRaw != null || ambientRaw != null) ApiCallTracker.markCalled("ecarx_temp")
-        // V15.6.0 实车四轮胎压(0x500100~0x500400 kPa->bar) + 胎温(0x500500~0x500800 °C) + 休眠期间本地缓存与实时标识
+        // V15.26.0 实车四轮胎压(0x500100~0x500400 kPa->bar) + 胎温(0x500500~0x500800 °C)
+        // 过滤熄火静置时的 TPMS 休眠哨兵值（星越L 休眠未唤醒时会吐出四轮 350kPa / 3.50 bar + 0°C），防止污染上次真实胎压缓存
+        fun isValidRealBar(bar: Float?): Boolean = bar != null && bar in 0.6f..3.45f
         fun readTpmsBar(sensorId: Int): Float? {
             val kpa = runCatching { car.getSensorValue(sensorId) }.getOrNull() ?: return null
-            if (kpa.isNaN() || kpa.isInfinite() || kpa < 60f || kpa > 500f) return null
+            if (kpa.isNaN() || kpa.isInfinite() || kpa < 60f || kpa >= 345f) return null
             return kpa / 100f
         }
         fun readTpmsTemp(sensorId: Int): Int? {
@@ -357,11 +359,12 @@ class VehicleBridge(private val context: Context) {
         val liveFrBar = readTpmsBar(SENSOR_TPMS_FR_KPA) ?: readAaosTirePressureBar(0x2)
         val liveRlBar = readTpmsBar(SENSOR_TPMS_RL_KPA) ?: readAaosTirePressureBar(0x4)
         val liveRrBar = readTpmsBar(SENSOR_TPMS_RR_KPA) ?: readAaosTirePressureBar(0x8)
-        val liveFlTemp = readTpmsTemp(SENSOR_TPMS_FL_TEMP)
-        val liveFrTemp = readTpmsTemp(SENSOR_TPMS_FR_TEMP)
-        val liveRlTemp = readTpmsTemp(SENSOR_TPMS_RL_TEMP)
-        val liveRrTemp = readTpmsTemp(SENSOR_TPMS_RR_TEMP)
         val hasLiveTpms = liveFlBar != null || liveFrBar != null || liveRlBar != null || liveRrBar != null
+        // 仅在胎压传感器真正唤醒（hasLiveTpms=true）时才采信实时胎温，避免休眠态的 0°C 覆盖上次真实胎温
+        val liveFlTemp = if (hasLiveTpms) readTpmsTemp(SENSOR_TPMS_FL_TEMP) else null
+        val liveFrTemp = if (hasLiveTpms) readTpmsTemp(SENSOR_TPMS_FR_TEMP) else null
+        val liveRlTemp = if (hasLiveTpms) readTpmsTemp(SENSOR_TPMS_RL_TEMP) else null
+        val liveRrTemp = if (hasLiveTpms) readTpmsTemp(SENSOR_TPMS_RR_TEMP) else null
 
         val tpmsSp = context.getSharedPreferences("binz_tpms_cache", Context.MODE_PRIVATE)
         if (hasLiveTpms) {
@@ -377,17 +380,21 @@ class VehicleBridge(private val context: Context) {
                 putLong("updated_ms", System.currentTimeMillis())
             }.apply()
         }
-        fun cachedBar(key: String): Float? = if (tpmsSp.contains(key)) tpmsSp.getFloat(key, 0f).takeIf { it > 0.5f } else null
+        fun cachedBar(key: String): Float? = if (tpmsSp.contains(key)) tpmsSp.getFloat(key, 0f).takeIf { isValidRealBar(it) } else null
         fun cachedTemp(key: String): Int? = if (tpmsSp.contains(key)) tpmsSp.getInt(key, -999).takeIf { it > -100 } else null
 
-        val finalTpmsFlBar = liveFlBar ?: prev.tpmsFlBar ?: cachedBar("fl_bar")
-        val finalTpmsFrBar = liveFrBar ?: prev.tpmsFrBar ?: cachedBar("fr_bar")
-        val finalTpmsRlBar = liveRlBar ?: prev.tpmsRlBar ?: cachedBar("rl_bar")
-        val finalTpmsRrBar = liveRrBar ?: prev.tpmsRrBar ?: cachedBar("rr_bar")
-        val finalTpmsFlTemp = liveFlTemp ?: prev.tpmsFlTempC ?: cachedTemp("fl_temp")
-        val finalTpmsFrTemp = liveFrTemp ?: prev.tpmsFrTempC ?: cachedTemp("fr_temp")
-        val finalTpmsRlTemp = liveRlTemp ?: prev.tpmsRlTempC ?: cachedTemp("rl_temp")
-        val finalTpmsRrTemp = liveRrTemp ?: prev.tpmsRrTempC ?: cachedTemp("rr_temp")
+        val prevFl = prev.tpmsFlBar?.takeIf { isValidRealBar(it) }
+        val prevFr = prev.tpmsFrBar?.takeIf { isValidRealBar(it) }
+        val prevRl = prev.tpmsRlBar?.takeIf { isValidRealBar(it) }
+        val prevRr = prev.tpmsRrBar?.takeIf { isValidRealBar(it) }
+        val finalTpmsFlBar = liveFlBar ?: prevFl ?: cachedBar("fl_bar")
+        val finalTpmsFrBar = liveFrBar ?: prevFr ?: cachedBar("fr_bar")
+        val finalTpmsRlBar = liveRlBar ?: prevRl ?: cachedBar("rl_bar")
+        val finalTpmsRrBar = liveRrBar ?: prevRr ?: cachedBar("rr_bar")
+        val finalTpmsFlTemp = liveFlTemp ?: if (finalTpmsFlBar != null) (prev.tpmsFlTempC ?: cachedTemp("fl_temp")) else null
+        val finalTpmsFrTemp = liveFrTemp ?: if (finalTpmsFrBar != null) (prev.tpmsFrTempC ?: cachedTemp("fr_temp")) else null
+        val finalTpmsRlTemp = liveRlTemp ?: if (finalTpmsRlBar != null) (prev.tpmsRlTempC ?: cachedTemp("rl_temp")) else null
+        val finalTpmsRrTemp = liveRrTemp ?: if (finalTpmsRrBar != null) (prev.tpmsRrTempC ?: cachedTemp("rr_temp")) else null
 
         return prev.copy(
             ecarxAvailable = true,

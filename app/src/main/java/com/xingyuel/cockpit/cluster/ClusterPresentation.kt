@@ -16,8 +16,15 @@ import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.LinearInterpolator
 import androidx.compose.ui.graphics.toArgb
+import com.xingyuel.cockpit.bridge.AutoNaviBridge
 import com.xingyuel.cockpit.bridge.MediaNotificationStore
 import com.xingyuel.cockpit.car.VehicleSnapshot
+import com.xingyuel.cockpit.ui.ClusterWidgetItem
+import com.xingyuel.cockpit.ui.ClusterWidgetKind
+import com.xingyuel.cockpit.ui.CustomClusterLayoutStore
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.cos
@@ -159,7 +166,23 @@ class ClusterNativeView(context: Context) : View(context) {
     private var skin: ClusterSkin = ClusterSkinCatalog.builtInSkins.first()
     private var snapshot: VehicleSnapshot = VehicleSnapshot()
     private var cachedImagePath: String? = null
+    private var cachedDrawableRes: Int? = null
     private var cachedBitmap: Bitmap? = null
+    private var cachedLayoutSkinId: String? = null
+    private var cachedLayoutRev: Int = -1
+    private var layoutItems: List<ClusterWidgetItem> = emptyList()
+
+    private fun ensureLayoutLoaded() {
+        val rev = CustomClusterLayoutStore.revision
+        if (cachedLayoutSkinId != skin.id || cachedLayoutRev != rev) {
+            cachedLayoutSkinId = skin.id
+            cachedLayoutRev = rev
+            layoutItems = CustomClusterLayoutStore.loadForSkin(context, skin)
+        }
+    }
+
+    private fun widgetOf(kind: ClusterWidgetKind): ClusterWidgetItem? =
+        layoutItems.firstOrNull { it.kind == kind }
 
     // V14.4.0 开场动态加载过场进度 (0f -> 1f，约 2.4 秒：先柔和渐变显影，再拉开帷幕并扫表)
     private var introProgress: Float = 1f
@@ -245,11 +268,18 @@ class ClusterNativeView(context: Context) : View(context) {
         val skinChanged = newSkin.id != skin.id
         skin = newSkin
         snapshot = newSnapshot
-        if (cachedImagePath != newSkin.customImagePath) {
+        if (cachedImagePath != newSkin.customImagePath || cachedDrawableRes != newSkin.bgDrawableRes) {
             cachedImagePath = newSkin.customImagePath
-            cachedBitmap = newSkin.customImagePath?.let { path ->
-                val f = File(path)
-                if (f.exists()) runCatching { BitmapFactory.decodeFile(path) }.getOrNull() else null
+            cachedDrawableRes = newSkin.bgDrawableRes
+            cachedBitmap = when {
+                newSkin.customImagePath != null -> {
+                    val f = File(newSkin.customImagePath)
+                    if (f.exists()) runCatching { BitmapFactory.decodeFile(newSkin.customImagePath) }.getOrNull() else null
+                }
+                newSkin.bgDrawableRes != null -> {
+                    runCatching { BitmapFactory.decodeResource(resources, newSkin.bgDrawableRes) }.getOrNull()
+                }
+                else -> null
             }
         }
         if (triggerIntro || skinChanged) {
@@ -331,8 +361,10 @@ class ClusterNativeView(context: Context) : View(context) {
             val src = Rect(0, 0, bmp.width, bmp.height)
             val dst = RectF(0f, 0f, fullW, drawH)
             canvas.drawBitmap(bmp, src, dst, null)
-            scrimPaint.color = Color.argb(45, 0, 0, 0)
-            canvas.drawRect(dst, scrimPaint)
+            if (skin.bgDrawableRes == null) {
+                scrimPaint.color = Color.argb(45, 0, 0, 0)
+                canvas.drawRect(dst, scrimPaint)
+            }
         } else {
             bgPaint.shader = LinearGradient(
                 0f, 0f, fullW, drawH,
@@ -369,12 +401,14 @@ class ClusterNativeView(context: Context) : View(context) {
         val displayRpmFrac = if (introProgress < 1f) maxOf(realRpmFrac, sweepFactor * 0.92f) else realRpmFrac
         val displaySpdFrac = if (introProgress < 1f) maxOf(realSpdFrac, sweepFactor * 0.88f) else realSpdFrac
 
-        // 3. 按主题风格绘制主体（严格避让原厂顶栏、顶部居中车速、底部里程/挡位安全区）
+        // 3. 按主题风格绘制主体（读取该主题独立保存的模块化布局坐标/缩放/配色/显隐）
+        ensureLayoutLoaded()
         when (skin.style) {
             ClusterLayoutStyle.MECHA_WHITE -> drawMechaHudTheme(canvas, fullW, drawH, displayRpmFrac, displaySpdFrac)
             ClusterLayoutStyle.POINTER_DIAL, ClusterLayoutStyle.SPLIT_PLAYFUL -> drawDualDialTheme(canvas, fullW, drawH, displayRpmFrac, displaySpdFrac)
             ClusterLayoutStyle.APPLE_CLEAN, ClusterLayoutStyle.SUNNY_MINIMAL -> drawCleanMinimalTheme(canvas, fullW, drawH, displayRpmFrac, displaySpdFrac)
         }
+        drawExtraModularWidgets(canvas, fullW, drawH)
 
         // 4. V14.4.0 开场动态过场动画层（0~0.78 进度：先柔和渐变显影 -> 短暂停留 -> 左右丝滑拉开）
         if (introProgress < 0.78f) {
@@ -404,62 +438,88 @@ class ClusterNativeView(context: Context) : View(context) {
         val secondary = skin.textSecondary.toArgb()
         val isPopLight = Color.luminance(skin.bgStart.toArgb()) > 0.55f
 
-        // 彩绘波普装饰波浪与圆点（仅落在左右边缘，中间保持干净通透）
-        if (isPopLight) {
+        val isGuochao = skin.id == "guochao_red_gold"
+        // 彩绘波普装饰波浪与圆点（非内置插画底图时绘制）
+        if (isPopLight && skin.bgDrawableRes == null) {
             drawPopArtEdgeDecor(canvas, w, h, accent, accent2)
         }
 
-        // V14.8.3 2021款仪表防遮挡排版开关：开启时适当缩小并上移/右表盘左移，避开 QNX 底部黑边与右侧 R/N/D/P 栏
+        // V15.29.0 按主题模块化布局绘制：支持自由调整位置/缩放/配色/开关
         val antiOcc = AutomationPrefs.current().clusterAntiOcclusion2021
-        val radius = if (antiOcc) min(w * 0.128f, h * 0.268f) else min(w * 0.145f, h * 0.31f)
-        val cy = if (antiOcc) h * 0.44f else h * 0.50f
-        val leftCx = w * 0.195f
-        val rightCx = if (antiOcc) w * 0.765f else w * 0.805f
+        val baseRadius = when {
+            isGuochao -> min(w * 0.108f, h * 0.292f)
+            antiOcc -> min(w * 0.128f, h * 0.268f)
+            else -> min(w * 0.145f, h * 0.31f)
+        }
+        val dialFace = when {
+            isGuochao -> Color.argb(242, 253, 248, 236)
+            isPopLight -> Color.argb(238, 255, 255, 255)
+            else -> Color.argb(185, 10, 16, 28)
+        }
+        val rpmW = widgetOf(ClusterWidgetKind.RPM_DIAL)
+        if (rpmW == null || rpmW.visible) {
+            val rCx = w * (rpmW?.xFrac ?: if (isGuochao) 0.176f else 0.195f)
+            val rCy = h * (rpmW?.yFrac ?: if (isGuochao) 0.625f else if (antiOcc) 0.44f else 0.50f)
+            val rRad = baseRadius * (rpmW?.scale ?: 1f)
+            val rCol = rpmW?.accentHex?.toInt() ?: accent
+            drawAnalogTickDial(
+                canvas = canvas,
+                cx = rCx,
+                cy = rCy,
+                radius = rRad,
+                progress = rpmFrac,
+                maxMarks = 8,
+                stepLabelMultiplier = 1,
+                redlineStart = 6,
+                unitLabel = "×1000 r/min",
+                ringColor = rCol,
+                dialFaceColor = dialFace,
+                textPrimary = primary,
+                textSecondary = secondary
+            )
+        }
 
-        drawAnalogTickDial(
-            canvas = canvas,
-            cx = leftCx,
-            cy = cy,
-            radius = radius,
-            progress = rpmFrac,
-            maxMarks = 8,
-            stepLabelMultiplier = 1,
-            redlineStart = 6,
-            unitLabel = "×1000 r/min",
-            ringColor = accent,
-            dialFaceColor = if (isPopLight) Color.argb(238, 255, 255, 255) else Color.argb(185, 10, 16, 28),
-            textPrimary = primary,
-            textSecondary = secondary
-        )
+        val spdW = widgetOf(ClusterWidgetKind.SPEED_DIAL)
+        if (spdW == null || spdW.visible) {
+            val sCx = w * (spdW?.xFrac ?: if (isGuochao) 0.822f else if (antiOcc) 0.765f else 0.805f)
+            val sCy = h * (spdW?.yFrac ?: if (isGuochao) 0.625f else if (antiOcc) 0.44f else 0.50f)
+            val sRad = baseRadius * (spdW?.scale ?: 1f)
+            val sCol = spdW?.accentHex?.toInt() ?: accent2
+            drawAnalogTickDial(
+                canvas = canvas,
+                cx = sCx,
+                cy = sCy,
+                radius = sRad,
+                progress = spdFrac,
+                maxMarks = 12,
+                stepLabelMultiplier = 20,
+                redlineStart = 10,
+                unitLabel = "km/h",
+                ringColor = sCol,
+                dialFaceColor = dialFace,
+                textPrimary = primary,
+                textSecondary = secondary
+            )
+        }
 
-        drawAnalogTickDial(
-            canvas = canvas,
-            cx = rightCx,
-            cy = cy,
-            radius = radius,
-            progress = spdFrac,
-            maxMarks = 12,
-            stepLabelMultiplier = 20,
-            redlineStart = 10,
-            unitLabel = "km/h",
-            ringColor = accent2,
-            dialFaceColor = if (isPopLight) Color.argb(238, 255, 255, 255) else Color.argb(185, 10, 16, 28),
-            textPrimary = primary,
-            textSecondary = secondary
-        )
-
-        // 中央下方安全区 (y = 38% ~ 80%)：实时三行歌词（绝不侵入上方 0~32% 原厂车速区与底部 85~100% 原厂信息栏）
-        drawCenterLyricsStage(
-            canvas = canvas,
-            cx = w * 0.5f,
-            topY = h * 0.40f,
-            bottomY = h * 0.79f,
-            maxWidth = w * 0.34f,
-            accent = accent,
-            primary = primary,
-            secondary = secondary,
-            withSpectrum = false
-        )
+        val musicW = widgetOf(ClusterWidgetKind.MUSIC_LYRICS)
+        if (musicW == null || musicW.visible) {
+            val mScale = musicW?.scale ?: 1f
+            val mCx = w * (musicW?.xFrac ?: 0.50f)
+            val mCy = h * (musicW?.yFrac ?: 0.595f)
+            val mHalfH = h * 0.195f * mScale
+            drawCenterLyricsStage(
+                canvas = canvas,
+                cx = mCx,
+                topY = mCy - mHalfH,
+                bottomY = mCy + mHalfH,
+                maxWidth = w * 0.34f * mScale,
+                accent = musicW?.accentHex?.toInt() ?: accent,
+                primary = primary,
+                secondary = secondary,
+                withSpectrum = false
+            )
+        }
     }
 
     /**
@@ -470,6 +530,92 @@ class ClusterNativeView(context: Context) : View(context) {
         val accent2 = skin.secondary.toArgb()
         val primary = skin.textPrimary.toArgb()
         val secondary = skin.textSecondary.toArgb()
+
+        val rpmW = widgetOf(ClusterWidgetKind.RPM_DIAL)
+        val spdW = widgetOf(ClusterWidgetKind.SPEED_DIAL)
+        val musicW = widgetOf(ClusterWidgetKind.MUSIC_LYRICS)
+        val isMechaBlueprint = skin.id == "mecha_blueprint_dark"
+        if (isMechaBlueprint) {
+            // 星际机甲蓝图专属底部双对称能量条（支持模块化位置/缩放/配色/显隐）
+            if (rpmW == null || rpmW.visible) {
+                val rScale = rpmW?.scale ?: 1f
+                val barW = w * 0.275f * rScale
+                val barH = h * 0.068f * rScale
+                val barLeft = (w * (rpmW?.xFrac ?: 0.182f) - barW / 2f).coerceIn(w * 0.02f, w - barW - w * 0.02f)
+                val barY = (h * (rpmW?.yFrac ?: 0.825f) - barH / 2f).coerceIn(h * 0.08f, h - barH - h * 0.06f)
+                val rpmBaseCol = rpmW?.accentHex?.toInt() ?: Color.rgb(56, 189, 248)
+                val rpmColor = if (rpmFrac > 0.72f) Color.rgb(239, 68, 68) else rpmBaseCol
+                drawSlantedEnergyBar(
+                    canvas = canvas,
+                    left = barLeft,
+                    top = barY,
+                    barW = barW,
+                    barH = barH,
+                    progress = rpmFrac,
+                    activeColor = rpmColor,
+                    trackColor = Color.argb(65, Color.red(rpmBaseCol), Color.green(rpmBaseCol), Color.blue(rpmBaseCol)),
+                    flipRight = false
+                )
+                textPaint.textAlign = Paint.Align.LEFT
+                textPaint.color = Color.WHITE
+                textPaint.typeface = Typeface.DEFAULT_BOLD
+                textPaint.textSize = h * 0.046f * rScale
+                canvas.drawText("${snapshot.rpm ?: 0} RPM", barLeft, barY - h * 0.022f * rScale, textPaint)
+                textPaint.color = Color.rgb(125, 211, 252)
+                textPaint.textSize = h * 0.026f * rScale
+                textPaint.typeface = Typeface.DEFAULT
+                canvas.drawText("GEAR ${snapshot.gear} · THROTTLE ${snapshot.accelPercent?.toInt() ?: 0}%", barLeft, barY + barH + h * 0.042f * rScale, textPaint)
+            }
+
+            if (spdW == null || spdW.visible) {
+                val sScale = spdW?.scale ?: 1f
+                val barW = w * 0.275f * sScale
+                val barH = h * 0.068f * sScale
+                val barLeft = (w * (spdW?.xFrac ?: 0.818f) - barW / 2f).coerceIn(w * 0.02f, w - barW - w * 0.02f)
+                val barY = (h * (spdW?.yFrac ?: 0.825f) - barH / 2f).coerceIn(h * 0.08f, h - barH - h * 0.06f)
+                val spdCol = spdW?.accentHex?.toInt() ?: Color.rgb(56, 189, 248)
+                drawSlantedEnergyBar(
+                    canvas = canvas,
+                    left = barLeft,
+                    top = barY,
+                    barW = barW,
+                    barH = barH,
+                    progress = spdFrac,
+                    activeColor = spdCol,
+                    trackColor = Color.argb(65, Color.red(spdCol), Color.green(spdCol), Color.blue(spdCol)),
+                    flipRight = true
+                )
+                textPaint.textAlign = Paint.Align.RIGHT
+                textPaint.color = Color.WHITE
+                textPaint.typeface = Typeface.DEFAULT_BOLD
+                textPaint.textSize = h * 0.046f * sScale
+                canvas.drawText("${snapshot.speedKmh ?: 0} KM/H", barLeft + barW, barY - h * 0.022f * sScale, textPaint)
+                textPaint.color = Color.rgb(125, 211, 252)
+                textPaint.textSize = h * 0.026f * sScale
+                textPaint.typeface = Typeface.DEFAULT
+                canvas.drawText("BRAKE ${snapshot.brakePercent?.toInt() ?: 0}% · STEER ${snapshot.steeringAngleRaw?.toInt() ?: 0}°", barLeft + barW, barY + barH + h * 0.042f * sScale, textPaint)
+            }
+            textPaint.textAlign = Paint.Align.CENTER
+
+            if (musicW == null || musicW.visible) {
+                val mScale = musicW?.scale ?: 1f
+                val mCx = w * (musicW?.xFrac ?: 0.50f)
+                val mCy = h * (musicW?.yFrac ?: 0.57f)
+                val mHalfH = h * 0.21f * mScale
+                drawCenterLyricsStage(
+                    canvas = canvas,
+                    cx = mCx,
+                    topY = mCy - mHalfH,
+                    bottomY = mCy + mHalfH,
+                    maxWidth = w * 0.30f * mScale,
+                    accent = musicW?.accentHex?.toInt() ?: accent,
+                    primary = primary,
+                    secondary = secondary,
+                    withSpectrum = true
+                )
+            }
+            return
+        }
 
         // 左右斜切机甲飞翼装饰（避开顶栏 0~13% 和底栏 85~100%）
         val leftWing = Path().apply {
@@ -506,66 +652,82 @@ class ClusterNativeView(context: Context) : View(context) {
         canvas.drawLine(w * 0.24f, h * 0.02f, w * 0.15f, h * 0.62f, strokePaint)
         canvas.drawLine(w * 0.76f, h * 0.02f, w * 0.85f, h * 0.62f, strokePaint)
 
-        // V14.8.1 实车避让安全区：避开左侧原厂白色小车(x<16%)、右侧 R/N/D 挡位条(x>88%) 与底部原厂通栏(y>78%)
-        // 左翼：机甲分段斜切 RPM 能量条 (x = 16.5% ~ 34.5%, y = 50% ~ 57%)
-        drawSlantedEnergyBar(
-            canvas = canvas,
-            left = w * 0.165f,
-            top = h * 0.50f,
-            barW = w * 0.18f,
-            barH = h * 0.064f,
-            progress = rpmFrac,
-            activeColor = accent,
-            trackColor = Color.argb(38, Color.red(primary), Color.green(primary), Color.blue(primary)),
-            flipRight = false
-        )
-        textPaint.textAlign = Paint.Align.LEFT
-        textPaint.color = primary
-        textPaint.typeface = Typeface.DEFAULT_BOLD
-        textPaint.textSize = h * 0.046f
-        val rpmVal = snapshot.rpm ?: 0
-        canvas.drawText("${rpmVal} RPM", w * 0.165f, h * 0.472f, textPaint)
-        textPaint.color = secondary
-        textPaint.textSize = h * 0.028f
-        textPaint.typeface = Typeface.DEFAULT
-        canvas.drawText("ENGINE · ${snapshot.accelPercent?.toInt() ?: 0}%", w * 0.165f, h * 0.618f, textPaint)
+        if (rpmW == null || rpmW.visible) {
+            val rScale = rpmW?.scale ?: 1f
+            val barW = w * 0.18f * rScale
+            val barH = h * 0.064f * rScale
+            val left = (w * (rpmW?.xFrac ?: 0.255f) - barW / 2f).coerceIn(w * 0.02f, w - barW - w * 0.02f)
+            val top = (h * (rpmW?.yFrac ?: 0.535f) - barH / 2f).coerceIn(h * 0.08f, h - barH - h * 0.06f)
+            drawSlantedEnergyBar(
+                canvas = canvas,
+                left = left,
+                top = top,
+                barW = barW,
+                barH = barH,
+                progress = rpmFrac,
+                activeColor = rpmW?.accentHex?.toInt() ?: accent,
+                trackColor = Color.argb(38, Color.red(primary), Color.green(primary), Color.blue(primary)),
+                flipRight = false
+            )
+            textPaint.textAlign = Paint.Align.LEFT
+            textPaint.color = primary
+            textPaint.typeface = Typeface.DEFAULT_BOLD
+            textPaint.textSize = h * 0.046f * rScale
+            val rpmVal = snapshot.rpm ?: 0
+            canvas.drawText("${rpmVal} RPM", left, top - h * 0.028f * rScale, textPaint)
+            textPaint.color = secondary
+            textPaint.textSize = h * 0.028f * rScale
+            textPaint.typeface = Typeface.DEFAULT
+            canvas.drawText("ENGINE · ${snapshot.accelPercent?.toInt() ?: 0}%", left, top + barH + h * 0.052f * rScale, textPaint)
+        }
 
-        // 右翼：机甲分段斜切 车速能量条 (x = 65.5% ~ 83.5%, y = 50% ~ 57%)
-        drawSlantedEnergyBar(
-            canvas = canvas,
-            left = w * 0.655f,
-            top = h * 0.50f,
-            barW = w * 0.18f,
-            barH = h * 0.064f,
-            progress = spdFrac,
-            activeColor = accent2,
-            trackColor = Color.argb(38, Color.red(primary), Color.green(primary), Color.blue(primary)),
-            flipRight = true
-        )
-        textPaint.textAlign = Paint.Align.RIGHT
-        textPaint.color = primary
-        textPaint.typeface = Typeface.DEFAULT_BOLD
-        textPaint.textSize = h * 0.046f
-        val spdVal = snapshot.speedKmh ?: 0
-        canvas.drawText("${spdVal} KM/H", w * 0.835f, h * 0.472f, textPaint)
-        textPaint.color = secondary
-        textPaint.textSize = h * 0.028f
-        textPaint.typeface = Typeface.DEFAULT
-        canvas.drawText("BRAKE ${snapshot.brakePercent?.toInt() ?: 0}% · STEER ${snapshot.steeringAngleRaw?.toInt() ?: 0}°", w * 0.835f, h * 0.618f, textPaint)
+        if (spdW == null || spdW.visible) {
+            val sScale = spdW?.scale ?: 1f
+            val barW = w * 0.18f * sScale
+            val barH = h * 0.064f * sScale
+            val left = (w * (spdW?.xFrac ?: 0.745f) - barW / 2f).coerceIn(w * 0.02f, w - barW - w * 0.02f)
+            val top = (h * (spdW?.yFrac ?: 0.535f) - barH / 2f).coerceIn(h * 0.08f, h - barH - h * 0.06f)
+            drawSlantedEnergyBar(
+                canvas = canvas,
+                left = left,
+                top = top,
+                barW = barW,
+                barH = barH,
+                progress = spdFrac,
+                activeColor = spdW?.accentHex?.toInt() ?: accent2,
+                trackColor = Color.argb(38, Color.red(primary), Color.green(primary), Color.blue(primary)),
+                flipRight = true
+            )
+            textPaint.textAlign = Paint.Align.RIGHT
+            textPaint.color = primary
+            textPaint.typeface = Typeface.DEFAULT_BOLD
+            textPaint.textSize = h * 0.046f * sScale
+            val spdVal = snapshot.speedKmh ?: 0
+            canvas.drawText("${spdVal} KM/H", left + barW, top - h * 0.028f * sScale, textPaint)
+            textPaint.color = secondary
+            textPaint.textSize = h * 0.028f * sScale
+            textPaint.typeface = Typeface.DEFAULT
+            canvas.drawText("BRAKE ${snapshot.brakePercent?.toInt() ?: 0}% · STEER ${snapshot.steeringAngleRaw?.toInt() ?: 0}°", left + barW, top + barH + h * 0.052f * sScale, textPaint)
+        }
         textPaint.textAlign = Paint.Align.CENTER
 
-        // 中央安全区 (y = 33% ~ 76%)：三行实时滚动歌词 + 底部动态音频声浪柱（完全在底部原厂媒体条之上）
-        drawCenterLyricsStage(
-            canvas = canvas,
-            cx = w * 0.5f,
-            topY = h * 0.33f,
-            bottomY = h * 0.76f,
-            maxWidth = w * 0.30f,
-            accent = accent,
-            primary = primary,
-            secondary = secondary,
-            withSpectrum = true
-        )
+        if (musicW == null || musicW.visible) {
+            val mScale = musicW?.scale ?: 1f
+            val mCx = w * (musicW?.xFrac ?: 0.50f)
+            val mCy = h * (musicW?.yFrac ?: 0.545f)
+            val mHalfH = h * 0.215f * mScale
+            drawCenterLyricsStage(
+                canvas = canvas,
+                cx = mCx,
+                topY = mCy - mHalfH,
+                bottomY = mCy + mHalfH,
+                maxWidth = w * 0.30f * mScale,
+                accent = musicW?.accentHex?.toInt() ?: accent,
+                primary = primary,
+                secondary = secondary,
+                withSpectrum = true
+            )
+        }
     }
 
     /**
@@ -578,27 +740,55 @@ class ClusterNativeView(context: Context) : View(context) {
         val secondary = skin.textSecondary.toArgb()
 
         val antiOcc = AutomationPrefs.current().clusterAntiOcclusion2021
-        val radius = if (antiOcc) min(w * 0.122f, h * 0.255f) else min(w * 0.135f, h * 0.29f)
-        val cy = if (antiOcc) h * 0.44f else h * 0.50f
-        drawSimpleArcRing(
-            canvas, w * 0.19f, cy, radius, rpmFrac, accent, primary, secondary,
-            snapshot.rpm?.let { String.format("%.1f", it / 1000f) } ?: "--", "×1000 RPM"
-        )
-        drawSimpleArcRing(
-            canvas, if (antiOcc) w * 0.765f else w * 0.81f, cy, radius, spdFrac, accent2, primary, secondary,
-            snapshot.speedKmh?.toString() ?: "--", "KM/H"
-        )
-        drawCenterLyricsStage(
-            canvas = canvas,
-            cx = w * 0.5f,
-            topY = h * 0.40f,
-            bottomY = h * 0.79f,
-            maxWidth = w * 0.36f,
-            accent = accent,
-            primary = primary,
-            secondary = secondary,
-            withSpectrum = false
-        )
+        val baseRadius = if (antiOcc) min(w * 0.122f, h * 0.255f) else min(w * 0.135f, h * 0.29f)
+        val rpmW = widgetOf(ClusterWidgetKind.RPM_DIAL)
+        if (rpmW == null || rpmW.visible) {
+            drawSimpleArcRing(
+                canvas,
+                w * (rpmW?.xFrac ?: 0.19f),
+                h * (rpmW?.yFrac ?: if (antiOcc) 0.44f else 0.50f),
+                baseRadius * (rpmW?.scale ?: 1f),
+                rpmFrac,
+                rpmW?.accentHex?.toInt() ?: accent,
+                primary,
+                secondary,
+                snapshot.rpm?.let { String.format("%.1f", it / 1000f) } ?: "--",
+                "×1000 RPM"
+            )
+        }
+        val spdW = widgetOf(ClusterWidgetKind.SPEED_DIAL)
+        if (spdW == null || spdW.visible) {
+            drawSimpleArcRing(
+                canvas,
+                w * (spdW?.xFrac ?: if (antiOcc) 0.765f else 0.81f),
+                h * (spdW?.yFrac ?: if (antiOcc) 0.44f else 0.50f),
+                baseRadius * (spdW?.scale ?: 1f),
+                spdFrac,
+                spdW?.accentHex?.toInt() ?: accent2,
+                primary,
+                secondary,
+                snapshot.speedKmh?.toString() ?: "--",
+                "KM/H"
+            )
+        }
+        val musicW = widgetOf(ClusterWidgetKind.MUSIC_LYRICS)
+        if (musicW == null || musicW.visible) {
+            val mScale = musicW?.scale ?: 1f
+            val mCx = w * (musicW?.xFrac ?: 0.50f)
+            val mCy = h * (musicW?.yFrac ?: 0.595f)
+            val mHalfH = h * 0.195f * mScale
+            drawCenterLyricsStage(
+                canvas = canvas,
+                cx = mCx,
+                topY = mCy - mHalfH,
+                bottomY = mCy + mHalfH,
+                maxWidth = w * 0.36f * mScale,
+                accent = musicW?.accentHex?.toInt() ?: accent,
+                primary = primary,
+                secondary = secondary,
+                withSpectrum = false
+            )
+        }
     }
 
     /**
@@ -622,7 +812,55 @@ class ClusterNativeView(context: Context) : View(context) {
         val leftCol = skin.accent.toArgb()
         val rightCol = skin.secondary.toArgb()
 
-        if (skin.style == ClusterLayoutStyle.MECHA_WHITE) {
+        if (skin.id == "guochao_red_gold") {
+            // 国潮红金专属开场：朱红金钉双扇大门缓缓推开 + 金边祥云匾额 + 红梅花瓣飘落
+            val doorRed = Color.argb(alpha, 153, 27, 27)
+            val doorGold = Color.argb(alpha, 234, 179, 8)
+            val frameDark = Color.argb(alpha, 92, 16, 16)
+            // 左门扇
+            fillPaint.color = doorRed
+            canvas.drawRect(-slideOffset, 0f, halfW - slideOffset, h, fillPaint)
+            strokePaint.color = doorGold
+            strokePaint.strokeWidth = 6f
+            canvas.drawRect(-slideOffset + 14f, 14f, halfW - slideOffset - 6f, h - 14f, strokePaint)
+            // 右门扇
+            fillPaint.color = doorRed
+            canvas.drawRect(halfW + slideOffset, 0f, w + slideOffset, h, fillPaint)
+            canvas.drawRect(halfW + slideOffset + 6f, 14f, w + slideOffset - 14f, h - 14f, strokePaint)
+            // 门环铜扣
+            val ringY = h * 0.52f
+            val ringR = h * 0.055f
+            fillPaint.color = frameDark
+            canvas.drawCircle(halfW - slideOffset - h * 0.09f, ringY, ringR * 1.15f, fillPaint)
+            canvas.drawCircle(halfW + slideOffset + h * 0.09f, ringY, ringR * 1.15f, fillPaint)
+            strokePaint.color = doorGold
+            strokePaint.strokeWidth = 5f
+            canvas.drawCircle(halfW - slideOffset - h * 0.09f, ringY, ringR, strokePaint)
+            canvas.drawCircle(halfW + slideOffset + h * 0.09f, ringY, ringR, strokePaint)
+            // 飘落红梅花瓣
+            for (i in 0 until 14) {
+                val px = (w * ((i * 73 % 100) / 100f) + openFrac * 90f * (if (i % 2 == 0) 1f else -1f))
+                val py = ((h * ((i * 37 % 100) / 100f) + openFrac * h * 0.65f) % h)
+                fillPaint.color = Color.argb((alpha * 0.85f).toInt(), 244, 63, 94)
+                canvas.drawOval(px - 7f, py - 4f, px + 7f, py + 4f, fillPaint)
+            }
+            // 居中金边牌匾
+            if (openFrac < 0.65f) {
+                val plaqueAlpha = (fadeInFrac * (1f - openFrac / 0.65f) * 255f).toInt().coerceIn(0, 255)
+                val pw = w * 0.28f
+                val ph = h * 0.22f
+                val pRect = RectF(halfW - pw / 2f, h * 0.5f - ph / 2f, halfW + pw / 2f, h * 0.5f + ph / 2f)
+                fillPaint.color = Color.argb(plaqueAlpha, 127, 29, 29)
+                canvas.drawRoundRect(pRect, 18f, 18f, fillPaint)
+                strokePaint.color = Color.argb(plaqueAlpha, 250, 204, 21)
+                strokePaint.strokeWidth = 5f
+                canvas.drawRoundRect(pRect, 18f, 18f, strokePaint)
+                textPaint.color = Color.argb(plaqueAlpha, 254, 243, 199)
+                textPaint.typeface = Typeface.DEFAULT_BOLD
+                textPaint.textSize = h * 0.068f
+                canvas.drawText("国潮红金 · 一路平安", halfW, h * 0.525f, textPaint)
+            }
+        } else if (skin.style == ClusterLayoutStyle.MECHA_WHITE) {
             // 机甲斜切装甲门向两侧滑开
             val slant = w * 0.08f
             val leftPath = Path().apply {
@@ -978,6 +1216,160 @@ class ClusterNativeView(context: Context) : View(context) {
                 canvas.drawRoundRect(bx, baseY - bh, bx + barW, baseY, 4f, 4f, fillPaint)
             }
         }
+    }
+    /**
+     * V15.29.0 绘制用户开启的独立仪表模块（地图导航 / 胎压显示 / 油量续航 / 数字时钟 / 水温显示 / 氛围线）
+     */
+    private fun drawExtraModularWidgets(canvas: Canvas, w: Float, h: Float) {
+        layoutItems.filter { it.visible }.forEach { item ->
+            val cx = w * item.xFrac
+            val cy = h * item.yFrac
+            val col = item.accentHex.toInt()
+            val bw = w * item.kind.defaultW * item.scale
+            val bh = h * item.kind.defaultH * item.scale
+            val rect = RectF(cx - bw / 2f, cy - bh / 2f, cx + bw / 2f, cy + bh / 2f)
+            val corner = (min(bw, bh) * 0.16f).coerceIn(8f, 22f)
+
+            when (item.kind) {
+                ClusterWidgetKind.NAVI_MAP -> {
+                    fillPaint.color = Color.argb(188, 10, 18, 32)
+                    canvas.drawRoundRect(rect, corner, corner, fillPaint)
+                    strokePaint.color = Color.argb(190, Color.red(col), Color.green(col), Color.blue(col))
+                    strokePaint.strokeWidth = 2.6f
+                    canvas.drawRoundRect(rect, corner, corner, strokePaint)
+
+                    val nav = AutoNaviBridge.latestGlobal
+                    val active = nav.active && (System.currentTimeMillis() - nav.lastUpdateMs) < 90_000L
+                    val distText = when {
+                        !active -> "高德导航待命"
+                        nav.segRemainMeters >= 1000 -> String.format("↱ %.1f km", nav.segRemainMeters / 1000f)
+                        nav.segRemainMeters > 0 -> "↱ ${nav.segRemainMeters} m"
+                        else -> "↱ 前方直行"
+                    }
+                    val roadText = if (active) {
+                        nav.nextRoad.ifBlank { nav.curRoad.ifBlank { "沿当前道路行驶" } }
+                    } else {
+                        "开启高德导航自动同步指引"
+                    }
+                    val subText = if (active && nav.routeRemainMeters > 0) {
+                        val remainKm = String.format("%.1fkm", nav.routeRemainMeters / 1000f)
+                        val minLeft = (nav.routeRemainSec / 60).coerceAtLeast(1)
+                        val limitStr = if (nav.speedLimit > 0) " · 限速${nav.speedLimit}" else ""
+                        "剩余 $remainKm · 约${minLeft}分钟$limitStr"
+                    } else {
+                        "实时路况 · 路口引导"
+                    }
+                    textPaint.textAlign = Paint.Align.CENTER
+                    textPaint.color = col
+                    textPaint.typeface = Typeface.DEFAULT_BOLD
+                    textPaint.textSize = (bh * 0.25f).coerceIn(10f, 34f)
+                    canvas.drawText(distText, cx, rect.top + bh * 0.34f, textPaint)
+
+                    textPaint.color = Color.WHITE
+                    textPaint.typeface = Typeface.DEFAULT_BOLD
+                    textPaint.textSize = (bh * 0.19f).coerceIn(9f, 26f)
+                    val clippedRoad = if (roadText.length > 14) roadText.take(13) + "…" else roadText
+                    canvas.drawText(clippedRoad, cx, rect.top + bh * 0.62f, textPaint)
+
+                    textPaint.color = Color.argb(195, 203, 213, 225)
+                    textPaint.typeface = Typeface.DEFAULT
+                    textPaint.textSize = (bh * 0.145f).coerceIn(7.5f, 20f)
+                    canvas.drawText(subText, cx, rect.top + bh * 0.85f, textPaint)
+                }
+
+                ClusterWidgetKind.TPMS_MINI -> {
+                    fillPaint.color = Color.argb(188, 10, 18, 30)
+                    canvas.drawRoundRect(rect, corner, corner, fillPaint)
+                    strokePaint.color = Color.argb(185, Color.red(col), Color.green(col), Color.blue(col))
+                    strokePaint.strokeWidth = 2.4f
+                    canvas.drawRoundRect(rect, corner, corner, strokePaint)
+
+                    textPaint.textAlign = Paint.Align.CENTER
+                    textPaint.color = col
+                    textPaint.typeface = Typeface.DEFAULT_BOLD
+                    textPaint.textSize = (bh * 0.17f).coerceIn(8f, 22f)
+                    canvas.drawText("四轮胎压 (Bar)", cx, rect.top + bh * 0.23f, textPaint)
+
+                    fun drawTire(label: String, bar: Float?, tx: Float, ty: Float) {
+                        val warn = bar != null && (bar < 2.0f || bar > 2.9f)
+                        textPaint.color = if (warn) Color.rgb(248, 113, 113) else Color.WHITE
+                        textPaint.typeface = Typeface.DEFAULT_BOLD
+                        textPaint.textSize = (bh * 0.21f).coerceIn(9f, 26f)
+                        val valTxt = bar?.let { String.format("%.2f", it) } ?: "--"
+                        canvas.drawText("$label $valTxt", tx, ty, textPaint)
+                    }
+                    val leftX = rect.left + bw * 0.27f
+                    val rightX = rect.left + bw * 0.73f
+                    drawTire("FL", snapshot.tpmsFlBar, leftX, rect.top + bh * 0.56f)
+                    drawTire("FR", snapshot.tpmsFrBar, rightX, rect.top + bh * 0.56f)
+                    drawTire("RL", snapshot.tpmsRlBar, leftX, rect.top + bh * 0.84f)
+                    drawTire("RR", snapshot.tpmsRrBar, rightX, rect.top + bh * 0.84f)
+                }
+
+                ClusterWidgetKind.FUEL_BAR -> {
+                    fillPaint.color = Color.argb(180, 12, 18, 28)
+                    canvas.drawRoundRect(rect, corner, corner, fillPaint)
+                    strokePaint.color = Color.argb(175, Color.red(col), Color.green(col), Color.blue(col))
+                    strokePaint.strokeWidth = 2.2f
+                    canvas.drawRoundRect(rect, corner, corner, strokePaint)
+
+                    val pct = snapshot.fuelPercent.coerceIn(0f, 100f)
+                    val rangeTxt = snapshot.rangeKm?.let { " · 续航 ${it}km" } ?: ""
+                    textPaint.textAlign = Paint.Align.CENTER
+                    textPaint.color = col
+                    textPaint.typeface = Typeface.DEFAULT_BOLD
+                    textPaint.textSize = (bh * 0.29f).coerceIn(9f, 26f)
+                    canvas.drawText("油量 ${pct.toInt()}%$rangeTxt", cx, rect.top + bh * 0.44f, textPaint)
+
+                    val pad = bw * 0.08f
+                    val barRect = RectF(rect.left + pad, rect.top + bh * 0.62f, rect.right - pad, rect.top + bh * 0.80f)
+                    fillPaint.color = Color.argb(55, 255, 255, 255)
+                    canvas.drawRoundRect(barRect, 6f, 6f, fillPaint)
+                    val fillW = (barRect.width() * (pct / 100f)).coerceAtLeast(6f)
+                    fillPaint.color = col
+                    canvas.drawRoundRect(RectF(barRect.left, barRect.top, barRect.left + fillW, barRect.bottom), 6f, 6f, fillPaint)
+                }
+
+                ClusterWidgetKind.CLOCK_TAG -> {
+                    fillPaint.color = Color.argb(168, 10, 16, 26)
+                    canvas.drawRoundRect(rect, corner, corner, fillPaint)
+                    strokePaint.color = Color.argb(150, Color.red(col), Color.green(col), Color.blue(col))
+                    strokePaint.strokeWidth = 2f
+                    canvas.drawRoundRect(rect, corner, corner, strokePaint)
+
+                    val timeStr = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
+                    textPaint.textAlign = Paint.Align.CENTER
+                    textPaint.color = col
+                    textPaint.typeface = Typeface.DEFAULT_BOLD
+                    textPaint.textSize = (bh * 0.50f).coerceIn(12f, 40f)
+                    canvas.drawText(timeStr, cx, cy + textPaint.textSize * 0.34f, textPaint)
+                }
+
+                ClusterWidgetKind.COOLANT_TAG -> {
+                    fillPaint.color = Color.argb(175, 10, 16, 28)
+                    canvas.drawRoundRect(rect, corner, corner, fillPaint)
+                    strokePaint.color = Color.argb(175, Color.red(col), Color.green(col), Color.blue(col))
+                    strokePaint.strokeWidth = 2f
+                    canvas.drawRoundRect(rect, corner, corner, strokePaint)
+
+                    textPaint.textAlign = Paint.Align.CENTER
+                    textPaint.color = col
+                    textPaint.typeface = Typeface.DEFAULT_BOLD
+                    textPaint.textSize = (bh * 0.36f).coerceIn(10f, 30f)
+                    canvas.drawText("水温 ${snapshot.coolantC ?: 88}°C", cx, cy + textPaint.textSize * 0.34f, textPaint)
+                }
+
+                ClusterWidgetKind.ACCENT_LINES -> {
+                    fillPaint.color = Color.argb(220, Color.red(col), Color.green(col), Color.blue(col))
+                    canvas.drawRoundRect(RectF(rect.left, rect.top, rect.right, rect.top + (bh * 0.24f).coerceAtLeast(3f)), 4f, 4f, fillPaint)
+                    fillPaint.color = Color.argb(130, Color.red(col), Color.green(col), Color.blue(col))
+                    canvas.drawRoundRect(RectF(rect.left, rect.bottom - (bh * 0.16f).coerceAtLeast(2f), rect.right, rect.bottom), 4f, 4f, fillPaint)
+                }
+
+                ClusterWidgetKind.RPM_DIAL, ClusterWidgetKind.SPEED_DIAL, ClusterWidgetKind.MUSIC_LYRICS -> Unit
+            }
+        }
+        textPaint.textAlign = Paint.Align.CENTER
     }
 }
 

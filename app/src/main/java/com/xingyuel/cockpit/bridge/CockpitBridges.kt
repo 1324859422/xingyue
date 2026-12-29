@@ -386,6 +386,8 @@ class AutoNaviBridge(private val context: Context) {
     companion object {
         const val ACTION_AMAP_SEND = "AUTONAVI_STANDARD_BROADCAST_SEND"
         const val ACTION_AMAP_RECV = "AUTONAVI_STANDARD_BROADCAST_RECV"
+        @Volatile
+        var latestGlobal: AutoNaviSnapshot = AutoNaviSnapshot()
     }
 
     @Volatile
@@ -416,6 +418,7 @@ class AutoNaviBridge(private val context: Context) {
                 trafficCountdownSec = trafficSec.coerceAtLeast(0),
                 lastUpdateMs = System.currentTimeMillis()
             )
+            latestGlobal = latest
         }
     }
 

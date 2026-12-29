@@ -666,7 +666,8 @@ private fun CockpitApp(
     var showPermissionCenter by remember { mutableStateOf(false) }
     var showServiceStatusDialog by remember { mutableStateOf(false) }
     var showAutoStartOverlay by remember { mutableStateOf(false) }
-    var showClusterEditor by remember { mutableStateOf(false) }
+    var editingClusterSkin by remember { mutableStateOf<ClusterSkin?>(null) }
+    var clusterLayoutTick by remember { mutableIntStateOf(0) }
     var showCompactTopMenu by remember { mutableStateOf(false) }
     var layoutDragLocked by remember { mutableStateOf(prefs.getBoolean("layout_drag_locked", true)) }
     var autoWifiOn by remember { mutableStateOf(prefs.getBoolean("auto_wifi_on", false)) }
@@ -1245,6 +1246,17 @@ private fun CockpitApp(
     // 启动后静默检测 Gitee 国内更新（发现新版自动弹窗提示）
     LaunchedEffect(Unit) {
         delay(6000)
+        // V15.27.0 启动延迟 3.5 秒检查年检 & 保险到期提醒（遵守 3 个提前天数 + 到期当天 + 每日上限规则）
+        scope.launch {
+            delay(3500L)
+            val prof = profileStore.loadProfile()
+            val announced = soundManager.checkAndAnnounceDueReminders(
+                insuranceDaysLeft = prof.insuranceDaysLeft,
+                inspectionDaysLeft = prof.inspectionDaysLeft,
+                forceTest = false
+            )
+            announced.forEach { msg -> CockpitBannerBus.show(msg) }
+        }
         AutoUpdater.checkForUpdate(context).onSuccess { info ->
             if (info != null) {
                 availableUpdate = info
@@ -1335,32 +1347,6 @@ private fun CockpitApp(
                 prevDoorRl = snapshot.doorRlOpen
                 prevDoorRr = snapshot.doorRrOpen
                 prevTrunkOpen = snapshot.trunkOpen
-                val liveVhal = com.xingyuel.cockpit.automation.AutomationEngine.status.value.latestVhal
-                val curTurnL = liveVhal.turnLeftOn == true
-                val curTurnR = liveVhal.turnRightOn == true
-                val prevHaz = prevTurnLeft && prevTurnRight
-                val curHaz = curTurnL && curTurnR
-                if (curHaz && !prevHaz) {
-                    soundManager.play(SoundEvent.HAZARD_ON)
-                } else if (!curHaz && prevHaz) {
-                    soundManager.play(SoundEvent.HAZARD_OFF)
-                } else if (!curHaz) {
-                    if (curTurnL && !prevTurnLeft) soundManager.play(SoundEvent.TURN_LEFT_ON)
-                    if (curTurnR && !prevTurnRight) soundManager.play(SoundEvent.TURN_RIGHT_ON)
-                }
-                prevTurnLeft = curTurnL
-                prevTurnRight = curTurnR
-                val nowAlertMs = System.currentTimeMillis()
-                if (snapshot.tpmsIsLive && nowAlertMs - lastTpmsWarnMs > 180_000L) {
-                    val bars = listOfNotNull(snapshot.tpmsFlBar, snapshot.tpmsFrBar, snapshot.tpmsRlBar, snapshot.tpmsRrBar)
-                    if (bars.any { it < 2.0f }) {
-                        lastTpmsWarnMs = nowAlertMs
-                        soundManager.play(SoundEvent.TPMS_LOW)
-                    } else if (bars.any { it > 2.9f }) {
-                        lastTpmsWarnMs = nowAlertMs
-                        soundManager.play(SoundEvent.TPMS_HIGH)
-                    }
-                }
                 doorFlTicks = 0; doorFrTicks = 0; doorRlTicks = 0; doorRrTicks = 0; trunkOpenTicks = 0
             } else {
                 fun handleDoor(
@@ -1392,6 +1378,38 @@ private fun CockpitApp(
                 prevDoorRl = snapshot.doorRlOpen
                 prevDoorRr = snapshot.doorRrOpen
                 prevTrunkOpen = snapshot.trunkOpen
+            }
+
+            // V15.27.0 实车转向灯 / 双闪 + 胎压预警持续监听（移出 3 秒初始化分支，且不依赖自动化总开关）
+            if (snapshot.ecarxAvailable) {
+                val (directL, directR) = com.xingyuel.cockpit.automation.AdvancedVhalBridge.readTurnSignals(context)
+                val liveVhal = com.xingyuel.cockpit.automation.AutomationEngine.status.value.latestVhal
+                val curTurnL = (directL ?: liveVhal.turnLeftOn) == true
+                val curTurnR = (directR ?: liveVhal.turnRightOn) == true
+                val prevHaz = prevTurnLeft && prevTurnRight
+                val curHaz = curTurnL && curTurnR
+                if (curHaz && !prevHaz) {
+                    soundManager.play(SoundEvent.HAZARD_ON)
+                } else if (!curHaz && prevHaz) {
+                    soundManager.play(SoundEvent.HAZARD_OFF)
+                } else if (!curHaz) {
+                    if (curTurnL && !prevTurnLeft) soundManager.play(SoundEvent.TURN_LEFT_ON)
+                    if (curTurnR && !prevTurnRight) soundManager.play(SoundEvent.TURN_RIGHT_ON)
+                }
+                prevTurnLeft = curTurnL
+                prevTurnRight = curTurnR
+
+                val nowAlertMs = System.currentTimeMillis()
+                if (snapshot.tpmsIsLive && nowAlertMs - lastTpmsWarnMs > 180_000L) {
+                    val bars = listOfNotNull(snapshot.tpmsFlBar, snapshot.tpmsFrBar, snapshot.tpmsRlBar, snapshot.tpmsRrBar)
+                    if (bars.any { it < 2.0f }) {
+                        lastTpmsWarnMs = nowAlertMs
+                        soundManager.play(SoundEvent.TPMS_LOW)
+                    } else if (bars.any { it > 2.9f }) {
+                        lastTpmsWarnMs = nowAlertMs
+                        soundManager.play(SoundEvent.TPMS_HIGH)
+                    }
+                }
             }
 
             // 同步高德广播与通知栏歌词 + 自动行程/加油识别
@@ -2383,6 +2401,8 @@ private fun CockpitApp(
                                 },
                                 onToggleGridRefresh = { ClusterOverlayConfig.refreshActive() },
                                 onOpenSkinPicker = { showSkinPickerOverlay = true },
+                                onOpenEditor = { editingClusterSkin = activeSkin },
+                                layoutTick = clusterLayoutTick,
                                 ui = ui
                             )
                             CockpitTab.CONTROL -> ControlScreen(
@@ -2447,7 +2467,10 @@ private fun CockpitApp(
                                 border = ui.border,
                                 textPrimary = ui.textPrimary,
                                 textSecondary = ui.textSecondary,
-                                accent = ui.accent
+                                accent = ui.accent,
+                                insuranceDaysLeft = carProfile.insuranceDaysLeft,
+                                inspectionDaysLeft = carProfile.inspectionDaysLeft,
+                                onToast = onToast
                             )
                             CockpitTab.PROFILE -> CarProfileScreen(
                                 palette = v8Palette,
@@ -2822,9 +2845,10 @@ private fun CockpitApp(
             )
         }
 
-        if (showClusterEditor) {
+        editingClusterSkin?.let { targetSkin ->
             ClusterEditorOverlay(
                 context = context,
+                skin = targetSkin,
                 snapshot = snapshot,
                 clockText = clock,
                 modalBg = v8Palette.modalBg,
@@ -2833,8 +2857,12 @@ private fun CockpitApp(
                 textPrimary = v8Palette.modalTextPrimary,
                 textSecondary = v8Palette.modalTextSecondary,
                 accent = v8Palette.accent,
-                onSaved = { msg -> onToast(msg) },
-                onDismiss = { showClusterEditor = false }
+                onSaved = { msg ->
+                    clusterLayoutTick++
+                    ClusterOverlayConfig.refreshActive()
+                    CockpitBannerBus.show(msg)
+                },
+                onDismiss = { editingClusterSkin = null }
             )
         }
 
@@ -3065,6 +3093,93 @@ private fun CockpitApp(
         }
 
         availableUpdate?.let { upd ->
+            var cachedApkTick by remember(upd.versionCode) { mutableIntStateOf(0) }
+            val cachedApkFile = remember(upd.versionCode, updateProgress, updateBusy, cachedApkTick) {
+                AutoUpdater.findCachedApk(context, upd.versionCode)
+            }
+
+            fun launchInstallOrDownload(forceRedownload: Boolean) {
+                if (updateBusy) return
+                val existingApk = if (forceRedownload) null else AutoUpdater.findCachedApk(context, upd.versionCode)
+                updateBusy = true
+                updateJob?.cancel()
+                updateJob = scope.launch {
+                    try {
+                        val apkRes: Result<java.io.File> = if (existingApk != null) {
+                            val sz = existingApk.length()
+                            updateProgress = 100
+                            updateDownloadedBytes = sz
+                            updateTotalBytes = sz
+                            updateStatusText = "检测到本地已下载的安装包，正在直接拉起安装..."
+                            Result.success(existingApk)
+                        } else {
+                            updateProgress = 0
+                            updateDownloadedBytes = 0L
+                            updateTotalBytes = 0L
+                            updateStatusText = "正在连接国内高速通道下载安装包..."
+                            AutoUpdater.downloadApk(
+                                context = context,
+                                versionCode = upd.versionCode,
+                                apkUrl = upd.apkUrl,
+                                fallbackApkUrl = upd.fallbackApkUrl,
+                                forceRedownload = forceRedownload
+                            ) { pct, dlBytes, totBytes ->
+                                updateProgress = pct
+                                updateDownloadedBytes = dlBytes
+                                updateTotalBytes = totBytes
+                                val dlMb = String.format(Locale.US, "%.1f", dlBytes / (1024.0 * 1024.0))
+                                updateStatusText = if (totBytes > 0L) {
+                                    val totMb = String.format(Locale.US, "%.1f", totBytes / (1024.0 * 1024.0))
+                                    "正在下载：$pct%  ($dlMb MB / $totMb MB)"
+                                } else {
+                                    "正在下载：已下载 $dlMb MB"
+                                }
+                            }
+                        }
+                        apkRes.onSuccess { apkFile ->
+                            cachedApkTick++
+                            // V15.14.0 安装前安全退出仪表投射，等待原厂仪表平滑恢复后再执行安装
+                            val wasCasting = ClusterOverlayConfig.activePresentation?.get() != null || MainActivity.isDimActiveForCrash
+                            if (wasCasting) {
+                                updateStatusText = "安装包就绪，正在安全恢复原厂仪表并准备安装..."
+                                runCatching { onStopCast() }
+                                delay(500L)
+                            }
+                            if (adbConnected) {
+                                updateStatusText = "检测到车机 ADB，正在静默覆盖安装并自动重启..."
+                                val (ok, out) = AutoUpdater.installViaAdb(adbClient, apkFile)
+                                updateBusy = false
+                                if (ok) {
+                                    updateStatusText = "安装成功！正在重启新版本..."
+                                    onToast("ADB 静默更新成功！")
+                                } else {
+                                    updateStatusText = "ADB 安装未成功：$out"
+                                    onToast("ADB 安装失败，请查看弹窗提示")
+                                }
+                            } else {
+                                val (_, msg) = AutoUpdater.installViaSystemUi(context, apkFile)
+                                updateBusy = false
+                                updateStatusText = msg
+                                onToast(msg)
+                            }
+                        }.onFailure { e ->
+                            if (e !is CancellationException) {
+                                updateBusy = false
+                                updateStatusText = "下载失败：${e.message ?: "请检查网络"}"
+                            }
+                        }
+                    } catch (_: CancellationException) {
+                        updateBusy = false
+                        updateProgress = 0
+                        updateDownloadedBytes = 0L
+                        updateTotalBytes = 0L
+                        updateStatusText = "已取消下载"
+                    } finally {
+                        updateJob = null
+                    }
+                }
+            }
+
             AutoUpdateOverlay(
                 upd = upd,
                 localVer = AutoUpdater.localVersionName(context),
@@ -3074,6 +3189,7 @@ private fun CockpitApp(
                 downloadedBytes = updateDownloadedBytes,
                 totalBytes = updateTotalBytes,
                 adbConnected = adbConnected,
+                hasCachedApk = cachedApkFile != null,
                 palette = v8Palette,
                 onDismiss = {
                     if (updateBusy) {
@@ -3090,69 +3206,11 @@ private fun CockpitApp(
                         availableUpdate = null
                     }
                 },
-                onStartUpdate = {
-                    if (!updateBusy) {
-                        updateBusy = true
-                        updateProgress = 0
-                        updateDownloadedBytes = 0L
-                        updateTotalBytes = 0L
-                        updateStatusText = "正在连接国内高速通道下载安装包..."
-                        updateJob?.cancel()
-                        updateJob = scope.launch {
-                            try {
-                                AutoUpdater.downloadApk(context, upd.apkUrl, upd.fallbackApkUrl) { pct, dlBytes, totBytes ->
-                                    updateProgress = pct
-                                    updateDownloadedBytes = dlBytes
-                                    updateTotalBytes = totBytes
-                                    val dlMb = String.format(Locale.US, "%.1f", dlBytes / (1024.0 * 1024.0))
-                                    updateStatusText = if (totBytes > 0L) {
-                                        val totMb = String.format(Locale.US, "%.1f", totBytes / (1024.0 * 1024.0))
-                                        "正在下载：$pct%  ($dlMb MB / $totMb MB)"
-                                    } else {
-                                        "正在下载：已下载 $dlMb MB"
-                                    }
-                                }.onSuccess { apkFile ->
-                                    // V15.14.0 安装前安全退出仪表投射，等待原厂仪表平滑恢复后再执行安装
-                                    val wasCasting = ClusterOverlayConfig.activePresentation?.get() != null || MainActivity.isDimActiveForCrash
-                                    if (wasCasting) {
-                                        updateStatusText = "下载完成，正在安全恢复原厂仪表并准备安装..."
-                                        runCatching { onStopCast() }
-                                        delay(500L)
-                                    }
-                                    if (adbConnected) {
-                                        updateStatusText = "检测到车机 ADB，正在静默覆盖安装并自动重启..."
-                                        val (ok, out) = AutoUpdater.installViaAdb(adbClient, apkFile)
-                                        updateBusy = false
-                                        if (ok) {
-                                            updateStatusText = "安装成功！正在重启新版本..."
-                                            onToast("ADB 静默更新成功！")
-                                        } else {
-                                            updateStatusText = "ADB 安装未成功：$out"
-                                            onToast("ADB 安装失败，请查看弹窗提示")
-                                        }
-                                    } else {
-                                        val (ok, msg) = AutoUpdater.installViaSystemUi(context, apkFile)
-                                        updateBusy = false
-                                        updateStatusText = msg
-                                        onToast(msg)
-                                    }
-                                }.onFailure { e ->
-                                    if (e !is CancellationException) {
-                                        updateBusy = false
-                                        updateStatusText = "下载失败：${e.message ?: "请检查网络"}"
-                                    }
-                                }
-                            } catch (_: CancellationException) {
-                                updateBusy = false
-                                updateProgress = 0
-                                updateDownloadedBytes = 0L
-                                updateTotalBytes = 0L
-                                updateStatusText = "已取消下载"
-                            } finally {
-                                updateJob = null
-                            }
-                        }
-                    }
+                onStartUpdate = { launchInstallOrDownload(forceRedownload = false) },
+                onRedownload = {
+                    AutoUpdater.clearCachedApk(context, upd.versionCode)
+                    cachedApkTick++
+                    launchInstallOrDownload(forceRedownload = true)
                 }
             )
         }
@@ -3226,7 +3284,7 @@ private fun CockpitApp(
                         onImportClick = { imagePicker.launch("image/*") },
                         onOpenEditor = {
                             showSkinPickerOverlay = false
-                            showClusterEditor = true
+                            editingClusterSkin = activeSkin
                         },
                         onDeleteSkin = { target ->
                             if (ClusterSkinCatalog.deleteImportedSkin(context, target.id)) {
@@ -3251,8 +3309,14 @@ private fun CockpitApp(
             isCurrent = skin.id == activeSkin.id,
             snapshot = snapshot,
             clockText = clock,
+            layoutTick = clusterLayoutTick,
             ui = ui,
             onDismiss = { previewSkin = null },
+            onEditSkin = {
+                previewSkin = null
+                showSkinPickerOverlay = false
+                editingClusterSkin = skin
+            },
             onApply = {
                 activeSkin = skin
                 prefs.edit().putString("active_skin_id", skin.id).apply()
@@ -6647,10 +6711,11 @@ private fun ClusterNativePreview(
     showCalibrationGrid: Boolean = false,
     cropMode: Int = ClusterOverlayConfig.cropMode,
     playIntro: Boolean = true,
-    animateLoop: Boolean = true
+    animateLoop: Boolean = true,
+    layoutTick: Int = 0
 ) {
     var viewRef by remember { mutableStateOf<ClusterNativeView?>(null) }
-    LaunchedEffect(showCalibrationGrid, cropMode) {
+    LaunchedEffect(showCalibrationGrid, cropMode, layoutTick) {
         viewRef?.postInvalidate()
     }
     LaunchedEffect(triggerIntroKey, playIntro) {
@@ -6679,8 +6744,10 @@ private fun ThemePreviewDialog(
     isCurrent: Boolean,
     snapshot: VehicleSnapshot,
     clockText: String,
+    layoutTick: Int = 0,
     ui: UiPalette,
     onDismiss: () -> Unit,
+    onEditSkin: () -> Unit = {},
     onApply: () -> Unit,
     onDelete: (() -> Unit)? = null
 ) {
@@ -6703,7 +6770,7 @@ private fun ThemePreviewDialog(
                     }
                 }
             }
-            ClusterNativePreview(skin, snapshot, Modifier.fillMaxWidth().height(250.dp), triggerIntroKey = skin.id)
+            ClusterNativePreview(skin, snapshot, Modifier.fillMaxWidth().height(250.dp), triggerIntroKey = skin.id, layoutTick = layoutTick)
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 if (onDelete != null) {
                     OutlinedButton(onClick = onDelete, shape = RoundedCornerShape(50)) {
@@ -6712,9 +6779,11 @@ private fun ThemePreviewDialog(
                 } else {
                     Spacer(modifier = Modifier.width(1.dp))
                 }
-                Row {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     OutlinedButton(onClick = onDismiss, shape = RoundedCornerShape(50)) { Text("取消", color = ui.textPrimary) }
-                    Spacer(modifier = Modifier.width(12.dp))
+                    OutlinedButton(onClick = onEditSkin, shape = RoundedCornerShape(50)) {
+                        Text("编辑模块", color = ui.accent, fontWeight = FontWeight.Bold)
+                    }
                     Button(onClick = onApply, shape = RoundedCornerShape(50), colors = ButtonDefaults.buttonColors(containerColor = ui.accent, contentColor = Color.White)) {
                         Text(if (isCurrent) "保持使用" else "应用此仪表", fontWeight = FontWeight.Bold)
                     }
@@ -6831,6 +6900,8 @@ private fun ClusterCastScreen(
     onToggleCast: () -> Unit,
     onToggleGridRefresh: () -> Unit = {},
     onOpenSkinPicker: () -> Unit = {},
+    onOpenEditor: () -> Unit = {},
+    layoutTick: Int = 0,
     ui: UiPalette
 ) {
     var diagText by remember { mutableStateOf<String?>(null) }
@@ -6929,6 +7000,16 @@ private fun ClusterCastScreen(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
+                            .background(ui.accentSoft)
+                            .border(1.dp, ui.accent.copy(alpha = 0.55f), RoundedCornerShape(999.dp))
+                            .bubbleClickable { onOpenEditor() }
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text("编辑模块", color = ui.accent, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
                             .background(ui.bgCard)
                             .border(1.dp, ui.border, RoundedCornerShape(999.dp))
                             .bubbleClickable { swapCastPanels() }
@@ -6959,7 +7040,8 @@ private fun ClusterCastScreen(
                     modifier = Modifier.fillMaxSize(),
                     triggerIntroKey = "${activeSkin.id}_$replayKey",
                     showCalibrationGrid = gridEnabled,
-                    cropMode = cropMode
+                    cropMode = cropMode,
+                    layoutTick = layoutTick
                 )
             }
             Row(
@@ -7820,9 +7902,11 @@ private fun AutoUpdateOverlay(
     downloadedBytes: Long = 0L,
     totalBytes: Long = 0L,
     adbConnected: Boolean,
+    hasCachedApk: Boolean = false,
     palette: CockpitPalette,
     onDismiss: () -> Unit,
-    onStartUpdate: () -> Unit
+    onStartUpdate: () -> Unit,
+    onRedownload: () -> Unit = {}
 ) {
     Box(
         modifier = Modifier
@@ -7889,20 +7973,44 @@ private fun AutoUpdateOverlay(
                     }
                 }
             }
+            if (hasCachedApk && !updateBusy) {
+                Text(
+                    "已检测到本地安装包（V${upd.versionName}），点击下方按钮直接安装，无需重新下载",
+                    color = Color(0xFF059669),
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
             // 主驾优先布局：确认/更新在左，取消下载/稍后在右（下载中随时可点击取消中断任务）
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(
                     onClick = onStartUpdate,
                     enabled = !updateBusy,
-                    modifier = Modifier.weight(1.35f),
-                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent)
+                    modifier = Modifier.weight(1.45f),
+                    colors = ButtonDefaults.buttonColors(containerColor = if (hasCachedApk && !updateBusy) Color(0xFF059669) else palette.accent)
                 ) {
-                    Text(if (updateBusy) "下载更新中..." else if (adbConnected) "下载并 ADB 静默安装" else "下载并安装", color = Color.White, fontWeight = FontWeight.Bold)
+                    val btnText = when {
+                        updateBusy -> "处理中..."
+                        hasCachedApk && adbConnected -> "立即 ADB 安装"
+                        hasCachedApk -> "立即安装（已下载）"
+                        adbConnected -> "下载并 ADB 静默安装"
+                        else -> "下载并安装"
+                    }
+                    Text(btnText, color = Color.White, fontWeight = FontWeight.Bold)
+                }
+                if (hasCachedApk && !updateBusy) {
+                    OutlinedButton(
+                        onClick = onRedownload,
+                        enabled = true,
+                        modifier = Modifier.weight(0.85f)
+                    ) {
+                        Text("重下", color = palette.modalTextSecondary, fontWeight = FontWeight.Bold)
+                    }
                 }
                 OutlinedButton(
                     onClick = onDismiss,
                     enabled = true,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(0.85f)
                 ) {
                     Text(if (updateBusy) "取消下载" else "稍后", color = if (updateBusy) Color(0xFFEF4444) else palette.modalTextPrimary, fontWeight = FontWeight.Bold)
                 }

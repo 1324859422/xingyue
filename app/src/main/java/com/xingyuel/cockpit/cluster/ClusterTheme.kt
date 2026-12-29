@@ -3,6 +3,7 @@ package com.xingyuel.cockpit.cluster
 import android.content.Context
 import android.net.Uri
 import androidx.compose.ui.graphics.Color
+import com.xingyuel.cockpit.R
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -26,7 +27,8 @@ data class ClusterSkin(
     val secondary: Color,
     val textPrimary: Color,
     val textSecondary: Color,
-    val customImagePath: String? = null
+    val customImagePath: String? = null,
+    val bgDrawableRes: Int? = null
 ) {
     val isImported: Boolean get() = customImagePath != null
 }
@@ -36,6 +38,32 @@ object ClusterSkinCatalog {
     private const val PREF_KEY = "custom_skins_json"
 
     val builtInSkins: List<ClusterSkin> = listOf(
+        ClusterSkin(
+            id = "guochao_red_gold",
+            title = "国潮红金双圆",
+            subtitle = "暖宣红梅金框双指针 · 朱门推开入场动画",
+            style = ClusterLayoutStyle.POINTER_DIAL,
+            bgStart = Color(0xFFFBF3E4),
+            bgEnd = Color(0xFFF3E2C7),
+            accent = Color(0xFFC81E1E),
+            secondary = Color(0xFFB45309),
+            textPrimary = Color(0xFF451A03),
+            textSecondary = Color(0xFF92400E),
+            bgDrawableRes = R.drawable.cluster_bg_guochao
+        ),
+        ClusterSkin(
+            id = "mecha_blueprint_dark",
+            title = "星际机甲蓝图",
+            subtitle = "白蓝机甲 + 全息线框 · 电光斜切能量条",
+            style = ClusterLayoutStyle.MECHA_WHITE,
+            bgStart = Color(0xFF04070D),
+            bgEnd = Color(0xFF0A1424),
+            accent = Color(0xFF38BDF8),
+            secondary = Color(0xFFEF4444),
+            textPrimary = Color(0xFFF8FAFC),
+            textSecondary = Color(0xFF7DD3FC),
+            bgDrawableRes = R.drawable.cluster_bg_mecha
+        ),
         ClusterSkin(
             id = "cyber_step_dark",
             title = "阶梯赛博黑",

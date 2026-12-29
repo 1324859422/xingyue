@@ -102,10 +102,14 @@ enum class SoundEvent(
 
     // 胎压安全 (2)
     TPMS_LOW("tpms_low", "胎压偏低预警", "tpms_low", "胎压安全", "低", ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, "请注意，轮胎胎压偏低", true),
-    TPMS_HIGH("tpms_high", "胎压偏高预警", "tpms_high", "胎压安全", "高", ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, "请注意，轮胎胎压偏高", true);
+    TPMS_HIGH("tpms_high", "胎压偏高预警", "tpms_high", "胎压安全", "高", ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, "请注意，轮胎胎压偏高", true),
+
+    // 到期提醒 (2) — 联动爱车档案年检/保险倒计时，支持自定义 3 个提前天数 + 当天必报 + 每日上限防刷屏
+    INSURANCE_DUE("insurance_due", "保险到期提醒", "insurance_due", "到期提醒", "保", ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, "温馨提示，您的爱车保险即将到期，请及时续保", true),
+    INSPECTION_DUE("inspection_due", "年检到期提醒", "inspection_due", "到期提醒", "检", ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, "温馨提示，您的爱车年检即将到期，请及时办理", true);
 
     companion object {
-        val CATEGORIES = listOf("换挡启动", "车门开启", "车门关闭", "未关提醒", "转向灯与双闪", "胎压安全")
+        val CATEGORIES = listOf("换挡启动", "车门开启", "车门关闭", "未关提醒", "转向灯与双闪", "胎压安全", "到期提醒")
     }
 }
 
@@ -184,6 +188,94 @@ class CustomSoundManager(context: Context) {
     var doorAlertSeconds: Int
         get() = prefs.getInt("door_alert_seconds", 8).coerceIn(3, 60)
         set(v) = prefs.edit().putInt("door_alert_seconds", v.coerceIn(3, 60)).apply()
+
+    // ── 年检 & 保险到期提醒规则（3 个可自定义提前天数节点 + 到期当天必报 + 每日最多播报次数） ──
+    fun getDueLeadDays(): List<Int> = listOf(
+        prefs.getInt("due_lead_day_0", 15).coerceIn(1, 60),
+        prefs.getInt("due_lead_day_1", 10).coerceIn(1, 60),
+        prefs.getInt("due_lead_day_2", 5).coerceIn(1, 60)
+    )
+
+    fun setDueLeadDay(slot: Int, days: Int) {
+        if (slot !in 0..2) return
+        prefs.edit().putInt("due_lead_day_$slot", days.coerceIn(1, 60)).apply()
+    }
+
+    var dueMaxPerDay: Int
+        get() = prefs.getInt("due_max_per_day", 3).coerceIn(1, 5)
+        set(v) = prefs.edit().putInt("due_max_per_day", v.coerceIn(1, 5)).apply()
+
+    private fun todayDateKey(): String {
+        val sdf = java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        return sdf.format(java.util.Date())
+    }
+
+    fun getDuePlayedCountToday(event: SoundEvent): Int {
+        val today = todayDateKey()
+        val savedDate = prefs.getString("due_date_${event.id}", "")
+        return if (savedDate == today) prefs.getInt("due_cnt_${event.id}", 0) else 0
+    }
+
+    private fun recordDuePlayedToday(event: SoundEvent) {
+        val today = todayDateKey()
+        val cur = getDuePlayedCountToday(event)
+        prefs.edit()
+            .putString("due_date_${event.id}", today)
+            .putInt("due_cnt_${event.id}", cur + 1)
+            .apply()
+    }
+
+    fun playWithDynamicText(event: SoundEvent, dynamicText: String, forcePreview: Boolean = false) {
+        if (!forcePreview && (!masterEnabled || !isEventEnabled(event))) return
+        val mode = getSourceMode(event)
+        val customFile = findCustomFile(event)
+        if (mode == SoundSourceMode.CUSTOM_FILE && customFile != null && customFile.exists()) {
+            playFile(customFile)
+            return
+        }
+        if (speakText(dynamicText)) return
+        playBuiltInTone(event.defaultTone)
+    }
+
+    /**
+     * 检查年检 & 保险倒计时并按规则播报：
+     * - 命中 3 个提前天数节点之一，或到期当天 (0天) / 刚过期 (-3..-1天) 时触发
+     * - 每项每天最多播报 dueMaxPerDay 次（默认 3 次），避免一天多次启动车机反复刷屏
+     * 返回实际播报的提示语列表（供顶部胶囊同步显示）
+     */
+    fun checkAndAnnounceDueReminders(
+        insuranceDaysLeft: Int?,
+        inspectionDaysLeft: Int?,
+        forceTest: Boolean = false
+    ): List<String> {
+        if (!masterEnabled && !forceTest) return emptyList()
+        val leadSet = getDueLeadDays().toSet()
+        val maxCnt = dueMaxPerDay
+        val spoken = mutableListOf<String>()
+
+        fun handleOne(event: SoundEvent, label: String, actionVerb: String, daysLeft: Int?) {
+            if (!forceTest && !isEventEnabled(event)) return
+            if (daysLeft == null) return
+            val shouldTrigger = forceTest || (daysLeft == 0) || (daysLeft in -3..-1) || (daysLeft in leadSet)
+            if (!shouldTrigger) return
+            if (!forceTest && getDuePlayedCountToday(event) >= maxCnt) return
+
+            val baseText = getCustomText(event)
+            val msg = when {
+                daysLeft < 0 -> "温馨提示，您的爱车${label}已超期 ${kotlin.math.abs(daysLeft)} 天，请尽快${actionVerb}"
+                daysLeft == 0 -> "温馨提示，您的爱车${label}今天到期，请及时${actionVerb}"
+                baseText != event.defaultText -> "${baseText}，还剩 ${daysLeft} 天"
+                else -> "温馨提示，您的爱车${label}还有 ${daysLeft} 天到期，请及时${actionVerb}"
+            }
+            if (!forceTest) recordDuePlayedToday(event)
+            spoken += msg
+            playWithDynamicText(event, msg, forcePreview = forceTest)
+        }
+
+        handleOne(SoundEvent.INSURANCE_DUE, "保险", "续保", insuranceDaysLeft)
+        handleOne(SoundEvent.INSPECTION_DUE, "年检", "办理", inspectionDaysLeft)
+        return spoken
+    }
 
     fun isEventEnabled(event: SoundEvent): Boolean =
         prefs.getBoolean("ev_${event.id}", event.defaultEnabled)

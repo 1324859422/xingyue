@@ -1,11 +1,13 @@
 package com.xingyuel.cockpit.ui
 
 import android.content.Context
+import android.graphics.BitmapFactory
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -24,12 +26,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -37,23 +44,32 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.xingyuel.cockpit.automation.AutomationPrefs
+import com.xingyuel.cockpit.bridge.AutoNaviBridge
+import com.xingyuel.cockpit.bridge.MediaNotificationStore
 import com.xingyuel.cockpit.car.VehicleSnapshot
+import com.xingyuel.cockpit.cluster.ClusterLayoutStyle
+import com.xingyuel.cockpit.cluster.ClusterSkin
+import com.xingyuel.cockpit.cluster.ClusterSkinCatalog
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
 enum class ClusterWidgetKind(val label: String, val defaultW: Float, val defaultH: Float) {
-    RPM_DIAL("转速表", 0.24f, 0.64f),
-    SPEED_DIAL("车速表", 0.24f, 0.64f),
-    ACCENT_LINES("氛围线", 0.44f, 0.08f),
-    TPMS_MINI("胎压", 0.16f, 0.22f),
-    FUEL_BAR("油量/续航", 0.18f, 0.16f),
-    CLOCK_TAG("数字时钟", 0.14f, 0.14f),
-    COOLANT_TAG("水温", 0.12f, 0.12f)
+    RPM_DIAL("转速指针", 0.22f, 0.58f),
+    SPEED_DIAL("车速指针", 0.22f, 0.58f),
+    MUSIC_LYRICS("音乐歌词", 0.32f, 0.38f),
+    NAVI_MAP("地图导航", 0.25f, 0.24f),
+    TPMS_MINI("胎压显示", 0.21f, 0.24f),
+    FUEL_BAR("油量续航", 0.19f, 0.15f),
+    CLOCK_TAG("数字时钟", 0.13f, 0.13f),
+    COOLANT_TAG("水温显示", 0.13f, 0.13f),
+    ACCENT_LINES("氛围线", 0.42f, 0.08f)
 }
 
 data class ClusterWidgetItem(
@@ -67,44 +83,108 @@ data class ClusterWidgetItem(
 )
 
 object CustomClusterLayoutStore {
-    private const val KEY = "custom_cluster_layout_v1"
+    private const val LEGACY_KEY = "custom_cluster_layout_v1"
+    private const val SKIN_KEY_PREFIX = "custom_cluster_layout_v2_"
 
-    fun defaultItems(): List<ClusterWidgetItem> = listOf(
-        ClusterWidgetItem("rpm", ClusterWidgetKind.RPM_DIAL, 0.22f, 0.50f, 1.0f, 0xFFFF3B30, true),
-        ClusterWidgetItem("speed", ClusterWidgetKind.SPEED_DIAL, 0.78f, 0.50f, 1.0f, 0xFF00E5FF, true),
-        ClusterWidgetItem("lines", ClusterWidgetKind.ACCENT_LINES, 0.50f, 0.72f, 1.0f, 0xFFFF3B30, true),
-        ClusterWidgetItem("tpms", ClusterWidgetKind.TPMS_MINI, 0.50f, 0.52f, 0.90f, 0xFF34C759, false),
-        ClusterWidgetItem("fuel", ClusterWidgetKind.FUEL_BAR, 0.50f, 0.85f, 0.95f, 0xFFFF9500, false),
-        ClusterWidgetItem("clock", ClusterWidgetKind.CLOCK_TAG, 0.50f, 0.16f, 0.95f, 0xFFFFFFFF, false),
-        ClusterWidgetItem("coolant", ClusterWidgetKind.COOLANT_TAG, 0.50f, 0.34f, 0.90f, 0xFF5E5CE6, false)
-    )
+    @Volatile
+    var revision: Int = 0
+        private set
 
-    fun load(context: Context): List<ClusterWidgetItem> {
-        val raw = context.getSharedPreferences("xyl_prefs", Context.MODE_PRIVATE).getString(KEY, null)
-            ?: return defaultItems()
+    fun defaultItems(): List<ClusterWidgetItem> =
+        defaultItemsForSkin(ClusterSkinCatalog.builtInSkins.first())
+
+    fun defaultItemsForSkin(skin: ClusterSkin): List<ClusterWidgetItem> {
+        val accentHex = skin.accent.toArgb().toLong() and 0xFFFFFFFFL
+        val secondaryHex = skin.secondary.toArgb().toLong() and 0xFFFFFFFFL
+        val antiOcc = AutomationPrefs.current().clusterAntiOcclusion2021
+        val isGuochao = skin.id == "guochao_red_gold"
+        val isMechaBlueprint = skin.id == "mecha_blueprint_dark"
+        val isMechaOther = skin.style == ClusterLayoutStyle.MECHA_WHITE && !isMechaBlueprint
+
+        val rpmX = when {
+            isGuochao -> 0.176f
+            isMechaBlueprint -> 0.182f
+            isMechaOther -> 0.255f
+            else -> 0.195f
+        }
+        val rpmY = when {
+            isGuochao -> 0.625f
+            isMechaBlueprint -> 0.825f
+            isMechaOther -> 0.535f
+            antiOcc -> 0.44f
+            else -> 0.50f
+        }
+        val spdX = when {
+            isGuochao -> 0.822f
+            isMechaBlueprint -> 0.818f
+            isMechaOther -> 0.745f
+            antiOcc -> 0.765f
+            else -> 0.805f
+        }
+        val spdY = rpmY
+        val dialScale = when {
+            isGuochao -> 0.96f
+            else -> 1.0f
+        }
+        val musicY = when {
+            isMechaBlueprint -> 0.57f
+            isMechaOther -> 0.545f
+            else -> 0.595f
+        }
+
+        return listOf(
+            ClusterWidgetItem("rpm", ClusterWidgetKind.RPM_DIAL, rpmX, rpmY, dialScale, accentHex, true),
+            ClusterWidgetItem("speed", ClusterWidgetKind.SPEED_DIAL, spdX, spdY, dialScale, secondaryHex, true),
+            ClusterWidgetItem("music", ClusterWidgetKind.MUSIC_LYRICS, 0.50f, musicY, 1.0f, accentHex, true),
+            ClusterWidgetItem("navi", ClusterWidgetKind.NAVI_MAP, 0.50f, 0.24f, 1.0f, 0xFF38BDF8L, false),
+            ClusterWidgetItem("tpms", ClusterWidgetKind.TPMS_MINI, 0.50f, 0.82f, 0.95f, 0xFF34C759L, false),
+            ClusterWidgetItem("fuel", ClusterWidgetKind.FUEL_BAR, 0.35f, 0.84f, 0.95f, 0xFFFF9500L, false),
+            ClusterWidgetItem("clock", ClusterWidgetKind.CLOCK_TAG, 0.50f, 0.12f, 0.95f, 0xFFFFFFFFL, false),
+            ClusterWidgetItem("coolant", ClusterWidgetKind.COOLANT_TAG, 0.65f, 0.84f, 0.95f, 0xFF5E5CE6L, false),
+            ClusterWidgetItem("lines", ClusterWidgetKind.ACCENT_LINES, 0.50f, 0.74f, 1.0f, accentHex, false)
+        )
+    }
+
+    fun load(context: Context): List<ClusterWidgetItem> =
+        loadForSkin(context, ClusterSkinCatalog.builtInSkins.first())
+
+    fun loadForSkin(context: Context, skin: ClusterSkin): List<ClusterWidgetItem> {
+        val defaults = defaultItemsForSkin(skin)
+        val prefs = context.getSharedPreferences("xyl_prefs", Context.MODE_PRIVATE)
+        val raw = prefs.getString(SKIN_KEY_PREFIX + skin.id, null) ?: return defaults
         return runCatching {
             val arr = JSONArray(raw)
-            val list = mutableListOf<ClusterWidgetItem>()
+            val parsed = mutableListOf<ClusterWidgetItem>()
             for (i in 0 until arr.length()) {
                 val obj = arr.getJSONObject(i)
-                val kind = ClusterWidgetKind.valueOf(obj.getString("kind"))
-                list.add(
+                val kind = runCatching { ClusterWidgetKind.valueOf(obj.getString("kind")) }.getOrNull() ?: continue
+                parsed.add(
                     ClusterWidgetItem(
                         id = obj.getString("id"),
                         kind = kind,
                         xFrac = obj.optDouble("x", 0.5).toFloat().coerceIn(0.05f, 0.95f),
-                        yFrac = obj.optDouble("y", 0.5).toFloat().coerceIn(0.08f, 0.92f),
+                        yFrac = obj.optDouble("y", 0.5).toFloat().coerceIn(0.06f, 0.94f),
                         scale = obj.optDouble("s", 1.0).toFloat().coerceIn(0.45f, 1.85f),
-                        accentHex = obj.optLong("c", 0xFFFF3B30),
+                        accentHex = obj.optLong("c", 0xFFFF3B30L),
                         visible = obj.optBoolean("v", true)
                     )
                 )
             }
-            if (list.isEmpty()) defaultItems() else list
-        }.getOrElse { defaultItems() }
+            if (parsed.isEmpty()) return defaults
+            val existingKinds = parsed.map { it.kind }.toSet()
+            val merged = parsed.toMutableList()
+            defaults.forEach { def ->
+                if (def.kind !in existingKinds) merged.add(def)
+            }
+            merged
+        }.getOrElse { defaults }
     }
 
     fun save(context: Context, items: List<ClusterWidgetItem>) {
+        saveForSkin(context, ClusterSkinCatalog.builtInSkins.first().id, items)
+    }
+
+    fun saveForSkin(context: Context, skinId: String, items: List<ClusterWidgetItem>) {
         val arr = JSONArray()
         items.forEach { it ->
             arr.put(
@@ -121,14 +201,26 @@ object CustomClusterLayoutStore {
         }
         context.getSharedPreferences("xyl_prefs", Context.MODE_PRIVATE)
             .edit()
-            .putString(KEY, arr.toString())
+            .putString(SKIN_KEY_PREFIX + skinId, arr.toString())
             .apply()
+        revision++
+    }
+
+    fun resetForSkin(context: Context, skin: ClusterSkin): List<ClusterWidgetItem> {
+        context.getSharedPreferences("xyl_prefs", Context.MODE_PRIVATE)
+            .edit()
+            .remove(SKIN_KEY_PREFIX + skin.id)
+            .remove(LEGACY_KEY)
+            .apply()
+        revision++
+        return defaultItemsForSkin(skin)
     }
 }
 
 private val EDITOR_COLORS = listOf(
     0xFFFF3B30L to "竞速红",
     0xFF00E5FFL to "冰晶青",
+    0xFFFACC15L to "国潮金",
     0xFFFFFFFFL to "纯白",
     0xFFFF9500L to "琥珀橙",
     0xFF34C759L to "极光绿",
@@ -136,12 +228,15 @@ private val EDITOR_COLORS = listOf(
 )
 
 /**
- * 2021款 星越L 1920×720（8:3）自由表盘编辑器（居中全应用浮层，无系统 Dialog）
- * 可开关原厂安全区虚线参考底图，拖动/缩放/换色/显隐各个表盘组件并持久化保存。
+ * V15.29.0 主题式模块化仪表编辑器（星越L 1920×720 8:3）
+ * 每个仪表主题独立保存模块位置、缩放、配色与显隐：
+ * 转速指针 / 车速指针 / 音乐歌词 / 地图导航 / 胎压显示 / 油量续航 / 数字时钟 / 水温显示 / 氛围线
+ * 支持直接拖动 + 上下左右像素级微调，实时同步预览与 #2 实车仪表投射。
  */
 @Composable
 fun ClusterEditorOverlay(
     context: Context,
+    skin: ClusterSkin,
     snapshot: VehicleSnapshot,
     clockText: String,
     modalBg: Color,
@@ -154,10 +249,25 @@ fun ClusterEditorOverlay(
     onDismiss: () -> Unit
 ) {
     val isCompact = LocalCompactLayout.current
-    var items by remember { mutableStateOf(CustomClusterLayoutStore.load(context)) }
-    var selectedId by remember { mutableStateOf(items.firstOrNull { it.visible }?.id ?: items.first().id) }
-    var showSafeZones by remember { mutableStateOf(true) }
+    var items by remember(skin.id) { mutableStateOf(CustomClusterLayoutStore.loadForSkin(context, skin)) }
+    var selectedId by remember(skin.id) {
+        mutableStateOf(items.firstOrNull { it.visible }?.id ?: items.first().id)
+    }
+    var showSafeZones by remember { mutableStateOf(false) }
     var canvasSize by remember { mutableStateOf(IntSize(1, 1)) }
+
+    val skinBgBitmap: ImageBitmap? = remember(skin.id, skin.customImagePath, skin.bgDrawableRes) {
+        when {
+            skin.customImagePath != null -> {
+                val f = File(skin.customImagePath)
+                if (f.exists()) runCatching { BitmapFactory.decodeFile(skin.customImagePath)?.asImageBitmap() }.getOrNull() else null
+            }
+            skin.bgDrawableRes != null -> {
+                runCatching { BitmapFactory.decodeResource(context.resources, skin.bgDrawableRes)?.asImageBitmap() }.getOrNull()
+            }
+            else -> null
+        }
+    }
 
     var entered by remember { mutableStateOf(false) }
     var dismissing by remember { mutableStateOf(false) }
@@ -195,6 +305,16 @@ fun ClusterEditorOverlay(
         items = items.map { if (it.id == selected.id) transform(it) else it }
     }
 
+    fun nudgeSelected(dxFrac: Float, dyFrac: Float) {
+        updateSelected {
+            it.copy(
+                xFrac = (it.xFrac + dxFrac).coerceIn(0.05f, 0.95f),
+                yFrac = (it.yFrac + dyFrac).coerceIn(0.06f, 0.94f),
+                visible = true
+            )
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -204,8 +324,8 @@ fun ClusterEditorOverlay(
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth(if (isCompact) 0.96f else 0.92f)
-                .widthIn(max = 1040.dp)
+                .fillMaxWidth(if (isCompact) 0.97f else 0.93f)
+                .widthIn(max = 1080.dp)
                 .graphicsLayer {
                     scaleX = panelScale
                     scaleY = panelScale
@@ -216,7 +336,7 @@ fun ClusterEditorOverlay(
                 .border(1.dp, border, RoundedCornerShape(22.dp))
                 .clickable(enabled = false) {}
                 .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(9.dp)
         ) {
             // 顶部标题栏
             Row(
@@ -226,7 +346,7 @@ fun ClusterEditorOverlay(
             ) {
                 Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                     Text(
-                        "自由表盘编辑器 · 星越L 1920×720",
+                        "仪表编辑 · ${skin.title}",
                         color = textPrimary,
                         fontSize = 14.5.sp,
                         fontWeight = FontWeight.ExtraBold,
@@ -234,7 +354,7 @@ fun ClusterEditorOverlay(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        "按住组件直接拖动摆位；虚线框为原厂数字安全镂空区（建议避开）",
+                        "拖动模块或用方向键微调上下左右位置；每个主题独立保存",
                         color = textSecondary,
                         fontSize = 10.sp,
                         maxLines = 1,
@@ -248,12 +368,12 @@ fun ClusterEditorOverlay(
                             .background(if (showSafeZones) accent.copy(alpha = 0.18f) else bgCard)
                             .border(1.dp, if (showSafeZones) accent else border, RoundedCornerShape(50))
                             .bubbleClickable { showSafeZones = !showSafeZones }
-                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                            .padding(horizontal = 9.dp, vertical = 5.dp)
                     ) {
                         Text(
                             if (showSafeZones) "安全区：开" else "安全区：关",
                             color = if (showSafeZones) accent else textSecondary,
-                            fontSize = 10.5.sp,
+                            fontSize = 10.sp,
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -262,13 +382,13 @@ fun ClusterEditorOverlay(
                             .clip(RoundedCornerShape(50))
                             .background(Color(0xFF28A745))
                             .bubbleClickable {
-                                CustomClusterLayoutStore.save(context, items)
-                                onSaved("已保存自定义表盘布局（1920×720）")
+                                CustomClusterLayoutStore.saveForSkin(context, skin.id, items)
+                                onSaved("已保存「${skin.title}」的模块布局")
                                 requestDismiss()
                             }
                             .padding(horizontal = 12.dp, vertical = 5.dp)
                     ) {
-                        Text("保存", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text("保存生效", color = Color.White, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
                     }
                     Box(
                         modifier = Modifier
@@ -277,27 +397,38 @@ fun ClusterEditorOverlay(
                             .bubbleClickable { requestDismiss() }
                             .padding(horizontal = 10.dp, vertical = 5.dp)
                     ) {
-                        Text("关闭 ✕", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text("关闭 ✕", color = Color.White, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
 
-            // 1920×720 (8:3) 交互画布
+            // 1920×720 (8:3) 实景主题交互画布
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(1920f / 720f)
                     .clip(RoundedCornerShape(14.dp))
-                    .background(Color(0xFF07090E))
+                    .background(
+                        Brush.linearGradient(listOf(skin.bgStart, skin.bgEnd))
+                    )
                     .border(1.5.dp, Color(0xFF2A3242), RoundedCornerShape(14.dp))
                     .onSizeChanged { canvasSize = it }
             ) {
-                // 背景网格 + 星越L原厂安全区参考框
+                // 真实主题底图
+                if (skinBgBitmap != null) {
+                    Image(
+                        bitmap = skinBgBitmap,
+                        contentDescription = skin.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+
+                // 辅助网格 + 星越L原厂安全区参考框
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val w = size.width
                     val h = size.height
-                    // 极细辅助网格
-                    val gridColor = Color.White.copy(alpha = 0.05f)
+                    val gridColor = Color.White.copy(alpha = 0.08f)
                     for (i in 1..7) {
                         val x = w * i / 8f
                         drawLine(gridColor, Offset(x, 0f), Offset(x, h), strokeWidth = 1f)
@@ -309,35 +440,31 @@ fun ClusterEditorOverlay(
                     if (showSafeZones) {
                         val dash = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
                         val zoneStroke = Stroke(width = 1.6f, pathEffect = dash)
-                        val zColor = Color(0xAA38BDF8)
-                        // 左上时间区
+                        val zColor = Color(0xCC38BDF8)
                         drawRoundRect(zColor, Offset(w * 0.03f, h * 0.05f), Size(w * 0.14f, h * 0.14f), CornerRadius(8f, 8f), style = zoneStroke)
-                        // 正中大字车速 + ADAS 区
                         drawRoundRect(zColor, Offset(w * 0.37f, h * 0.07f), Size(w * 0.26f, h * 0.28f), CornerRadius(12f, 12f), style = zoneStroke)
-                        // 右上车外温度区
                         drawRoundRect(zColor, Offset(w * 0.83f, h * 0.05f), Size(w * 0.14f, h * 0.14f), CornerRadius(8f, 8f), style = zoneStroke)
-                        // 左下转速小条/总里程区
                         drawRoundRect(zColor, Offset(w * 0.03f, h * 0.81f), Size(w * 0.28f, h * 0.14f), CornerRadius(8f, 8f), style = zoneStroke)
-                        // 右下续航/水温/挡位区
                         drawRoundRect(zColor, Offset(w * 0.65f, h * 0.81f), Size(w * 0.32f, h * 0.14f), CornerRadius(8f, 8f), style = zoneStroke)
                     }
                 }
 
-                // 原厂数字文字水印（开启安全区时显示）
                 if (showSafeZones) {
-                    Text(clockText, color = Color(0x887DD3FC), fontSize = 9.sp, modifier = Modifier.align(Alignment.TopStart).padding(start = 12.dp, top = 8.dp))
-                    Text("原厂车速 / 智能领航", color = Color(0x887DD3FC), fontSize = 9.sp, modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp))
-                    Text(snapshot.ambientTempC?.let { "${it.roundToInt()}°C" } ?: "24°C", color = Color(0x887DD3FC), fontSize = 9.sp, modifier = Modifier.align(Alignment.TopEnd).padding(end = 12.dp, top = 8.dp))
-                    Text("原厂里程 / 小转速", color = Color(0x887DD3FC), fontSize = 8.5.sp, modifier = Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = 7.dp))
-                    Text("原厂续航 / 水温 / 挡位", color = Color(0x887DD3FC), fontSize = 8.5.sp, modifier = Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 7.dp))
+                    Text(clockText, color = Color(0xAA7DD3FC), fontSize = 9.sp, modifier = Modifier.align(Alignment.TopStart).padding(start = 12.dp, top = 8.dp))
+                    Text("原厂车速 / 智能领航", color = Color(0xAA7DD3FC), fontSize = 9.sp, modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp))
+                    Text(snapshot.ambientTempC?.let { "${it.roundToInt()}°C" } ?: "24°C", color = Color(0xAA7DD3FC), fontSize = 9.sp, modifier = Modifier.align(Alignment.TopEnd).padding(end = 12.dp, top = 8.dp))
+                    Text("原厂里程 / 小转速", color = Color(0xAA7DD3FC), fontSize = 8.5.sp, modifier = Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = 7.dp))
+                    Text("原厂续航 / 水温 / 挡位", color = Color(0xAA7DD3FC), fontSize = 8.5.sp, modifier = Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 7.dp))
                 }
 
                 // 可自由拖动的小组件层
+                val nav = AutoNaviBridge.latestGlobal
+                val media = MediaNotificationStore.nowPlaying
                 items.filter { it.visible }.forEach { item ->
                     val isSel = item.id == selectedId
                     val itemColor = Color(item.accentHex)
-                    val wPx = (canvasSize.width * item.kind.defaultW * item.scale).coerceAtLeast(32f)
-                    val hPx = (canvasSize.height * item.kind.defaultH * item.scale).coerceAtLeast(18f)
+                    val wPx = (canvasSize.width * item.kind.defaultW * item.scale).coerceAtLeast(36f)
+                    val hPx = (canvasSize.height * item.kind.defaultH * item.scale).coerceAtLeast(22f)
                     val leftPx = (canvasSize.width * item.xFrac - wPx / 2f).roundToInt()
                     val topPx = (canvasSize.height * item.yFrac - hPx / 2f).roundToInt()
                     val density = androidx.compose.ui.platform.LocalDensity.current
@@ -350,8 +477,8 @@ fun ClusterEditorOverlay(
                             .size(wDp, hDp)
                             .clip(RoundedCornerShape(10.dp))
                             .then(
-                                if (isSel) Modifier.border(1.5.dp, Color.White.copy(alpha = 0.9f), RoundedCornerShape(10.dp))
-                                else Modifier
+                                if (isSel) Modifier.border(2.dp, Color(0xFFFACC15), RoundedCornerShape(10.dp))
+                                else Modifier.border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(10.dp))
                             )
                             .pointerInput(item.id, canvasSize) {
                                 detectDragGestures(
@@ -363,7 +490,7 @@ fun ClusterEditorOverlay(
                                                 if (cur.id == item.id) {
                                                     cur.copy(
                                                         xFrac = (cur.xFrac + dragAmount.x / canvasSize.width).coerceIn(0.05f, 0.95f),
-                                                        yFrac = (cur.yFrac + dragAmount.y / canvasSize.height).coerceIn(0.08f, 0.92f)
+                                                        yFrac = (cur.yFrac + dragAmount.y / canvasSize.height).coerceIn(0.06f, 0.94f)
                                                     )
                                                 } else cur
                                             }
@@ -377,16 +504,114 @@ fun ClusterEditorOverlay(
                         when (item.kind) {
                             ClusterWidgetKind.RPM_DIAL -> MiniDialPreview(
                                 color = itemColor,
-                                fraction = ((snapshot.rpm ?: 1800) / 6000f).coerceIn(0f, 1f),
+                                fraction = ((snapshot.rpm ?: 1800) / 8000f).coerceIn(0f, 1f),
                                 valueText = "${((snapshot.rpm ?: 0) / 1000f).let { String.format("%.1f", it) }}",
                                 unitText = "×1000rpm"
                             )
                             ClusterWidgetKind.SPEED_DIAL -> MiniDialPreview(
                                 color = itemColor,
-                                fraction = ((snapshot.speedKmh ?: 0) / 260f).coerceIn(0f, 1f),
+                                fraction = ((snapshot.speedKmh ?: 0) / 240f).coerceIn(0f, 1f),
                                 valueText = "${snapshot.speedKmh ?: 0}",
                                 unitText = "km/h"
                             )
+                            ClusterWidgetKind.MUSIC_LYRICS -> {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(Color(0x880B1220))
+                                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                                    verticalArrangement = Arrangement.Center,
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Text(
+                                        text = media.title.ifBlank { "♪ 音乐歌词模块" },
+                                        color = itemColor,
+                                        fontSize = 8.5.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = media.artist.ifBlank { "实时同步车机歌曲与歌词" },
+                                        color = Color.White.copy(alpha = 0.78f),
+                                        fontSize = 7.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            ClusterWidgetKind.NAVI_MAP -> {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(Color(0x990A1628))
+                                        .border(1.dp, itemColor.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
+                                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                                    verticalArrangement = Arrangement.Center
+                                ) {
+                                    val road = nav.nextRoad.ifBlank { nav.curRoad.ifBlank { "前方直行 · 高德导航" } }
+                                    val dist = if (nav.segRemainMeters > 0) "${nav.segRemainMeters}m" else "实时路况"
+                                    Text("↱ $dist", color = itemColor, fontSize = 9.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+                                    Text(road, color = Color.White.copy(alpha = 0.88f), fontSize = 7.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            ClusterWidgetKind.TPMS_MINI -> {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(Color(0x990B1520))
+                                        .border(1.dp, itemColor.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                                        .padding(horizontal = 5.dp, vertical = 3.dp),
+                                    verticalArrangement = Arrangement.SpaceEvenly,
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    val fl = snapshot.tpmsFlBar?.let { String.format("%.1f", it) } ?: "2.4"
+                                    val fr = snapshot.tpmsFrBar?.let { String.format("%.1f", it) } ?: "2.4"
+                                    val rl = snapshot.tpmsRlBar?.let { String.format("%.1f", it) } ?: "2.3"
+                                    val rr = snapshot.tpmsRrBar?.let { String.format("%.1f", it) } ?: "2.3"
+                                    Text("胎压 Bar", color = itemColor, fontSize = 7.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                    Text("$fl   $fr", color = Color.White, fontSize = 8.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+                                    Text("$rl   $rr", color = Color.White.copy(alpha = 0.85f), fontSize = 8.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+                                }
+                            }
+                            ClusterWidgetKind.FUEL_BAR -> {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(Color(0x99121822))
+                                        .border(1.dp, itemColor.copy(alpha = 0.6f), RoundedCornerShape(8.dp))
+                                        .padding(horizontal = 6.dp, vertical = 3.dp),
+                                    verticalArrangement = Arrangement.Center
+                                ) {
+                                    val rangeTxt = snapshot.rangeKm?.let { "${it}km" } ?: "--"
+                                    Text("油量 ${snapshot.fuelPercent.toInt()}% · $rangeTxt", color = itemColor, fontSize = 8.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                    Box(Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(50)).background(Color.White.copy(alpha = 0.16f))) {
+                                        Box(Modifier.fillMaxWidth((snapshot.fuelPercent / 100f).coerceIn(0.05f, 1f)).fillMaxHeight().background(itemColor))
+                                    }
+                                }
+                            }
+                            ClusterWidgetKind.CLOCK_TAG -> {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(Color(0x88101622))
+                                        .border(1.dp, itemColor.copy(alpha = 0.5f), RoundedCornerShape(8.dp)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(clockText, color = itemColor, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+                                }
+                            }
+                            ClusterWidgetKind.COOLANT_TAG -> {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(Color(0x99121822))
+                                        .border(1.dp, itemColor.copy(alpha = 0.6f), RoundedCornerShape(8.dp)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text("水温 ${snapshot.coolantC ?: 88}°C", color = itemColor, fontSize = 8.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                }
+                            }
                             ClusterWidgetKind.ACCENT_LINES -> {
                                 Column(
                                     modifier = Modifier.fillMaxSize().padding(horizontal = 4.dp),
@@ -396,42 +621,12 @@ fun ClusterEditorOverlay(
                                     Box(Modifier.fillMaxWidth().height(1.5.dp).background(itemColor.copy(alpha = 0.55f)))
                                 }
                             }
-                            ClusterWidgetKind.TPMS_MINI -> {
-                                Box(
-                                    modifier = Modifier.fillMaxSize().background(Color(0x66121822)).border(1.dp, itemColor.copy(alpha = 0.55f), RoundedCornerShape(8.dp)),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text("胎压 2.4 Bar", color = itemColor, fontSize = 9.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                                }
-                            }
-                            ClusterWidgetKind.FUEL_BAR -> {
-                                Column(
-                                    modifier = Modifier.fillMaxSize().background(Color(0x66121822)).border(1.dp, itemColor.copy(alpha = 0.55f), RoundedCornerShape(8.dp)).padding(horizontal = 6.dp, vertical = 3.dp),
-                                    verticalArrangement = Arrangement.Center
-                                ) {
-                                    Text("油量 ${snapshot.fuelPercent.toInt()}%", color = itemColor, fontSize = 8.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                                    Box(Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(50)).background(Color.White.copy(alpha = 0.16f))) {
-                                        Box(Modifier.fillMaxWidth((snapshot.fuelPercent / 100f).coerceIn(0.05f, 1f)).fillMaxHeight().background(itemColor))
-                                    }
-                                }
-                            }
-                            ClusterWidgetKind.CLOCK_TAG -> {
-                                Text(clockText, color = itemColor, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
-                            }
-                            ClusterWidgetKind.COOLANT_TAG -> {
-                                Box(
-                                    modifier = Modifier.fillMaxSize().background(Color(0x66121822)).border(1.dp, itemColor.copy(alpha = 0.55f), RoundedCornerShape(8.dp)),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text("水温 ${snapshot.coolantC ?: 88}°C", color = itemColor, fontSize = 8.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                                }
-                            }
                         }
                     }
                 }
             }
 
-            // 组件显隐快速切换条
+            // 模块开关与选中切换条
             Row(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -472,7 +667,7 @@ fun ClusterEditorOverlay(
                 }
             }
 
-            // 选中组件属性面板（大小 / 配色 / 显隐 / 坐标 / 重置）
+            // 选中模块属性面板（上下左右微调 + 大小 + 配色 + 显隐 + 恢复默认）
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -480,7 +675,7 @@ fun ClusterEditorOverlay(
                     .background(bgCard)
                     .border(1.dp, border, RoundedCornerShape(14.dp))
                     .padding(horizontal = 12.dp, vertical = 9.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                verticalArrangement = Arrangement.spacedBy(7.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -488,7 +683,7 @@ fun ClusterEditorOverlay(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        "当前组件：${selected.kind.label}  ·  X ${(selected.xFrac * 1920).roundToInt()} / Y ${(selected.yFrac * 720).roundToInt()}  ·  缩放 ${(selected.scale * 100).roundToInt()}%",
+                        "当前模块：${selected.kind.label}  ·  X ${(selected.xFrac * 1920).roundToInt()} / Y ${(selected.yFrac * 720).roundToInt()}  ·  缩放 ${(selected.scale * 100).roundToInt()}%",
                         color = textPrimary,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
@@ -496,14 +691,33 @@ fun ClusterEditorOverlay(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                        // 上下左右方向微调键
+                        listOf(
+                            "↑" to (0f to -0.015f),
+                            "↓" to (0f to 0.015f),
+                            "←" to (-0.012f to 0f),
+                            "→" to (0.012f to 0f)
+                        ).forEach { (arrow, delta) ->
+                            Box(
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(modalBg)
+                                    .border(1.dp, border, RoundedCornerShape(8.dp))
+                                    .bubbleClickable { nudgeSelected(delta.first, delta.second) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(arrow, color = textPrimary, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                            }
+                        }
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(50))
                                 .background(modalBg)
                                 .border(1.dp, border, RoundedCornerShape(50))
                                 .bubbleClickable { updateSelected { it.copy(visible = !it.visible) } }
-                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
                         ) {
                             Text(if (selected.visible) "隐藏" else "显示", color = textSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                         }
@@ -513,10 +727,10 @@ fun ClusterEditorOverlay(
                                 .background(modalBg)
                                 .border(1.dp, border, RoundedCornerShape(50))
                                 .bubbleClickable {
-                                    items = CustomClusterLayoutStore.defaultItems()
+                                    items = CustomClusterLayoutStore.resetForSkin(context, skin)
                                     selectedId = items.first().id
                                 }
-                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
                         ) {
                             Text("恢复默认", color = textSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                         }
@@ -537,7 +751,7 @@ fun ClusterEditorOverlay(
                     Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
                         EDITOR_COLORS.forEach { (hex, _) ->
                             val c = Color(hex)
-                            val active = selected.accentHex == hex
+                            val active = (selected.accentHex and 0xFFFFFFFFL) == (hex and 0xFFFFFFFFL)
                             Box(
                                 modifier = Modifier
                                     .size(if (active) 20.dp else 16.dp)
@@ -561,7 +775,12 @@ private fun MiniDialPreview(
     valueText: String,
     unitText: String
 ) {
-    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0x660A101B)),
+        contentAlignment = Alignment.Center
+    ) {
         Canvas(modifier = Modifier.fillMaxSize().padding(3.dp)) {
             val d = minOf(size.width, size.height)
             val topLeft = Offset((size.width - d) / 2f, (size.height - d) / 2f)
@@ -584,7 +803,6 @@ private fun MiniDialPreview(
                 size = arcSize,
                 style = Stroke(width = 5.5f, cap = StrokeCap.Round)
             )
-            // 指针
             val cx = size.width / 2f
             val cy = size.height / 2f
             val rad = Math.toRadians((135.0 + 270.0 * fraction.coerceIn(0f, 1f)))
@@ -599,7 +817,7 @@ private fun MiniDialPreview(
         }
         Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(top = 12.dp)) {
             Text(valueText, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
-            Text(unitText, color = Color.White.copy(alpha = 0.65f), fontSize = 6.5.sp, maxLines = 1)
+            Text(unitText, color = Color.White.copy(alpha = 0.72f), fontSize = 6.5.sp, maxLines = 1)
         }
     }
 }

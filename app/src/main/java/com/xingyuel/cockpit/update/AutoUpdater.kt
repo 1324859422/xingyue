@@ -2,11 +2,15 @@ package com.xingyuel.cockpit.update
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import android.util.Base64
 import androidx.core.content.FileProvider
 import com.xingyuel.cockpit.adb.LocalAdbClient
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -31,7 +35,7 @@ object AutoUpdater {
     fun localVersionCode(context: Context): Int {
         return runCatching {
             val info = context.packageManager.getPackageInfo(context.packageName, 0)
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 info.longVersionCode.toInt()
             } else {
                 @Suppress("DEPRECATION")
@@ -44,6 +48,62 @@ object AutoUpdater {
         return runCatching {
             context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "unknown"
         }.getOrDefault("unknown")
+    }
+
+    private fun updateDir(context: Context): File =
+        context.getExternalFilesDir(null) ?: context.cacheDir
+
+    private fun versionedApkFile(context: Context, versionCode: Int): File =
+        File(updateDir(context), "Binz-update-v${versionCode}.apk")
+
+    private fun partApkFile(context: Context, versionCode: Int): File =
+        File(updateDir(context), "Binz-update-v${versionCode}.apk.part")
+
+    /**
+     * 查找已下载且校验完整的对应版本 APK，避免误点取消或授权返回后重复下载
+     */
+    fun findCachedApk(context: Context, versionCode: Int): File? {
+        if (versionCode <= 0) return null
+        val file = versionedApkFile(context, versionCode)
+        if (!file.exists() || file.length() < 100 * 1024L) return null
+        return runCatching {
+            val pm = context.packageManager
+            val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageArchiveInfo(file.absolutePath, PackageManager.PackageInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageArchiveInfo(file.absolutePath, 0)
+            }
+            if (pkgInfo != null && pkgInfo.packageName == context.packageName) {
+                val apkVer = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    pkgInfo.longVersionCode.toInt()
+                } else {
+                    @Suppress("DEPRECATION")
+                    pkgInfo.versionCode
+                }
+                if (apkVer >= versionCode) file else null
+            } else {
+                null
+            }
+        }.getOrNull()
+    }
+
+    fun clearCachedApk(context: Context, versionCode: Int) {
+        runCatching {
+            versionedApkFile(context, versionCode).delete()
+            partApkFile(context, versionCode).delete()
+        }
+    }
+
+    private fun cleanupOldApks(context: Context, keepVersionCode: Int) {
+        runCatching {
+            val keepName = versionedApkFile(context, keepVersionCode).name
+            updateDir(context).listFiles()?.forEach { f ->
+                if (f.name.startsWith("Binz-update") && f.name != keepName) {
+                    f.delete()
+                }
+            }
+        }
     }
 
     private fun fetchText(urlStr: String): String {
@@ -100,18 +160,32 @@ object AutoUpdater {
         runCatching { activeDownloadConn?.disconnect() }
         activeDownloadConn = null
         runCatching {
-            val targetDir = context.getExternalFilesDir(null) ?: context.cacheDir
-            val outFile = File(targetDir, "Binz-update.apk")
-            if (outFile.exists()) outFile.delete()
+            updateDir(context).listFiles()?.forEach { f ->
+                if (f.name.startsWith("Binz-update") && f.name.endsWith(".part")) {
+                    f.delete()
+                }
+            }
         }
     }
 
     suspend fun downloadApk(
         context: Context,
+        versionCode: Int,
         apkUrl: String,
         fallbackApkUrl: String = "",
+        forceRedownload: Boolean = false,
         onProgress: (pct: Int, downloadedBytes: Long, totalBytes: Long) -> Unit
     ): Result<File> = withContext(Dispatchers.IO) {
+        if (!forceRedownload) {
+            findCachedApk(context, versionCode)?.let { cached ->
+                val len = cached.length()
+                onProgress(100, len, len)
+                return@withContext Result.success(cached)
+            }
+        } else {
+            clearCachedApk(context, versionCode)
+        }
+
         val candidates = linkedSetOf<String>()
         val rawInputs = listOf(apkUrl, fallbackApkUrl).map { it.trim() }.filter { it.isNotBlank() }
         val ghRaw = rawInputs
@@ -132,7 +206,7 @@ object AutoUpdater {
         var lastResult: Result<File> = Result.failure(IllegalStateException("无有效下载地址"))
         for (url in candidates) {
             currentCoroutineContext().ensureActive()
-            val res = downloadSingleApk(context, url, onProgress)
+            val res = downloadSingleApk(context, versionCode, url, onProgress)
             if (res.isSuccess) return@withContext res
             if (res.exceptionOrNull() is CancellationException) throw res.exceptionOrNull()!!
             lastResult = res
@@ -142,14 +216,15 @@ object AutoUpdater {
 
     private suspend fun downloadSingleApk(
         context: Context,
+        versionCode: Int,
         apkUrl: String,
         onProgress: (pct: Int, downloadedBytes: Long, totalBytes: Long) -> Unit
     ): Result<File> = withContext(Dispatchers.IO) {
-        val targetDir = context.getExternalFilesDir(null) ?: context.cacheDir
-        val outFile = File(targetDir, "Binz-update.apk")
+        val partFile = partApkFile(context, versionCode)
+        val outFile = versionedApkFile(context, versionCode)
         try {
             currentCoroutineContext().ensureActive()
-            if (outFile.exists()) outFile.delete()
+            if (partFile.exists()) partFile.delete()
 
             // 不再给 APK 链接拼 ?t= 时间戳，并手动跟随 301/302/307/308 跨站重定向
             var currentUrl = URL(apkUrl)
@@ -191,7 +266,7 @@ object AutoUpdater {
                 var lastPct = -1
                 val startDownloadMs = System.currentTimeMillis()
                 finalConn.inputStream.use { input ->
-                    FileOutputStream(outFile).use { output ->
+                    FileOutputStream(partFile).use { output ->
                         val buf = ByteArray(16 * 1024)
                         while (true) {
                             currentCoroutineContext().ensureActive()
@@ -213,20 +288,26 @@ object AutoUpdater {
                         output.flush()
                     }
                 }
-                onProgress(100, downloaded, if (total > 0L) total else downloaded)
-                if (outFile.length() < 100 * 1024) {
-                    throw IllegalStateException("安装包体积异常（${outFile.length()} 字节）")
+                if (partFile.length() < 100 * 1024) {
+                    throw IllegalStateException("安装包体积异常（${partFile.length()} 字节）")
                 }
+                if (outFile.exists()) outFile.delete()
+                if (!partFile.renameTo(outFile)) {
+                    partFile.copyTo(outFile, overwrite = true)
+                    partFile.delete()
+                }
+                cleanupOldApks(context, versionCode)
+                onProgress(100, downloaded, if (total > 0L) total else downloaded)
                 Result.success(outFile)
             } finally {
                 finalConn.disconnect()
                 if (activeDownloadConn === finalConn) activeDownloadConn = null
             }
         } catch (ce: CancellationException) {
-            runCatching { if (outFile.exists()) outFile.delete() }
+            runCatching { if (partFile.exists()) partFile.delete() }
             throw ce
         } catch (t: Throwable) {
-            runCatching { if (outFile.exists()) outFile.delete() }
+            runCatching { if (partFile.exists()) partFile.delete() }
             Result.failure(t)
         }
     }
@@ -245,20 +326,72 @@ object AutoUpdater {
     }
 
     fun installViaSystemUi(context: Context, apkFile: File): Pair<Boolean, String> {
-        return runCatching {
-            val uri = FileProvider.getUriForFile(
+        // Android 8+ / 小米 HyperOS 必须先授权「安装未知应用」，否则直接拉起安装器会被系统静默拦截
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
+            val opened = runCatching {
+                val permIntent = Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${context.packageName}")
+                ).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(permIntent)
+                true
+            }.getOrDefault(false)
+            return if (opened) {
+                false to "请先开启「允许安装未知应用」开关，返回后点「立即安装」即可（安装包已保存，无需重新下载）"
+            } else {
+                false to "请在系统设置中开启本应用的「安装未知应用」权限，然后点击「立即安装」（无需重新下载）"
+            }
+        }
+
+        val uri = runCatching {
+            FileProvider.getUriForFile(
                 context,
                 "${context.packageName}.fileprovider",
                 apkFile
             )
+        }.getOrElse { e ->
+            return false to "读取本地安装包失败：${e.message ?: "请尝试重新下载"}"
+        }
+
+        fun grantToHandlers(intent: Intent) {
+            runCatching {
+                val resList = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    context.packageManager.queryIntentActivities(intent, PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()))
+                } else {
+                    @Suppress("DEPRECATION")
+                    context.packageManager.queryIntentActivities(intent, PackageManager.MATCH_DEFAULT_ONLY)
+                }
+                resList.forEach { ri ->
+                    context.grantUriPermission(
+                        ri.activityInfo.packageName,
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                }
+            }
+        }
+
+        return runCatching {
             val intent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(uri, "application/vnd.android.package-archive")
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
+            grantToHandlers(intent)
             context.startActivity(intent)
-            true to "已拉起系统安装器，请点击「安装」完成更新"
+            true to "已拉起系统安装器（安装包已缓存，如误点取消可随时再点「立即安装」）"
+        }.recoverCatching {
+            @Suppress("DEPRECATION")
+            val fallbackIntent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
+                data = uri
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            grantToHandlers(fallbackIntent)
+            context.startActivity(fallbackIntent)
+            true to "已拉起系统安装器（安装包已缓存，如误点取消可随时再点「立即安装」）"
         }.getOrElse { e ->
-            false to "拉起系统安装器失败：${e.message ?: "请检查未知来源安装权限"}"
+            false to "拉起系统安装器失败：${e.message ?: "请检查未知来源安装权限"}（安装包已保存，授权后可直接安装）"
         }
     }
 }
