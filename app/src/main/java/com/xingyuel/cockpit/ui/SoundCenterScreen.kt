@@ -20,6 +20,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -499,29 +500,34 @@ private fun HighContrastPillSwitch(
     onToggle: () -> Unit
 ) {
     val trackColor by animateColorAsState(
-        targetValue = if (checked) Color(0xFF22C55E) else Color(0xFF475569),
-        animationSpec = tween(160),
+        targetValue = if (checked) Color(0xFF30D158) else Color(0x4794A3B8),
+        animationSpec = tween(180),
         label = "pill_sw_color"
     )
     val thumbOffset by animateDpAsState(
-        targetValue = if (checked) 22.dp else 2.dp,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = 500f),
+        targetValue = if (checked) 23.dp else 3.dp,
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = 520f),
         label = "pill_sw_offset"
     )
     Box(
         modifier = Modifier
-            .width(46.dp)
-            .height(26.dp)
+            .width(48.dp)
+            .height(28.dp)
             .clip(RoundedCornerShape(999.dp))
             .background(trackColor)
-            .border(1.dp, Color.White.copy(alpha = if (checked) 0.35f else 0.16f), RoundedCornerShape(999.dp))
+            .border(
+                width = 0.8.dp,
+                color = if (checked) Color(0xFF28C840) else Color(0x4464748B),
+                shape = RoundedCornerShape(999.dp)
+            )
             .bubbleClickable { onToggle() },
         contentAlignment = Alignment.CenterStart
     ) {
         Box(
             modifier = Modifier
                 .offset(x = thumbOffset)
-                .size(20.dp)
+                .size(22.dp)
+                .shadow(elevation = 3.dp, shape = CircleShape)
                 .clip(CircleShape)
                 .background(Color.White)
         )

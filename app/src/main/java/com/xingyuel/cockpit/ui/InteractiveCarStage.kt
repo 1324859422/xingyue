@@ -51,8 +51,7 @@ import kotlin.math.abs
 enum class CarZonePopup { NONE, SEAT, TRUNK, AUTOMATION }
 
 private enum class StageViewMode(val label: String) {
-    ORBIT_360("360° 车外"),
-    INTERIOR("进入车内"),
+    ORBIT_360("360° 外观"),
     TOP_VIEW("俯视全景")
 }
 
@@ -94,12 +93,8 @@ fun LiveCar3DStudioStage(
     val density = LocalDensity.current.density.coerceAtLeast(1f)
 
     var viewMode by remember { mutableStateOf(StageViewMode.ORBIT_360) }
-    var studioBright by remember { mutableStateOf(false) }
-
     // 360° 连续角度状态（初始 45° 左前经典展厅视角）
     var orbitAngleDeg by remember { mutableFloatStateOf(45f) }
-    // 内饰左右环视偏移（-48dp .. +48dp）
-    var interiorPanDp by remember { mutableFloatStateOf(0f) }
 
     val normDeg = ((orbitAngleDeg % 360f) + 360f) % 360f
     val frameIdx = (((normDeg + 22.5f) / 45f).toInt()) % ORBIT_FRAMES.size
@@ -110,11 +105,6 @@ fun LiveCar3DStudioStage(
         targetValue = (subOffsetDeg * 0.42f).coerceIn(-12f, 12f),
         animationSpec = spring(dampingRatio = 0.85f, stiffness = 360f),
         label = "orbit_sub_tilt"
-    )
-    val animInteriorPan by animateFloatAsState(
-        targetValue = interiorPanDp,
-        animationSpec = spring(dampingRatio = 0.86f, stiffness = 280f),
-        label = "interior_pan"
     )
 
     val infinite = rememberInfiniteTransition(label = "studio_fx_v158")
@@ -143,26 +133,21 @@ fun LiveCar3DStudioStage(
     val turnRight = vhal.turnRightOn == true
     val brakeOn = vhal.brakePedalOn == true || (snapshot.brakePercent ?: 0f) > 5f
 
-    val stageBgBrush = if (studioBright) {
-        Brush.verticalGradient(
-            listOf(Color(0xFF1F2B3D), Color(0xFF28374E), Color(0xFF151E2B))
-        )
-    } else {
-        Brush.verticalGradient(
-            listOf(Color(0xFF0A0F1A), Color(0xFF10192A), Color(0xFF070B13))
-        )
-    }
+    // 背景完全跟随当前系统主题自适应变化，不再锁死深色方框
+    val stageBgBrush = Brush.verticalGradient(
+        listOf(bgPanel, bgCard)
+    )
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(22.dp))
+            .clip(RoundedCornerShape(20.dp))
             .background(stageBgBrush)
-            .border(1.dp, border.copy(alpha = 0.75f), RoundedCornerShape(22.dp))
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+            .border(1.dp, border, RoundedCornerShape(20.dp))
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        // 顶部视角切换胶囊 + 车况徽章 + 灯光切换
+        // 顶部精简视角切换 + 实时挡位/车速徽章
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -177,175 +162,60 @@ fun LiveCar3DStudioStage(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
-                            .background(if (active) accent else Color.White.copy(alpha = 0.08f))
+                            .background(if (active) accent else bgCard)
                             .border(
                                 1.dp,
-                                if (active) accent else Color.White.copy(alpha = 0.14f),
+                                if (active) accent else border,
                                 RoundedCornerShape(999.dp)
                             )
                             .bubbleClickable { viewMode = mode }
-                            .padding(horizontal = 12.dp, vertical = 5.dp)
+                            .padding(horizontal = 11.dp, vertical = 4.dp)
                     ) {
                         Text(
                             text = mode.label,
-                            color = if (active) Color.White else Color(0xFFD5E1F2),
-                            fontSize = 11.5.sp,
-                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium
+                            color = if (active) Color.White else textSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1
                         )
                     }
                 }
             }
 
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(bgCard)
+                    .border(1.dp, border, RoundedCornerShape(999.dp))
+                    .padding(horizontal = 10.dp, vertical = 3.5.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(Color.White.copy(alpha = 0.08f))
-                        .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(999.dp))
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
-                ) {
-                    Text(
-                        text = "${snapshot.gear}挡 · ${speedKmh.toInt()} km/h · ${rpm} RPM",
-                        color = Color(0xFFE2EEFF),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-                if (viewMode != StageViewMode.INTERIOR) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(if (studioBright) Color(0xFFF59E0B).copy(alpha = 0.24f) else Color.White.copy(alpha = 0.08f))
-                            .border(
-                                1.dp,
-                                if (studioBright) Color(0xFFF59E0B) else Color.White.copy(alpha = 0.14f),
-                                RoundedCornerShape(999.dp)
-                            )
-                            .bubbleClickable { studioBright = !studioBright }
-                            .padding(horizontal = 10.dp, vertical = 4.dp)
-                    ) {
-                        Text(
-                            text = if (studioBright) "☀ 展厅亮光" else "☾ 暗夜影棚",
-                            color = if (studioBright) Color(0xFFFDE68A) else Color(0xFFBBD0EA),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                }
+                Text(
+                    text = "${snapshot.gear}挡 · ${speedKmh.toInt()} km/h · ${rpm} RPM",
+                    color = textPrimary,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1
+                )
             }
         }
 
-        // 中央交互舞台（360° 自由拖动旋转 / 棕白双拼内饰环视 / 俯视胎压全景）
+        // 精简紧凑的实车展示台（纯外观 360° 环绕 + 俯视胎压全景）
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(if (isCompact) 224.dp else 270.dp)
-                .clip(RoundedCornerShape(18.dp))
+                .height(if (isCompact) 174.dp else 198.dp)
+                .clip(RoundedCornerShape(16.dp))
                 .pointerInput(viewMode) {
                     detectHorizontalDragGestures { change, dragAmount ->
                         change.consume()
                         val deltaDp = dragAmount / density
-                        when (viewMode) {
-                            StageViewMode.ORBIT_360 -> {
-                                // 每拖动 1dp 旋转约 0.85°，120Hz 手机和 160dpi 车机手感完全一致
-                                orbitAngleDeg = (orbitAngleDeg + deltaDp * 0.85f + 360f) % 360f
-                            }
-                            StageViewMode.INTERIOR -> {
-                                interiorPanDp = (interiorPanDp + deltaDp * 0.45f).coerceIn(-48f, 48f)
-                            }
-                            StageViewMode.TOP_VIEW -> Unit
+                        if (viewMode == StageViewMode.ORBIT_360) {
+                            orbitAngleDeg = (orbitAngleDeg + deltaDp * 0.85f + 360f) % 360f
                         }
                     }
                 },
             contentAlignment = Alignment.Center
         ) {
-            if (viewMode == StageViewMode.INTERIOR) {
-                // ── 棕白双拼三联屏全景座舱 ──
-                Image(
-                    painter = painterResource(id = R.drawable.car_xingyuel_interior),
-                    contentDescription = "2021款星越L 棕白双拼三联屏座舱",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            scaleX = 1.14f
-                            scaleY = 1.14f
-                            translationX = animInteriorPan * density
-                        }
-                )
-                // 顶部柔和暗角渐变，保证文字与热区清晰
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(
-                                    Color.Black.copy(alpha = 0.28f),
-                                    Color.Transparent,
-                                    Color.Black.copy(alpha = 0.45f)
-                                )
-                            )
-                        )
-                )
-                // 座舱快捷浮标热区：主驾座椅 / 中控前除雾 / 副驾座椅
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(start = 24.dp, bottom = 14.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(Color(0xCC0D1422))
-                        .border(1.dp, accent.copy(alpha = 0.75f), RoundedCornerShape(999.dp))
-                        .bubbleClickable { onOpenSeatPanel() }
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
-                ) {
-                    val heatStr = if (snapshot.driverSeatHeat > 0) "加热${snapshot.driverSeatHeat}档" else if (snapshot.driverSeatVent > 0) "通风${snapshot.driverSeatVent}档" else "座椅控温"
-                    Text("主驾 · $heatStr", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                }
-
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .padding(top = 12.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(Color(0xCC0D1422))
-                        .border(1.dp, if (frontDefrostOn) Color(0xFFF59E0B) else Color.White.copy(alpha = 0.28f), RoundedCornerShape(999.dp))
-                        .bubbleClickable { onToggleFrontDefrost() }
-                        .padding(horizontal = 12.dp, vertical = 5.dp)
-                ) {
-                    Text(
-                        text = if (frontDefrostOn) "前风挡除雾 · 已开启" else "点击前挡 · 快捷除雾",
-                        color = if (frontDefrostOn) Color(0xFFFDE68A) else Color(0xFFE2E8F0),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(end = 24.dp, bottom = 14.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(Color(0xCC0D1422))
-                        .border(1.dp, Color.White.copy(alpha = 0.30f), RoundedCornerShape(999.dp))
-                        .bubbleClickable { onOpenSeatPanel() }
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
-                ) {
-                    val pStr = if (snapshot.passengerSeatHeat > 0) "加热${snapshot.passengerSeatHeat}档" else "座椅加热"
-                    Text("副驾 · $pStr", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                }
-
-                Text(
-                    text = "2021 星越L · 棕白双拼三联屏座舱   左右拖动环视内饰",
-                    color = Color.White.copy(alpha = 0.68f),
-                    fontSize = 10.5.sp,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 16.dp)
-                )
-            } else {
                 // ── 360° 车外环绕 / 俯视全景 ──
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val cx = size.width / 2f
@@ -353,7 +223,7 @@ fun LiveCar3DStudioStage(
                     drawOval(
                         brush = Brush.radialGradient(
                             colors = listOf(
-                                accent.copy(alpha = if (studioBright) 0.28f else 0.20f),
+                                accent.copy(alpha = 0.22f),
                                 Color(0xFF38BDF8).copy(alpha = 0.08f),
                                 Color.Transparent
                             ),
@@ -456,11 +326,11 @@ fun LiveCar3DStudioStage(
                         modifier = Modifier.align(Alignment.BottomStart).padding(bottom = 12.dp, start = 12.dp)
                     )
                 } else {
-                    // 8 方位 360° 影棚连续转盘
+                    // 8 方位 360° 影棚连续转盘（V15.9.0 放大 14% + 柔和地面阴影与丝滑过渡）
                     AnimatedContent(
                         targetState = activeFrame,
                         transitionSpec = {
-                            fadeIn(tween(110)) togetherWith fadeOut(tween(90))
+                            fadeIn(tween(140)) togetherWith fadeOut(tween(110))
                         },
                         label = "orbit_360_frame"
                     ) { frame ->
@@ -469,25 +339,27 @@ fun LiveCar3DStudioStage(
                             contentDescription = "2021款极光白星越L ${frame.label}",
                             contentScale = ContentScale.Fit,
                             modifier = Modifier
-                                .fillMaxWidth(0.86f)
-                                .fillMaxHeight(0.92f)
+                                .fillMaxWidth(0.96f)
+                                .fillMaxHeight(0.97f)
                                 .graphicsLayer {
-                                    scaleX = if (frame.mirrorX) -1f else 1f
+                                    val baseScale = 1.08f - abs(animSubTiltY) * 0.003f
+                                    scaleX = if (frame.mirrorX) -baseScale else baseScale
+                                    scaleY = baseScale
                                     rotationY = animSubTiltY
                                     cameraDistance = 15f * density
-                                    val s = 1f - abs(animSubTiltY) * 0.003f
-                                    scaleY = s
+                                    translationY = -4f * density
                                 }
                         )
                     }
-                    // 左下角 360° 角度标尺
+                    // 左下角 360° 角度标尺（下移至阴影外侧，绝不压车轮）
                     Text(
-                        text = "360° 展厅 · ${activeFrame.label} (${normDeg.toInt()}°)   左右拖动自由旋转",
-                        color = Color.White.copy(alpha = 0.52f),
-                        fontSize = 10.5.sp,
+                        text = "360° 展厅 · ${activeFrame.label} (${normDeg.toInt()}°) · 左右拖动旋转",
+                        color = textSecondary.copy(alpha = 0.80f),
+                        fontSize = 10.sp,
+                        maxLines = 1,
                         modifier = Modifier
                             .align(Alignment.BottomStart)
-                            .padding(start = 10.dp, bottom = 6.dp)
+                            .padding(start = 10.dp, bottom = 4.dp)
                     )
                 }
 
@@ -520,43 +392,9 @@ fun LiveCar3DStudioStage(
                         )
                     }
                 }
-            }
         }
 
-        // 底部四大高频车控直达条
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            StudioQuickActionBtn(
-                label = if (frontDefrostOn) "前除雾 · 开" else "前风挡除雾",
-                active = frontDefrostOn,
-                activeColor = Color(0xFFF59E0B),
-                modifier = Modifier.weight(1f),
-                onClick = onToggleFrontDefrost
-            )
-            StudioQuickActionBtn(
-                label = if (snapshot.rearDefrostOn) "后除雾 · 开" else "后风挡除雾",
-                active = snapshot.rearDefrostOn,
-                activeColor = Color(0xFFF59E0B),
-                modifier = Modifier.weight(1f),
-                onClick = onToggleRearDefrost
-            )
-            StudioQuickActionBtn(
-                label = "座椅加热/通风",
-                active = snapshot.driverSeatHeat > 0 || snapshot.driverSeatVent > 0,
-                activeColor = accent,
-                modifier = Modifier.weight(1f),
-                onClick = onOpenSeatPanel
-            )
-            StudioQuickActionBtn(
-                label = if (snapshot.trunkOpen) "尾门 · 已开" else "电动尾门",
-                active = snapshot.trunkOpen,
-                activeColor = Color(0xFF38BDF8),
-                modifier = Modifier.weight(1f),
-                onClick = onOpenTrunkPanel
-            )
-        }
+        // V15.9.0 按用户要求移除 3D 展台下方 4 个快捷按钮，保持视觉纯粹宽阔
     }
 }
 
@@ -606,73 +444,6 @@ private fun TpmsCornerPill(
             color = Color.White,
             fontSize = 12.sp,
             fontWeight = FontWeight.Bold
-        )
-    }
-}
-
-@Composable
-private fun StudioQuickActionBtn(
-    label: String,
-    active: Boolean,
-    activeColor: Color,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit
-) {
-    Box(
-        modifier = modifier
-            .height(38.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (active) activeColor.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.07f))
-            .border(
-                1.dp,
-                if (active) activeColor else Color.White.copy(alpha = 0.14f),
-                RoundedCornerShape(12.dp)
-            )
-            .bubbleClickable(onClick = onClick),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = label,
-            color = if (active) Color.White else Color(0xFFD5E1F2),
-            fontSize = 11.5.sp,
-            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-            maxLines = 1
-        )
-    }
-}
-
-@Composable
-fun CabinTempChip(
-    isOutdoor: Boolean,
-    tempC: Float?,
-    bgCard: Color,
-    border: Color,
-    textSecondary: Color
-) {
-    val label = if (isOutdoor) "车外" else "车内"
-    val valueText = if (tempC != null) String.format(Locale.US, "%.1f°C", tempC) else "--°C"
-    val dotColor = if (isOutdoor) Color(0xFF38BDF8) else Color(0xFF34C759)
-    Row(
-        modifier = Modifier
-            .clip(RoundedCornerShape(999.dp))
-            .background(bgCard)
-            .border(1.dp, border, RoundedCornerShape(999.dp))
-            .padding(horizontal = 9.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
-            modifier = Modifier
-                .size(6.dp)
-                .clip(CircleShape)
-                .background(dotColor)
-        )
-        Text(
-            text = "$label $valueText",
-            color = textSecondary,
-            fontSize = 10.5.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1
         )
     }
 }

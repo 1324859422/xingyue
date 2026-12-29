@@ -111,7 +111,7 @@ fun LiveMonitorScreen(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(if (snapshot.ecarxAvailable) Color(0xFF28A745) else accent))
-                    Text("实车实时工况", color = textPrimary, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold)
+                    Text(if (snapshot.ecarxAvailable) "实车实时工况" else "车辆工况 · 演示模式", color = textPrimary, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold)
                 }
                 Box(
                     modifier = Modifier

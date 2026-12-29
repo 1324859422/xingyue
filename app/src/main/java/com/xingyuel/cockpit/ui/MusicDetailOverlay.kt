@@ -13,6 +13,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.horizontalScroll
@@ -181,9 +182,9 @@ fun MusicDetailOverlay(
         }
     }
     LaunchedEffect(activeLrcIdx, fullLrcLines.size) {
-        if (activeLrcIdx >= 0 && fullLrcLines.isNotEmpty() && System.currentTimeMillis() - lastManualScrollMs > 4000L) {
-            val targetIdx = (activeLrcIdx - 2).coerceAtLeast(0)
-            runCatching { lyricListState.animateScrollToItem(targetIdx) }
+        if (activeLrcIdx >= 0 && fullLrcLines.isNotEmpty() && System.currentTimeMillis() - lastManualScrollMs > 3200L) {
+            // V15.9.0 配合居中水平对齐条，让当前演唱句自动精准对齐正中央（网易云样式）
+            runCatching { lyricListState.animateScrollToItem(activeLrcIdx) }
         }
     }
 
@@ -628,50 +629,110 @@ fun MusicDetailOverlay(
                         modifier = panelMod,
                         verticalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Box(
+                        BoxWithConstraints(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .weight(1f)
                                 .padding(horizontal = if (isCompact) 4.dp else 18.dp),
                             contentAlignment = Alignment.Center
                         ) {
+                            val halfPad = ((maxHeight - 44.dp) / 2f).coerceAtLeast(24.dp)
                             if (fullLrcLines.isNotEmpty()) {
+                                // V15.9.0 网易云风格居中播放对齐条：高亮当前正在演唱句，并显示对应时间点
+                                val activeTimeMs = fullLrcLines.getOrNull(activeLrcIdx)?.first ?: livePosMs
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .align(Alignment.Center)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(
+                                            Brush.horizontalGradient(
+                                                listOf(
+                                                    accentColor.copy(alpha = 0.22f),
+                                                    accentColor.copy(alpha = 0.10f),
+                                                    Color.Transparent
+                                                )
+                                            )
+                                        )
+                                        .border(
+                                            width = 0.8.dp,
+                                            color = accentColor.copy(alpha = 0.36f),
+                                            shape = RoundedCornerShape(12.dp)
+                                        )
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.CenterStart)
+                                            .padding(start = 6.dp)
+                                            .width(3.dp)
+                                            .height(22.dp)
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(accentColor)
+                                    )
+                                    Text(
+                                        text = formatDurationMs(activeTimeMs),
+                                        color = Color.White.copy(alpha = 0.72f),
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier
+                                            .align(Alignment.CenterEnd)
+                                            .padding(end = 10.dp)
+                                    )
+                                }
+
                                 LazyColumn(
                                     state = lyricListState,
                                     modifier = Modifier.fillMaxSize(),
-                                    contentPadding = PaddingValues(vertical = 36.dp),
+                                    contentPadding = PaddingValues(top = halfPad, bottom = halfPad),
                                     verticalArrangement = Arrangement.spacedBy(14.dp)
                                 ) {
                                     itemsIndexed(fullLrcLines) { idx, (timeMs, lineText) ->
                                         val isCur = idx == activeLrcIdx
                                         val isNear = kotlin.math.abs(idx - activeLrcIdx) == 1
-                                        Text(
-                                            text = lineText,
-                                            color = when {
-                                                isCur -> Color.White
-                                                isNear -> Color.White.copy(alpha = 0.62f)
-                                                else -> Color.White.copy(alpha = 0.32f)
-                                            },
-                                            fontSize = when {
-                                                isCur -> if (isCompact) 22.sp else 30.sp
-                                                isNear -> if (isCompact) 15.sp else 19.sp
-                                                else -> if (isCompact) 13.5.sp else 16.sp
-                                            },
-                                            fontWeight = if (isCur) FontWeight.Black else FontWeight.Medium,
-                                            lineHeight = if (isCur) 40.sp else 26.sp,
-                                            textAlign = if (isCompact) TextAlign.Center else TextAlign.Start,
+                                        Box(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .clip(RoundedCornerShape(10.dp))
-                                                .bubbleClickable {
-                                                    livePosMs = timeMs
-                                                    seekHoldUntilMs = System.currentTimeMillis() + 1200L
-                                                    latestOnSeekTo(timeMs)
+                                                .pointerInput(timeMs) {
+                                                    detectTapGestures(
+                                                        onDoubleTap = {
+                                                            livePosMs = timeMs
+                                                            seekHoldUntilMs = System.currentTimeMillis() + 1200L
+                                                            latestOnSeekTo(timeMs)
+                                                        }
+                                                    )
                                                 }
-                                                .padding(vertical = 2.dp, horizontal = 4.dp)
-                                        )
+                                                .padding(vertical = 4.dp, horizontal = 14.dp),
+                                            contentAlignment = if (isCompact) Alignment.Center else Alignment.CenterStart
+                                        ) {
+                                            Text(
+                                                text = lineText,
+                                                color = when {
+                                                    isCur -> Color.White
+                                                    isNear -> Color.White.copy(alpha = 0.64f)
+                                                    else -> Color.White.copy(alpha = 0.30f)
+                                                },
+                                                fontSize = when {
+                                                    isCur -> if (isCompact) 20.sp else 27.sp
+                                                    isNear -> if (isCompact) 14.5.sp else 18.sp
+                                                    else -> if (isCompact) 13.sp else 15.5.sp
+                                                },
+                                                fontWeight = if (isCur) FontWeight.Black else FontWeight.Medium,
+                                                lineHeight = if (isCur) 32.sp else 24.sp,
+                                                textAlign = if (isCompact) TextAlign.Center else TextAlign.Start
+                                            )
+                                        }
                                     }
                                 }
+                                Text(
+                                    text = "双击歌词跳转",
+                                    color = Color.White.copy(alpha = 0.38f),
+                                    fontSize = 9.5.sp,
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .padding(end = 6.dp, bottom = 4.dp)
+                                )
                             } else {
                                 // 无完整 LRC 时平滑展示实时三行同步歌词
                                 Column(

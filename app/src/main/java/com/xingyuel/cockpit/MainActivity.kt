@@ -137,8 +137,6 @@ import com.xingyuel.cockpit.ui.MonitorDetailOverlay
 import com.xingyuel.cockpit.ui.MusicDetailOverlay
 import com.xingyuel.cockpit.automation.OneOsWheelKeyController
 import com.xingyuel.cockpit.ui.SoundCenterScreen
-import com.xingyuel.cockpit.ui.HomeTpmsCard
-import com.xingyuel.cockpit.ui.HomeSteeringCard
 import com.xingyuel.cockpit.automation.AutomationCallbacks
 import com.xingyuel.cockpit.automation.AutomationEngine
 import com.xingyuel.cockpit.ui.AutoStartAppsOverlay
@@ -774,9 +772,9 @@ private fun CockpitApp(
         mutableStateOf(finalTabs)
     }
 
-    // 首页全部 8 张卡片支持长按跨行/跨列自由拖放互换并持久化
+    // V15.12.0 精简首页 6 大核心卡（已彻底移除胎压/方向盘/0分行程/清内存等低频重复卡片），长按自由互换
     val defaultHomeOrder = remember {
-        listOf("clock", "media", "telemetry", "seat_trunk", "tpms", "steering", "scenes", "amap", "trip", "health")
+        listOf("clock", "media", "telemetry", "seat_trunk", "scenes", "nav_dock")
     }
     var homeCardOrder by remember {
         val raw = prefs.getString("home_card_order", null)
@@ -3750,71 +3748,29 @@ private fun HomeScreenV9(
                 }
             }
 
-            "tpms" -> HomeTpmsCard(
-                palette = palette,
-                flBar = snapshot.tpmsFlBar,
-                frBar = snapshot.tpmsFrBar,
-                rlBar = snapshot.tpmsRlBar,
-                rrBar = snapshot.tpmsRrBar,
-                flTempC = snapshot.tpmsFlTempC,
-                frTempC = snapshot.tpmsFrTempC,
-                rlTempC = snapshot.tpmsRlTempC,
-                rrTempC = snapshot.tpmsRrTempC,
-                isLive = snapshot.tpmsIsLive
-            )
-
-            "steering" -> HomeSteeringCard(
-                palette = palette,
-                steeringRaw = snapshot.steeringAngleRaw,
-                indoorTempC = snapshot.indoorTempC,
-                ambientTempC = snapshot.ambientTempC
-            )
-
-            "amap" -> Column(
-                modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(palette.cardCornerDp.dp)).background(ui.bgPanel).border(1.dp, ui.border, RoundedCornerShape(palette.cardCornerDp.dp)).padding(13.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text("高德一键导航 & 常用应用", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = ui.textPrimary)
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                    V8QuickPill("🏠 回家", ui, Modifier.weight(1f)) { onAmapAction("home") }
-                    V8QuickPill("🏢 公司", ui, Modifier.weight(1f)) { onAmapAction("company") }
-                    V8QuickPill("⛽ 加油站", ui, Modifier.weight(1f)) { onAmapAction("gas") }
-                    V8QuickPill("✕ 退导航", ui, Modifier.weight(1f)) { onAmapAction("exit") }
-                }
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                    V8QuickPill("🗺 高德", ui, Modifier.weight(1f)) { onLaunchApp("com.autonavi.remap") }
-                    V8QuickPill("🎵 网易云", ui, Modifier.weight(1f)) { onLaunchApp("com.netease.cloudmusic.iot") }
-                    V8QuickPill("🎧 QQ音乐", ui, Modifier.weight(1f)) { onLaunchApp("com.flyme.auto.music") }
-                    V8QuickPill("⚙️ 系统设置", ui, Modifier.weight(1f)) { onLaunchApp("com.android.settings") }
-                }
-            }
-
-            "trip" -> Column(
-                modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(palette.cardCornerDp.dp)).background(ui.bgPanel).border(1.dp, ui.border, RoundedCornerShape(palette.cardCornerDp.dp)).padding(13.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("本次行程小计（全自动）", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = ui.textPrimary)
-                    Text("平稳度 ${tripSummary.smoothnessScore}分", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = palette.green)
-                }
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                    MiniStat("已行驶", "${tripSummary.elapsedSeconds / 60}分", String.format("%.1fkm", tripSummary.distanceKm), ui.textPrimary, ui)
-                    MiniStat("最高速", "${tripSummary.maxSpeedKmh}", "km/h", ui.textPrimary, ui)
-                    MiniStat("耗油约", String.format("%.1fL", tripSummary.estimatedFuelLiters), "估算", ui.accent, ui)
-                    MiniStat("自动加油", "监测中", "≥12%触发", palette.green, ui)
-                }
-            }
-
             else -> Column(
-                modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(palette.cardCornerDp.dp)).background(ui.bgPanel).border(1.dp, ui.border, RoundedCornerShape(palette.cardCornerDp.dp)).padding(13.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(palette.cardCornerDp.dp))
+                    .background(ui.bgPanel)
+                    .border(1.dp, ui.border, RoundedCornerShape(palette.cardCornerDp.dp))
+                    .padding(13.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically)
             ) {
-                Text("亮度直控 & 8155 车机健康", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = ui.textPrimary)
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                    V8QuickPill("日间 90%", ui, Modifier.weight(1f), primary = currentBrightness in 0.85f..0.95f) { onSetBrightness(0.90f) }
-                    V8QuickPill("夜间 35%", ui, Modifier.weight(1f), primary = currentBrightness <= 0.42f) { onSetBrightness(0.35f) }
-                    V8QuickPill("360 最亮", ui, Modifier.weight(1f), primary = currentBrightness >= 0.98f) { onSetBrightness(1.0f) }
-                    V8QuickPill("一键清内存", ui, Modifier.weight(1.1f)) { onTrimMemory() }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("快捷导航门", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = ui.textPrimary)
+                    Text("高德一键直达", fontSize = 10.5.sp, color = ui.textSecondary)
+                }
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    V8QuickPill("回家", ui, Modifier.weight(1f), primary = true) { onAmapAction("home") }
+                    V8QuickPill("公司", ui, Modifier.weight(1f)) { onAmapAction("company") }
+                    V8QuickPill("加油站", ui, Modifier.weight(1f)) { onAmapAction("gas") }
+                    V8QuickPill("打开高德", ui, Modifier.weight(1f)) { onLaunchApp("com.autonavi.remap") }
+                    V8QuickPill("退导航", ui, Modifier.weight(1f)) { onAmapAction("exit") }
                 }
             }
         }
@@ -3859,7 +3815,7 @@ private fun HomeScreenV9(
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         if (isCompact) {
-            for (idx in 0..9) {
+            for (idx in 0..5) {
                 renderSlot(idx, Modifier.fillMaxWidth())
                 if (idx == 1) {
                     Text(
@@ -3883,30 +3839,18 @@ private fun HomeScreenV9(
                 renderSlot(3, Modifier.weight(1f).fillMaxHeight())
             }
 
-            Text(
-                text = "提示：长按任意卡片可拖到任意位置（上下左右跨行自由互换）· 系统设置可恢复默认 ↓",
-                color = ui.textSecondary,
-                fontSize = 11.sp,
-                modifier = Modifier.align(Alignment.CenterHorizontally)
-            )
-
-            // 第三行（Slot 4 & Slot 5）
+            // 第三行（Slot 4 & Slot 5：场景联动 + 快捷导航门）
             Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 renderSlot(4, Modifier.weight(1f).fillMaxHeight())
                 renderSlot(5, Modifier.weight(1f).fillMaxHeight())
             }
 
-            // 第四行（Slot 6 & Slot 7）
-            Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                renderSlot(6, Modifier.weight(1f).fillMaxHeight())
-                renderSlot(7, Modifier.weight(1f).fillMaxHeight())
-            }
-
-            // 第五行（Slot 8 & Slot 9）
-            Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                renderSlot(8, Modifier.weight(1f).fillMaxHeight())
-                renderSlot(9, Modifier.weight(1f).fillMaxHeight())
-            }
+            Text(
+                text = "提示：长按任意卡片可拖到任意位置自由互换 · 系统设置可恢复默认",
+                color = ui.textSecondary,
+                fontSize = 11.sp,
+                modifier = Modifier.align(Alignment.CenterHorizontally)
+            )
         }
     }
 }
@@ -6261,14 +6205,6 @@ private fun SmallPillBtn(text: String, bg: Color, fg: Color, onClick: () -> Unit
     }
 }
 
-@Composable
-private fun MiniStat(label: String, value: String, unit: String, color: Color, ui: UiPalette) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(label, color = ui.textSecondary, fontSize = 11.sp)
-        Text(value, color = color, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-        Text(unit, color = ui.textSecondary, fontSize = 10.sp)
-    }
-}
 
 @Composable
 private fun ImportSkinDialog(ui: UiPalette, onDismiss: () -> Unit, onConfirm: (String, ClusterLayoutStyle) -> Unit) {
@@ -6708,8 +6644,23 @@ private fun ClusterCastScreen(
     var gridEnabled by remember { mutableStateOf(ClusterOverlayConfig.showCalibrationGrid) }
     var dimMode by remember { mutableStateOf(GeelyDimProjection.currentMode) }
     var cropMode by remember { mutableStateOf(ClusterOverlayConfig.cropMode) }
-    // V14.6.3 紧凑互斥展开条：null=收起, "dim"=选 DIM 模式, "crop"=选画幅比例
+    // V15.10.0 两大面板左右互换状态（默认：目标屏幕在左、仪表预览在右），支持点「⇄」或长按标题栏互换并持久化
+    val castPrefs = remember(castCtx) { castCtx.getSharedPreferences("xyl_prefs", Context.MODE_PRIVATE) }
+    var targetOnLeft by remember { mutableStateOf(castPrefs.getBoolean("cluster_target_left", true)) }
+    fun swapCastPanels() {
+        targetOnLeft = !targetOnLeft
+        castPrefs.edit().putBoolean("cluster_target_left", targetOnLeft).apply()
+        CockpitBannerBus.show(if (targetOnLeft) "已切换：目标屏幕在左 · 预览在右" else "已切换：预览在左 · 目标屏幕在右")
+    }
+    // V15.10.0 仿空调座椅浮条：点「DIM 模式」/「画幅」平滑弹出单行选择条，选完或 3.5 秒自动收起
     var expandedCastMenu by remember { mutableStateOf<String?>(null) }
+    var castMenuToken by remember { mutableIntStateOf(0) }
+    LaunchedEffect(expandedCastMenu, castMenuToken) {
+        if (expandedCastMenu != null) {
+            delay(3800L)
+            expandedCastMenu = null
+        }
+    }
     var liveNaviMode by remember { mutableStateOf(GeelyDimProjection.getStatusInt()) }
     val dimCtx = LocalContext.current
     val isCompact = LocalCompactLayout.current
@@ -6747,7 +6698,15 @@ private fun ClusterCastScreen(
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .pointerInput(Unit) {
+                        detectTapGestures(onLongPress = { swapCastPanels() })
+                    },
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
@@ -6768,15 +6727,27 @@ private fun ClusterCastScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(ui.accentSoft)
-                        .border(1.dp, ui.accent.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
-                        .bubbleClickable { replayKey++ }
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
-                ) {
-                    Text("重播入场", color = ui.accent, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(ui.bgCard)
+                            .border(1.dp, ui.border, RoundedCornerShape(999.dp))
+                            .bubbleClickable { swapCastPanels() }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text(if (isCompact) "⇅ 互换" else "⇄ 互换", color = ui.textSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(ui.accentSoft)
+                            .border(1.dp, ui.accent.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+                            .bubbleClickable { replayKey++ }
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text("重播入场", color = ui.accent, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                    }
                 }
             }
             Box(
@@ -6852,16 +6823,29 @@ private fun ClusterCastScreen(
     }
     val castTargetPanel: @Composable (Modifier) -> Unit = { mod ->
         Column(modifier = mod.clip(RoundedCornerShape(18.dp)).background(ui.bgPanel).border(1.dp, ui.border, RoundedCornerShape(18.dp)).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "目标屏幕（#2 推荐）",
-                    color = ui.textPrimary,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 12.5.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f).padding(end = 6.dp)
-                )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .pointerInput(Unit) {
+                        detectTapGestures(onLongPress = { swapCastPanels() })
+                    },
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f).padding(end = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Text(
+                        "目标屏幕（#2 推荐）",
+                        color = ui.textPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
                     listOf(
                         Triple("探测", false, { onDiagnoseDim { res -> diagText = res } }),
@@ -6916,107 +6900,134 @@ private fun ClusterCastScreen(
                     }
                 }
             }
-            // V14.6.3 紧凑型二合一展开栏：点「DIM 模式」或「画幅」就在上方弹出对应小选择条，再点一次或切另一项自动收起
+            // V15.10.0 仿空调座椅加热/通风浮条：双胶囊简洁清爽，点击平滑弹出单行挡位条并自动收起
             val cropLabel = when (cropMode) { 0 -> "上720"; 1 -> "居中720"; else -> "全高" }
-            if (expandedCastMenu == "dim") {
-                Row(
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(ui.bgPanel).border(1.dp, ui.accent.copy(alpha = 0.55f), RoundedCornerShape(10.dp)).padding(horizontal = 8.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    listOf(1, 2, 3, 4).forEach { m ->
-                        val sel = dimMode == m
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (sel) ui.accent else ui.bgCard)
-                                .border(1.dp, if (sel) ui.accent else ui.border, RoundedCornerShape(8.dp))
-                                .bubbleClickable {
-                                    dimMode = m
-                                    GeelyDimProjection.setProjection(true, dimCtx, m)
-                                    liveNaviMode = GeelyDimProjection.getStatusInt()
-                                    expandedCastMenu = null
-                                }
-                                .padding(vertical = 5.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text("模式 $m", color = if (sel) Color.White else ui.textPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                        }
-                    }
-                }
-            } else if (expandedCastMenu == "crop") {
-                Row(
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(ui.bgPanel).border(1.dp, ui.accent.copy(alpha = 0.55f), RoundedCornerShape(10.dp)).padding(horizontal = 8.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    listOf(0 to "上 720", 1 to "居中 720", 2 to "全高").forEach { (cm, label) ->
-                        val sel = cropMode == cm
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (sel) ui.accent else ui.bgCard)
-                                .border(1.dp, if (sel) ui.accent else ui.border, RoundedCornerShape(8.dp))
-                                .bubbleClickable {
-                                    cropMode = cm
-                                    ClusterOverlayConfig.cropMode = cm
-                                    onToggleGridRefresh()
-                                    expandedCastMenu = null
-                                }
-                                .padding(vertical = 5.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(label, color = if (sel) Color.White else ui.textPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                        }
-                    }
-                }
-            }
+            val dimOpen = expandedCastMenu == "dim"
+            val cropOpen = expandedCastMenu == "crop"
             Row(
-                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(ui.bgCard).border(1.dp, ui.border, RoundedCornerShape(10.dp)).padding(5.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                val dimOpen = expandedCastMenu == "dim"
-                Box(
+                Row(
                     modifier = Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (dimOpen) ui.accentSoft else ui.bgPanel)
-                        .border(1.dp, if (dimOpen) ui.accent else ui.border, RoundedCornerShape(8.dp))
-                        .bubbleClickable { expandedCastMenu = if (dimOpen) null else "dim" }
-                        .padding(vertical = 6.dp, horizontal = 8.dp),
-                    contentAlignment = Alignment.Center
+                        .height(38.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (dimOpen) ui.accent.copy(alpha = 0.22f) else ui.bgCard)
+                        .border(1.dp, if (dimOpen) ui.accent else ui.border, RoundedCornerShape(12.dp))
+                        .bubbleClickable {
+                            expandedCastMenu = if (dimOpen) null else "dim"
+                            castMenuToken++
+                        }
+                        .padding(horizontal = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(ui.accent))
+                        Text("DIM 模式", color = ui.textSecondary, fontSize = 11.sp, maxLines = 1, softWrap = false)
+                    }
                     Text(
-                        "DIM 模式: $dimMode${liveNaviMode?.let { "($it)" } ?: ""} ${if (dimOpen) "▴" else "▾"}",
+                        "M$dimMode ${if (dimOpen) "▴" else "▾"}",
                         color = if (dimOpen) ui.accent else ui.textPrimary,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
                         maxLines = 1,
                         softWrap = false
                     )
                 }
-                val cropOpen = expandedCastMenu == "crop"
-                Box(
+                Row(
                     modifier = Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (cropOpen) ui.accentSoft else ui.bgPanel)
-                        .border(1.dp, if (cropOpen) ui.accent else ui.border, RoundedCornerShape(8.dp))
-                        .bubbleClickable { expandedCastMenu = if (cropOpen) null else "crop" }
-                        .padding(vertical = 6.dp, horizontal = 8.dp),
-                    contentAlignment = Alignment.Center
+                        .height(38.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (cropOpen) ui.accent.copy(alpha = 0.22f) else ui.bgCard)
+                        .border(1.dp, if (cropOpen) ui.accent else ui.border, RoundedCornerShape(12.dp))
+                        .bubbleClickable {
+                            expandedCastMenu = if (cropOpen) null else "crop"
+                            castMenuToken++
+                        }
+                        .padding(horizontal = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(Color(0xFF38BDF8)))
+                        Text("画幅比例", color = ui.textSecondary, fontSize = 11.sp, maxLines = 1, softWrap = false)
+                    }
                     Text(
-                        "画幅: $cropLabel ${if (cropOpen) "▴" else "▾"}",
+                        "$cropLabel ${if (cropOpen) "▴" else "▾"}",
                         color = if (cropOpen) ui.accent else ui.textPrimary,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
                         maxLines = 1,
                         softWrap = false
                     )
+                }
+            }
+            AnimatedVisibility(
+                visible = expandedCastMenu != null,
+                enter = fadeIn(tween(180)) + expandVertically(
+                    animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f)
+                ),
+                exit = fadeOut(tween(150)) + shrinkVertically(animationSpec = tween(180))
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(ui.bgCard)
+                        .border(1.dp, ui.accent.copy(alpha = 0.50f), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (expandedCastMenu == "dim") {
+                        listOf(1, 2, 3, 4).forEach { m ->
+                            val sel = dimMode == m
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(32.dp)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(if (sel) ui.accent else ui.bgPanel)
+                                    .border(1.dp, if (sel) ui.accent else ui.border, RoundedCornerShape(9.dp))
+                                    .bubbleClickable {
+                                        dimMode = m
+                                        GeelyDimProjection.setProjection(true, dimCtx, m)
+                                        liveNaviMode = GeelyDimProjection.getStatusInt()
+                                        expandedCastMenu = null
+                                        CockpitBannerBus.show("已切换至 DIM 模式 $m")
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("M$m", color = if (sel) Color.White else ui.textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                            }
+                        }
+                    } else if (expandedCastMenu == "crop") {
+                        listOf(0 to "上 720", 1 to "居中 720", 2 to "全高").forEach { (cm, label) ->
+                            val sel = cropMode == cm
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(32.dp)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(if (sel) ui.accent else ui.bgPanel)
+                                    .border(1.dp, if (sel) ui.accent else ui.border, RoundedCornerShape(9.dp))
+                                    .bubbleClickable {
+                                        cropMode = cm
+                                        ClusterOverlayConfig.cropMode = cm
+                                        onToggleGridRefresh()
+                                        expandedCastMenu = null
+                                        CockpitBannerBus.show("画幅已切换为：$label")
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(label, color = if (sel) Color.White else ui.textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                            }
+                        }
+                    }
                 }
             }
             // V15.2.0 投射实时状态反馈胶囊（点击开启/关闭立即弹出清晰动态确认）
@@ -7121,13 +7132,23 @@ private fun ClusterCastScreen(
             modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            castPreviewPanel(Modifier.fillMaxWidth())
-            castTargetPanel(Modifier.fillMaxWidth())
+            if (targetOnLeft) {
+                castTargetPanel(Modifier.fillMaxWidth())
+                castPreviewPanel(Modifier.fillMaxWidth())
+            } else {
+                castPreviewPanel(Modifier.fillMaxWidth())
+                castTargetPanel(Modifier.fillMaxWidth())
+            }
         }
     } else {
         Row(modifier = Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            castPreviewPanel(Modifier.weight(1.25f).fillMaxHeight())
-            castTargetPanel(Modifier.weight(1f).fillMaxHeight())
+            if (targetOnLeft) {
+                castTargetPanel(Modifier.weight(1f).fillMaxHeight())
+                castPreviewPanel(Modifier.weight(1.25f).fillMaxHeight())
+            } else {
+                castPreviewPanel(Modifier.weight(1.25f).fillMaxHeight())
+                castTargetPanel(Modifier.weight(1f).fillMaxHeight())
+            }
         }
     }
     if (diagText != null) {
@@ -8160,9 +8181,9 @@ private fun BottomCompactNavBar(
             .background(bgPanel)
             .border(1.dp, border, RoundedCornerShape(16.dp))
             .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 8.dp, vertical = 6.dp),
+            .padding(horizontal = 6.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         tabs.forEach { tab ->
             val selected = tab == activeTab
@@ -8172,15 +8193,16 @@ private fun BottomCompactNavBar(
                     .clip(RoundedCornerShape(11.dp))
                     .background(if (selected) navActiveBg else Color.Transparent)
                     .bubbleClickable { onSelectTab(tab) }
-                    .padding(horizontal = 12.dp),
+                    .padding(horizontal = 9.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = tab.title,
                     color = if (selected) navActiveText else textPrimary,
-                    fontSize = 12.5.sp,
+                    fontSize = 11.5.sp,
                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                    maxLines = 1
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
         }
