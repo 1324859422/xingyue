@@ -982,6 +982,13 @@ class VehicleBridge(private val context: Context) {
             }
         }
 
+        if (eventHits.isNotEmpty()) {
+            sb.appendLine()
+            sb.appendLine("【已扫到 ${eventHits.size} 个有效实车事件传感器 (getSensorEvent)】")
+            eventHits.chunked(2).forEach { pair ->
+                sb.appendLine(pair.joinToString("   |   "))
+            }
+        }
         val aaosSpd = readAaosFloat(AAOS_PERF_VEHICLE_SPEED)
         val aaosRpm = readAaosFloat(AAOS_ENGINE_RPM)
         val aaosCool = readAaosFloat(AAOS_COOLANT_TEMP)
@@ -1003,11 +1010,14 @@ class VehicleBridge(private val context: Context) {
         if (car == null || !car.isConnected) return "ECARX 未连接，无法扫描实车传感器 ID"
 
         val ranges = listOf(
-            0x100000..0x105000 step 0x100,
-            0x200000..0x204000 step 0x100,
-            0x400000..0x407000 step 0x100
+            0x100000..0x106000 step 0x100,
+            0x200000..0x206000 step 0x100,
+            0x300000..0x304000 step 0x100,
+            0x400000..0x409000 step 0x100,
+            0x500000..0x504000 step 0x100
         )
         val hits = mutableListOf<String>()
+        val eventHits = mutableListOf<String>()
         for (range in ranges) {
             for (id in range) {
                 val f = runCatching { car.getSensorValue(id) }.getOrNull()
@@ -1015,6 +1025,12 @@ class VehicleBridge(private val context: Context) {
                     val hex = String.format("0x%06X", id)
                     val valStr = if (f % 1f == 0f) String.format("%.0f", f) else String.format("%.2f", f)
                     hits.add("$hex = $valStr")
+                }
+                if (id in 0x200000..0x304000) {
+                    val ev = runCatching { car.getSensorEvent(id) }.getOrNull()
+                    if (ev != null && ev > 0 && ev != 0xFF && ev != 255 && ev != -1) {
+                        eventHits.add(String.format("0x%06X -> ev=0x%X(%d)", id, ev, ev))
+                    }
                 }
             }
         }

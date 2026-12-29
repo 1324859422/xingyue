@@ -337,6 +337,81 @@ object CarApiProbe {
         }
         val added = InterfaceDictionaryStore.upsertDiscovered(context, discovered)
         sb.appendLine("已自动入库 ${discovered.size} 条真实属性 ID（本次新增 $added 条）")
+
+        // V15.5.0 全量深度探测：反射枚举车机全部在线 ECARX 系统服务方法 + 隐藏接口类（含胎压/音频/360/诊断/副驾屏）
+        sb.appendLine()
+        sb.appendLine("【V15.5.0 全量车机在线服务深度探测】")
+        val deepBinders = listOf(
+            "ecarxcar_service" to "ecarx.car.IECarXCar",
+            "dtcnl" to "ecarx.dtcnl.IDtcnlService",
+            "ecarx_audio_service" to "com.ecarx.car.audio.manager.IEcarxAudio",
+            "avm_service" to "ecarx.avmservice.IAvmService",
+            "pas" to "ecarx.pas.IPasService",
+            "psd" to "ecarx.psd.IPsdService",
+            "csd" to "ecarx.csd.ICsdService",
+            "powersomeip" to "ecarx.car.IECarXCarPower",
+            "notify" to "ecarx.notify.IEcarxNotifyService",
+            "tcam" to "ecarx.tcam.ITcamService"
+        )
+        deepBinders.forEach { (svcName, ifaceName) ->
+            val online = runCatching {
+                val sm = Class.forName("android.os.ServiceManager")
+                val b = sm.getMethod("getService", String::class.java).invoke(null, svcName)
+                b != null
+            }.getOrDefault(false)
+            val cls = runCatching { Class.forName(ifaceName) }.getOrNull()
+            if (cls != null) {
+                val methods = cls.declaredMethods.map { m ->
+                    val ps = m.parameterTypes.joinToString(",") { it.simpleName }
+                    "${m.name}($ps) -> ${m.returnType.simpleName}"
+                }.sorted()
+                sb.appendLine("• $svcName [$ifaceName] 在线=$online（${methods.size} 个方法）")
+                methods.take(45).forEach { sb.appendLine("  $it") }
+            } else {
+                sb.appendLine("• $svcName [$ifaceName] 在线=$online（客户端接口类未直接暴露）")
+            }
+        }
+
+        sb.appendLine()
+        sb.appendLine("【V15.5.0 AdaptAPI 隐藏子模块与胎压/诊断全扫描】")
+        val hiddenClasses = listOf(
+            "com.ecarx.xui.adaptapi.car.Car",
+            "com.ecarx.xui.adaptapi.car.ICar",
+            "com.ecarx.xui.adaptapi.car.vehicle.ISafety",
+            "com.ecarx.xui.adaptapi.car.vehicle.IAmbienceLight",
+            "com.ecarx.xui.adaptapi.car.vehicle.IHev",
+            "com.ecarx.xui.adaptapi.car.vehicle.ICharging",
+            "com.ecarx.xui.adaptapi.car.vehicle.IPas",
+            "com.ecarx.xui.adaptapi.car.vehicle.IAvm",
+            "com.ecarx.xui.adaptapi.car.vehicle.IAdas",
+            "com.ecarx.xui.adaptapi.car.vehicle.ITpms",
+            "com.ecarx.xui.adaptapi.car.diagnostics.IDiagnosticMonitor",
+            "com.ecarx.xui.adaptapi.car.diagnostics.IDtcManager",
+            "com.ecarx.xui.adaptapi.car.sensor.ISensor",
+            "com.ecarx.xui.adaptapi.audio.Audio",
+            "com.ecarx.xui.adaptapi.audio.IAudio"
+        )
+        hiddenClasses.forEach { clsName ->
+            val cls = runCatching { Class.forName(clsName) }.getOrNull()
+            if (cls != null) {
+                val ms = cls.declaredMethods.map { m ->
+                    val ps = m.parameterTypes.joinToString(",") { it.simpleName }
+                    "${m.name}($ps)->${m.returnType.simpleName}"
+                }.sorted()
+                val fs = cls.fields
+                    .filter { java.lang.reflect.Modifier.isStatic(it.modifiers) && it.type == Int::class.javaPrimitiveType }
+                    .mapNotNull { f ->
+                        val v = runCatching { f.getInt(null) }.getOrNull() ?: return@mapNotNull null
+                        if (v < 0x100000) return@mapNotNull null
+                        "${f.name}=0x${Integer.toHexString(v).uppercase()}"
+                    }.sorted()
+                sb.appendLine("• $clsName: 方法=${ms.size}, 属性常量=${fs.size}")
+                if (ms.isNotEmpty()) sb.appendLine("  方法: " + ms.take(25).joinToString(" | "))
+                if (fs.isNotEmpty() && (clsName.contains("Tpms") || clsName.contains("Diagnostic") || clsName.contains("Safety") || clsName.contains("Audio"))) {
+                    sb.appendLine("  常量: " + fs.take(30).joinToString(" | "))
+                }
+            }
+        }
         return sb.toString().trim()
     }
 

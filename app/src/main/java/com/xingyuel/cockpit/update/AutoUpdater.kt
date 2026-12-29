@@ -6,6 +6,9 @@ import android.util.Base64
 import androidx.core.content.FileProvider
 import com.xingyuel.cockpit.adb.LocalAdbClient
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
@@ -90,11 +93,24 @@ object AutoUpdater {
         }
     }
 
+    @Volatile
+    private var activeDownloadConn: HttpURLConnection? = null
+
+    fun abortActiveDownload(context: Context) {
+        runCatching { activeDownloadConn?.disconnect() }
+        activeDownloadConn = null
+        runCatching {
+            val targetDir = context.getExternalFilesDir(null) ?: context.cacheDir
+            val outFile = File(targetDir, "Binz-update.apk")
+            if (outFile.exists()) outFile.delete()
+        }
+    }
+
     suspend fun downloadApk(
         context: Context,
         apkUrl: String,
         fallbackApkUrl: String = "",
-        onProgress: (Int) -> Unit
+        onProgress: (pct: Int, downloadedBytes: Long, totalBytes: Long) -> Unit
     ): Result<File> = withContext(Dispatchers.IO) {
         val candidates = linkedSetOf<String>()
         val rawInputs = listOf(apkUrl, fallbackApkUrl).map { it.trim() }.filter { it.isNotBlank() }
@@ -115,8 +131,10 @@ object AutoUpdater {
         rawInputs.forEach { candidates.add(it) }
         var lastResult: Result<File> = Result.failure(IllegalStateException("无有效下载地址"))
         for (url in candidates) {
+            currentCoroutineContext().ensureActive()
             val res = downloadSingleApk(context, url, onProgress)
             if (res.isSuccess) return@withContext res
+            if (res.exceptionOrNull() is CancellationException) throw res.exceptionOrNull()!!
             lastResult = res
         }
         lastResult
@@ -125,11 +143,12 @@ object AutoUpdater {
     private suspend fun downloadSingleApk(
         context: Context,
         apkUrl: String,
-        onProgress: (Int) -> Unit
+        onProgress: (pct: Int, downloadedBytes: Long, totalBytes: Long) -> Unit
     ): Result<File> = withContext(Dispatchers.IO) {
-        runCatching {
-            val targetDir = context.getExternalFilesDir(null) ?: context.cacheDir
-            val outFile = File(targetDir, "Binz-update.apk")
+        val targetDir = context.getExternalFilesDir(null) ?: context.cacheDir
+        val outFile = File(targetDir, "Binz-update.apk")
+        try {
+            currentCoroutineContext().ensureActive()
             if (outFile.exists()) outFile.delete()
 
             // 不再给 APK 链接拼 ?t= 时间戳，并手动跟随 301/302/307/308 跨站重定向
@@ -137,6 +156,7 @@ object AutoUpdater {
             var conn: HttpURLConnection? = null
             var hops = 0
             while (hops < 6) {
+                currentCoroutineContext().ensureActive()
                 val c = (currentUrl.openConnection() as HttpURLConnection).apply {
                     connectTimeout = 12000
                     readTimeout = 20000
@@ -146,6 +166,7 @@ object AutoUpdater {
                     setRequestProperty("Accept", "*/*")
                     setRequestProperty("Connection", "close")
                 }
+                activeDownloadConn = c
                 val code = c.responseCode
                 if (code in listOf(301, 302, 303, 307, 308)) {
                     val loc = c.getHeaderField("Location")
@@ -159,17 +180,21 @@ object AutoUpdater {
                 break
             }
             val finalConn = conn ?: throw IllegalStateException("重定向次数过多")
+            activeDownloadConn = finalConn
             try {
                 val code = finalConn.responseCode
                 if (code !in 200..299) throw IllegalStateException("下载失败 HTTP $code")
-                val total = finalConn.contentLengthLong.coerceAtLeast(1L)
+                val rawTotal = finalConn.contentLengthLong
+                val total = if (rawTotal > 0L) rawTotal else 0L
                 var downloaded = 0L
+                var lastReportMs = 0L
                 var lastPct = -1
                 val startDownloadMs = System.currentTimeMillis()
                 finalConn.inputStream.use { input ->
                     FileOutputStream(outFile).use { output ->
                         val buf = ByteArray(16 * 1024)
                         while (true) {
+                            currentCoroutineContext().ensureActive()
                             if (System.currentTimeMillis() - startDownloadMs > 120_000L) {
                                 throw IllegalStateException("该通道超过 2 分钟未下完，自动切换国内通道")
                             }
@@ -177,22 +202,32 @@ object AutoUpdater {
                             if (n <= 0) break
                             output.write(buf, 0, n)
                             downloaded += n
-                            val pct = ((downloaded * 100L) / total).toInt().coerceIn(0, 100)
-                            if (pct != lastPct) {
+                            val pct = if (total > 0L) ((downloaded * 100L) / total).toInt().coerceIn(0, 100) else 0
+                            val nowMs = System.currentTimeMillis()
+                            if (pct != lastPct || nowMs - lastReportMs >= 160L) {
                                 lastPct = pct
-                                onProgress(pct)
+                                lastReportMs = nowMs
+                                onProgress(pct, downloaded, total)
                             }
                         }
                         output.flush()
                     }
                 }
+                onProgress(100, downloaded, if (total > 0L) total else downloaded)
                 if (outFile.length() < 100 * 1024) {
                     throw IllegalStateException("安装包体积异常（${outFile.length()} 字节）")
                 }
-                outFile
+                Result.success(outFile)
             } finally {
                 finalConn.disconnect()
+                if (activeDownloadConn === finalConn) activeDownloadConn = null
             }
+        } catch (ce: CancellationException) {
+            runCatching { if (outFile.exists()) outFile.delete() }
+            throw ce
+        } catch (t: Throwable) {
+            runCatching { if (outFile.exists()) outFile.delete() }
+            Result.failure(t)
         }
     }
 

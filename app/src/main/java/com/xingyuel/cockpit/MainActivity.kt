@@ -2,6 +2,9 @@ package com.xingyuel.cockpit
 
 import android.content.Context
 import android.content.Intent
+import kotlinx.coroutines.CancellationException
+import android.content.IntentFilter
+import android.content.BroadcastReceiver
 import android.app.Activity
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
@@ -322,6 +325,9 @@ class MainActivity : ComponentActivity() {
     private fun getMusicVolumePercent(): Int {
         return runCatching {
             val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && am.isStreamMute(AudioManager.STREAM_MUSIC)) {
+                return@runCatching 0
+            }
             val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
             val cur = am.getStreamVolume(AudioManager.STREAM_MUSIC)
             ((cur * 100f) / max).toInt().coerceIn(0, 100)
@@ -625,6 +631,9 @@ private fun CockpitApp(
     var availableUpdate by remember { mutableStateOf<RemoteUpdateInfo?>(null) }
     var updateBusy by remember { mutableStateOf(false) }
     var updateProgress by remember { mutableStateOf(0) }
+    var updateDownloadedBytes by remember { mutableStateOf(0L) }
+    var updateTotalBytes by remember { mutableStateOf(0L) }
+    var updateJob by remember { mutableStateOf<Job?>(null) }
     var updateStatusText by remember { mutableStateOf("") }
     var permTick by remember { mutableStateOf(0) }
     var sensorProbeText by remember { mutableStateOf<String?>(null) }
@@ -690,6 +699,32 @@ private fun CockpitApp(
     var napRemainSec by remember { mutableStateOf(1800) }
     var napChimeOn by remember { mutableStateOf(true) }
     var volumePercent by remember { mutableStateOf(onReadVolumePercent()) }
+    var lastLocalVolTouchMs by remember { mutableStateOf(0L) }
+    DisposableEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                if (System.currentTimeMillis() - lastLocalVolTouchMs > 450L) {
+                    val live = onReadVolumePercent()
+                    if (live != volumePercent) volumePercent = live
+                }
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction("android.media.VOLUME_CHANGED_ACTION")
+            addAction("android.media.STREAM_MUTE_CHANGED_ACTION")
+        }
+        runCatching { context.registerReceiver(receiver, filter) }
+        onDispose { runCatching { context.unregisterReceiver(receiver) } }
+    }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(350L)
+            if (System.currentTimeMillis() - lastLocalVolTouchMs > 550L) {
+                val live = onReadVolumePercent()
+                if (live != volumePercent) volumePercent = live
+            }
+        }
+    }
     var isMusicPlaying by remember { mutableStateOf(true) }
     var selectedMusicSource by remember { mutableStateOf(prefs.getString("music_src", "网易云音乐") ?: "网易云音乐") }
     var autoNaviSnap by remember { mutableStateOf(AutoNaviSnapshot()) }
@@ -1975,6 +2010,7 @@ private fun CockpitApp(
                                     onSetVolumePercent(next)
                                 },
                                 onVolumeSet = { targetPct ->
+                                    lastLocalVolTouchMs = System.currentTimeMillis()
                                     volumePercent = targetPct.coerceIn(0, 100)
                                     onSetVolumePercent(volumePercent)
                                 },
@@ -2812,6 +2848,7 @@ private fun CockpitApp(
                     onSetVolumePercent(next)
                 },
                 onVolumeSet = { targetPct ->
+                    lastLocalVolTouchMs = System.currentTimeMillis()
                     volumePercent = targetPct.coerceIn(0, 100)
                     onSetVolumePercent(volumePercent)
                 },
@@ -2942,41 +2979,80 @@ private fun CockpitApp(
                 updateStatusText = updateStatusText,
                 updateBusy = updateBusy,
                 updateProgress = updateProgress,
+                downloadedBytes = updateDownloadedBytes,
+                totalBytes = updateTotalBytes,
                 adbConnected = adbConnected,
                 palette = v8Palette,
-                onDismiss = { if (!updateBusy) availableUpdate = null },
+                onDismiss = {
+                    if (updateBusy) {
+                        updateJob?.cancel()
+                        updateJob = null
+                        AutoUpdater.abortActiveDownload(context)
+                        updateBusy = false
+                        updateProgress = 0
+                        updateDownloadedBytes = 0L
+                        updateTotalBytes = 0L
+                        updateStatusText = "已取消下载"
+                        onToast("已取消更新下载")
+                    } else {
+                        availableUpdate = null
+                    }
+                },
                 onStartUpdate = {
                     if (!updateBusy) {
-                    updateBusy = true
-                    updateProgress = 0
-                    updateStatusText = "正在从 Gitee 国内直连下载安装包..."
-                    scope.launch {
-                        AutoUpdater.downloadApk(context, upd.apkUrl, upd.fallbackApkUrl) { pct ->
-                            updateProgress = pct
-                            updateStatusText = "正在下载安装包：$pct%"
-                        }.onSuccess { apkFile ->
-                            if (adbConnected) {
-                                updateStatusText = "检测到车机 ADB，正在静默覆盖安装并自动重启..."
-                                val (ok, out) = AutoUpdater.installViaAdb(adbClient, apkFile)
-                                updateBusy = false
-                                if (ok) {
-                                    updateStatusText = "安装成功！正在重启新版本..."
-                                    onToast("ADB 静默更新成功！")
-                                } else {
-                                    updateStatusText = "ADB 安装未成功：$out"
-                                    onToast("ADB 安装失败，请查看弹窗提示")
+                        updateBusy = true
+                        updateProgress = 0
+                        updateDownloadedBytes = 0L
+                        updateTotalBytes = 0L
+                        updateStatusText = "正在连接国内高速通道下载安装包..."
+                        updateJob?.cancel()
+                        updateJob = scope.launch {
+                            try {
+                                AutoUpdater.downloadApk(context, upd.apkUrl, upd.fallbackApkUrl) { pct, dlBytes, totBytes ->
+                                    updateProgress = pct
+                                    updateDownloadedBytes = dlBytes
+                                    updateTotalBytes = totBytes
+                                    val dlMb = String.format(Locale.US, "%.1f", dlBytes / (1024.0 * 1024.0))
+                                    updateStatusText = if (totBytes > 0L) {
+                                        val totMb = String.format(Locale.US, "%.1f", totBytes / (1024.0 * 1024.0))
+                                        "正在下载：$pct%  ($dlMb MB / $totMb MB)"
+                                    } else {
+                                        "正在下载：已下载 $dlMb MB"
+                                    }
+                                }.onSuccess { apkFile ->
+                                    if (adbConnected) {
+                                        updateStatusText = "检测到车机 ADB，正在静默覆盖安装并自动重启..."
+                                        val (ok, out) = AutoUpdater.installViaAdb(adbClient, apkFile)
+                                        updateBusy = false
+                                        if (ok) {
+                                            updateStatusText = "安装成功！正在重启新版本..."
+                                            onToast("ADB 静默更新成功！")
+                                        } else {
+                                            updateStatusText = "ADB 安装未成功：$out"
+                                            onToast("ADB 安装失败，请查看弹窗提示")
+                                        }
+                                    } else {
+                                        val (ok, msg) = AutoUpdater.installViaSystemUi(context, apkFile)
+                                        updateBusy = false
+                                        updateStatusText = msg
+                                        onToast(msg)
+                                    }
+                                }.onFailure { e ->
+                                    if (e !is CancellationException) {
+                                        updateBusy = false
+                                        updateStatusText = "下载失败：${e.message ?: "请检查网络"}"
+                                    }
                                 }
-                            } else {
-                                val (ok, msg) = AutoUpdater.installViaSystemUi(context, apkFile)
+                            } catch (_: CancellationException) {
                                 updateBusy = false
-                                updateStatusText = msg
-                                onToast(msg)
+                                updateProgress = 0
+                                updateDownloadedBytes = 0L
+                                updateTotalBytes = 0L
+                                updateStatusText = "已取消下载"
+                            } finally {
+                                updateJob = null
                             }
-                        }.onFailure { e ->
-                            updateBusy = false
-                            updateStatusText = "下载失败：${e.message ?: "请检查网络"}"
                         }
-                    }
                     }
                 }
             )
@@ -7346,6 +7422,8 @@ private fun AutoUpdateOverlay(
     updateStatusText: String,
     updateBusy: Boolean,
     updateProgress: Int,
+    downloadedBytes: Long = 0L,
+    totalBytes: Long = 0L,
     adbConnected: Boolean,
     palette: CockpitPalette,
     onDismiss: () -> Unit,
@@ -7381,37 +7459,57 @@ private fun AutoUpdateOverlay(
                 Text(updateStatusText, color = palette.modalTextPrimary, fontSize = 11.5.sp)
             }
             if (updateBusy || updateProgress > 0) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(8.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(palette.bgCard)
-                ) {
+                val dlMbText = String.format(Locale.US, "%.1f", downloadedBytes / (1024.0 * 1024.0))
+                val sizeLabel = if (totalBytes > 0L) {
+                    val totMbText = String.format(Locale.US, "%.1f", totalBytes / (1024.0 * 1024.0))
+                    "已下载 $dlMbText MB / $totMbText MB"
+                } else if (downloadedBytes > 0L) {
+                    "已下载 $dlMbText MB"
+                } else {
+                    "正在获取安装包大小..."
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(sizeLabel, color = palette.accent, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                        Text("${updateProgress}%", color = palette.modalTextPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
+                    }
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth((updateProgress / 100f).coerceIn(0.02f, 1f))
-                            .fillMaxHeight()
+                            .fillMaxWidth()
+                            .height(9.dp)
                             .clip(RoundedCornerShape(999.dp))
-                            .background(palette.accent)
-                    )
+                            .background(palette.bgCard)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth((updateProgress / 100f).coerceIn(0.02f, 1f))
+                                .fillMaxHeight()
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Brush.horizontalGradient(listOf(palette.accent, Color(0xFF38BDF8))))
+                        )
+                    }
                 }
             }
+            // 主驾优先布局：确认/更新在左，取消下载/稍后在右（下载中随时可点击取消中断任务）
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedButton(
-                    onClick = onDismiss,
-                    enabled = !updateBusy,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text("稍后", color = palette.modalTextPrimary)
-                }
                 Button(
                     onClick = onStartUpdate,
                     enabled = !updateBusy,
-                    modifier = Modifier.weight(1.4f),
+                    modifier = Modifier.weight(1.35f),
                     colors = ButtonDefaults.buttonColors(containerColor = palette.accent)
                 ) {
-                    Text(if (updateBusy) "更新中..." else if (adbConnected) "下载并 ADB 静默安装" else "下载并安装", color = Color.White, fontWeight = FontWeight.Bold)
+                    Text(if (updateBusy) "下载更新中..." else if (adbConnected) "下载并 ADB 静默安装" else "下载并安装", color = Color.White, fontWeight = FontWeight.Bold)
+                }
+                OutlinedButton(
+                    onClick = onDismiss,
+                    enabled = true,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(if (updateBusy) "取消下载" else "稍后", color = if (updateBusy) Color(0xFFEF4444) else palette.modalTextPrimary, fontWeight = FontWeight.Bold)
                 }
             }
         }

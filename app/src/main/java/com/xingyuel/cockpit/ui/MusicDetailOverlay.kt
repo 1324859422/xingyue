@@ -1,5 +1,11 @@
 package com.xingyuel.cockpit.ui
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
@@ -156,10 +162,10 @@ fun MusicDetailOverlay(
         val isCompact = LocalCompactLayout.current
         Column(
             modifier = Modifier
-                .fillMaxWidth(if (isCompact) 0.94f else 0.84f)
-                .fillMaxHeight(if (isCompact) 0.88f else 0.84f)
-                .widthIn(max = 920.dp)
-                .heightIn(max = if (isCompact) 820.dp else 520.dp)
+                .fillMaxWidth(if (isCompact) 0.94f else 0.88f)
+                .fillMaxHeight(if (isCompact) 0.90f else 0.90f)
+                .widthIn(max = 960.dp)
+                .heightIn(max = if (isCompact) 820.dp else 580.dp)
                 .graphicsLayer {
                     scaleX = panelScale
                     scaleY = panelScale
@@ -169,8 +175,8 @@ fun MusicDetailOverlay(
                 .background(palette.mediaCardBrush)
                 .border(1.5.dp, palette.accent.copy(alpha = 0.55f), RoundedCornerShape(26.dp))
                 .clickable(enabled = false) {}
-                .padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(horizontal = 18.dp, vertical = 13.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             // 顶部栏：当前音源状态 + 收起按钮
             Row(
@@ -322,59 +328,114 @@ fun MusicDetailOverlay(
 
             }
             val rightLyricsPanel: @Composable (Modifier) -> Unit = { panelMod ->
-                // ===== 右侧：大号沉浸歌词舞台 + 进度条 + 大号播控 + 横向音量条 =====
+                // ===== 右侧：V15.5.0 沉浸式三行动态歌词剧场 + 进度条 + 播控 + 实时音量条 =====
                 Column(
                     modifier = panelMod,
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    // 大号多行歌词舞台
-                    Column(
+                    // V15.5.0 大号多行动态歌词剧场（绝不裁切，切句带顺滑上浮淡入）
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .then(if (isCompact) Modifier.heightIn(min = 128.dp) else Modifier.weight(1f))
+                            .then(if (isCompact) Modifier.heightIn(min = 152.dp) else Modifier.weight(1f).heightIn(min = 148.dp))
                             .clip(RoundedCornerShape(20.dp))
-                            .background(mediaPanelBg)
-                            .border(1.dp, mediaOutline, RoundedCornerShape(20.dp))
-                            .padding(horizontal = 18.dp, vertical = 14.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        if (nowPlaying.lyricPrev.isNotBlank()) {
-                            Text(
-                                text = nowPlaying.lyricPrev,
-                                color = palette.mediaTextSecondary.copy(alpha = 0.65f),
-                                fontSize = 12.5.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                textAlign = TextAlign.Center
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(
+                                        mediaPanelBg.copy(alpha = 0.88f),
+                                        Color.Black.copy(alpha = if (isLightMediaText) 0.34f else 0.08f),
+                                        mediaPanelBg.copy(alpha = 0.88f)
+                                    )
+                                )
                             )
-                            Spacer(modifier = Modifier.height(10.dp))
+                            .border(1.dp, mediaOutline, RoundedCornerShape(20.dp))
+                            .padding(horizontal = 18.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        // 右上角微标：实时歌词同步状态
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(palette.mediaLyricActive.copy(alpha = if (hasLiveLyric) 0.16f else 0.08f))
+                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(5.dp)
+                                    .clip(CircleShape)
+                                    .background(if (hasLiveLyric) palette.mediaLyricActive else palette.mediaTextSecondary.copy(alpha = 0.5f))
+                            )
+                            Text(
+                                text = if (hasLiveLyric) "♪ 实时歌词" else "等待歌词",
+                                color = if (hasLiveLyric) palette.mediaLyricActive else palette.mediaTextSecondary,
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
                         }
 
-                        Text(
-                            text = nowPlaying.lyricCurrent,
-                            color = palette.mediaLyricActive,
-                            fontSize = 20.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            lineHeight = 27.sp,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            textAlign = TextAlign.Center
-                        )
+                        AnimatedContent(
+                            targetState = Triple(nowPlaying.lyricPrev, nowPlaying.lyricCurrent, nowPlaying.lyricNext),
+                            transitionSpec = {
+                                (fadeIn(tween(240)) + slideInVertically(tween(260)) { it / 5 }) togetherWith
+                                    (fadeOut(tween(180)) + slideOutVertically(tween(200)) { -it / 5 })
+                            },
+                            label = "overlay_lyric_stage",
+                            modifier = Modifier.fillMaxWidth()
+                        ) { (prevLine, curLine, nextLine) ->
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (prevLine.isNotBlank()) {
+                                    Text(
+                                        text = prevLine,
+                                        color = palette.mediaTextSecondary.copy(alpha = 0.52f),
+                                        fontSize = 13.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
 
-                        Spacer(modifier = Modifier.height(10.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(palette.mediaLyricActive.copy(alpha = 0.13f))
+                                        .border(1.dp, palette.mediaLyricActive.copy(alpha = 0.30f), RoundedCornerShape(14.dp))
+                                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = curLine.ifBlank { "等待网易云歌词同步..." },
+                                        color = palette.mediaLyricActive,
+                                        fontSize = 21.sp,
+                                        fontWeight = FontWeight.Black,
+                                        lineHeight = 28.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
 
-                        Text(
-                            text = nowPlaying.lyricNext,
-                            color = palette.mediaTextSecondary.copy(alpha = 0.85f),
-                            fontSize = 13.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            textAlign = TextAlign.Center
-                        )
+                                if (nextLine.isNotBlank()) {
+                                    Text(
+                                        text = nextLine,
+                                        color = palette.mediaTextSecondary.copy(alpha = 0.80f),
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+                            }
+                        }
                     }
-
-                    Spacer(modifier = Modifier.height(10.dp))
 
                     // V15.2.0 丝滑跟手播放进度条（32dp 大热区 + 拖动锁定防网易云回弹 + 发光滑块圆珠）
                     Column(

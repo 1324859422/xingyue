@@ -1,6 +1,13 @@
 package com.xingyuel.cockpit.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -775,39 +782,65 @@ fun RedesignedMediaCard(
                         }
                     }
 
-                    // 独立发光歌词条（左侧渐变竖条 + 主歌词 + 副歌词）
+                    // V15.5.0 首页升级版双行动态歌词舞台（大字号高对比 + 切句顺滑滚动，点击展开全屏歌词）
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(mediaPanelBg)
-                            .padding(horizontal = 9.dp, vertical = 6.dp),
+                            .heightIn(min = 52.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(
+                                        palette.mediaLyricActive.copy(alpha = 0.14f),
+                                        mediaPanelBg
+                                    )
+                                )
+                            )
+                            .border(1.dp, palette.mediaLyricActive.copy(alpha = if (hasLiveLyric) 0.34f else 0.16f), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(9.dp)
                     ) {
                         Box(
                             modifier = Modifier
-                                .width(3.dp)
-                                .height(28.dp)
+                                .width(3.5.dp)
+                                .height(34.dp)
                                 .clip(RoundedCornerShape(999.dp))
-                                .background(palette.mediaLyricActive)
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(palette.mediaLyricActive, palette.accent)
+                                    )
+                                )
                         )
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = nowPlaying.lyricCurrent,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = palette.mediaLyricActive,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = nowPlaying.lyricNext,
-                                fontSize = 10.sp,
-                                color = palette.mediaTextSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                        AnimatedContent(
+                            targetState = nowPlaying.lyricCurrent to nowPlaying.lyricNext,
+                            transitionSpec = {
+                                (fadeIn(tween(220)) + slideInVertically(tween(240)) { it / 3 }) togetherWith
+                                    (fadeOut(tween(160)) + slideOutVertically(tween(180)) { -it / 3 })
+                            },
+                            label = "home_lyric_anim",
+                            modifier = Modifier.weight(1f)
+                        ) { (curLine, nextLine) ->
+                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(
+                                    text = curLine.ifBlank { "等待网易云歌词同步..." },
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = palette.mediaLyricActive,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (nextLine.isNotBlank()) {
+                                    Text(
+                                        text = nextLine,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = palette.mediaTextSecondary.copy(alpha = 0.85f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
                         }
                     }
 
