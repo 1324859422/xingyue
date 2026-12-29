@@ -16,6 +16,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import com.xingyuel.cockpit.sound.UiClickSoundEngine
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /** 全局自适应紧凑布局标记（手机竖屏或星越L车机分屏窄窗时自动为 true） */
 val LocalCompactLayout = staticCompositionLocalOf { false }
@@ -55,9 +59,45 @@ fun Modifier.bubbleClickable(
             indication = null,
             onClick = {
                 runCatching { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
+                runCatching { UiClickSoundEngine.play() }
                 onClick()
             }
         )
+}
+
+/** V15.8.0 顶部居中灵动岛式磨砂胶囊反馈总控（全面替代原生白色 Toast，永不堆积、不遮挡弹窗） */
+enum class CockpitBannerTone { SUCCESS, INFO, ERROR }
+
+data class CockpitBannerMessage(
+    val id: Long,
+    val text: String,
+    val tone: CockpitBannerTone
+)
+
+object CockpitBannerBus {
+    private val _current = MutableStateFlow<CockpitBannerMessage?>(null)
+    val current: StateFlow<CockpitBannerMessage?> = _current.asStateFlow()
+    private var seq = 0L
+
+    fun show(rawText: String, tone: CockpitBannerTone? = null) {
+        val clean = rawText.trim()
+        if (clean.isEmpty()) return
+        val inferred = tone ?: when {
+            clean.contains("失败") || clean.contains("未响应") || clean.contains("错误") || clean.contains("无法") ->
+                CockpitBannerTone.ERROR
+            clean.contains("取消") || clean.contains("请确认") || clean.contains("未连接") || clean.contains("需在") || clean.contains("已暂停") ->
+                CockpitBannerTone.INFO
+            else -> CockpitBannerTone.SUCCESS
+        }
+        seq += 1L
+        _current.value = CockpitBannerMessage(id = seq, text = clean, tone = inferred)
+    }
+
+    fun dismiss(id: Long? = null) {
+        if (id == null || _current.value?.id == id) {
+            _current.value = null
+        }
+    }
 }
 
 /** 无水波纹/无发灰点击（专用于弹窗外部半透明遮罩，彻底消除长按或点击空白处发灰闪烁） */

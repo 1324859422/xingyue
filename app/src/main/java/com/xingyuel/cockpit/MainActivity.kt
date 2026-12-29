@@ -39,6 +39,8 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -221,10 +223,7 @@ class MainActivity : ComponentActivity() {
     private var activeToast: Toast? = null
 
     private fun showQuickToast(msg: String) {
-        runOnUiThread {
-            activeToast?.cancel()
-            activeToast = Toast.makeText(this, msg, Toast.LENGTH_SHORT).also { it.show() }
-        }
+        CockpitBannerBus.show(msg)
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -247,6 +246,7 @@ class MainActivity : ComponentActivity() {
         autoNaviBridge = AutoNaviBridge(this).also { it.register() }
         profileStore = TripAndProfileStore(this)
         SteeringWheelKeyBridge.init(this)
+        com.xingyuel.cockpit.sound.UiClickSoundEngine.init(this)
 
         val prefs = getSharedPreferences("xyl_prefs", Context.MODE_PRIVATE)
         if (prefs.getBoolean("auto_wake_enabled", false)) {
@@ -788,7 +788,7 @@ private fun CockpitApp(
     }
 
     val defaultControlOrder = remember {
-        listOf("trunk", "driver_mem", "pass_mem", "wiper")
+        listOf("trunk", "driver_mem", "wiper")
     }
     var controlCardOrder by remember {
         val raw = prefs.getString("control_card_order", null)
@@ -2207,16 +2207,8 @@ private fun CockpitApp(
                                         "急停" -> CarProperties.TRUNK_PAUSE
                                         else -> CarProperties.TRUNK_CLOSE
                                     }
-                                    val runTrunk = {
-                                        val ok = onBridge.setTrunkDirect(cmd)
-                                        onToast(if (ok) "电动后备箱：已发送「$label」指令" else "电动后备箱：「$label」未响应（请确认P挡/ECARX）")
-                                    }
-                                    if (cmd == CarProperties.TRUNK_PAUSE) runTrunk() else SafetyConfirmBus.ask(
-                                        title = "确认${label}电动后备箱？",
-                                        message = if (cmd == CarProperties.TRUNK_OPEN) "请确认车尾周围无障碍物且车辆处于安全停放状态。" else "请确认后备箱周围无人，避免夹手。",
-                                        confirmLabel = "确认$label",
-                                        onConfirm = runTrunk
-                                    )
+                                    val ok = onBridge.setTrunkDirect(cmd)
+                                    onToast(if (ok) "电动后备箱：已发送「$label」指令" else "电动后备箱：「$label」未响应（请确认在P挡）")
                                 },
                                 onToast = onToast
                             )
@@ -3101,6 +3093,7 @@ private fun CockpitApp(
     }
 
     SafetyConfirmBus.pending?.let { req -> SafetyConfirmOverlay(req, ui) { SafetyConfirmBus.pending = null } }
+    CockpitTopFeedbackBanner(ui = ui)
 
     previewSkin?.let { skin ->
         ThemePreviewDialog(
@@ -4162,40 +4155,58 @@ private fun ControlScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(32.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("空调温控总控台", color = ui.textPrimary, fontSize = 14.5.sp, fontWeight = FontWeight.ExtraBold)
-                    Text(hvacHint, color = ui.textSecondary, fontSize = 10.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text("空调温控总控台", color = ui.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false)
+                    Text(
+                        text = hvacHint.replace(Regex("\\s*[（(][^）)]*(模拟|刷新|ECARX)[^）)]*[）)]"), "").trim(),
+                        color = ui.textSecondary,
+                        fontSize = 10.5.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     CabinTempChip(isOutdoor = true, tempC = snapshot.ambientTempC, bgCard = ui.bgPanel, border = ui.border, textSecondary = ui.textSecondary)
                     CabinTempChip(isOutdoor = false, tempC = snapshot.indoorTempC, bgCard = ui.bgPanel, border = ui.border, textSecondary = ui.textSecondary)
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(ui.accent.copy(alpha = 0.16f))
-                        .border(1.dp, ui.accent.copy(alpha = 0.5f), RoundedCornerShape(50))
-                        .bubbleClickable { activeZonePopup = CarZonePopup.AUTOMATION }
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
-                ) {
-                    Text("快捷联动", color = ui.accent, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
-                }
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(ui.accentSoft)
-                        .bubbleClickable {
-                            val res = CarApiProbe.probeHvacSection(context)
-                            hvacHint = "已完成空调接口扫描并存入接口中心数据字典"
-                            android.widget.Toast.makeText(context, "空调接口已扫描入库，可在「接口中心 -> 数据字典」查看", android.widget.Toast.LENGTH_SHORT).show()
-                        }
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
-                ) {
-                    Text("探测空调接口", color = ui.accent, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
-                }
+                    Box(
+                        modifier = Modifier
+                            .height(26.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(ui.accent.copy(alpha = 0.16f))
+                            .border(1.dp, ui.accent.copy(alpha = 0.5f), RoundedCornerShape(50))
+                            .bubbleClickable { activeZonePopup = CarZonePopup.AUTOMATION }
+                            .padding(horizontal = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("快捷联动", color = ui.accent, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .height(26.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(ui.accentSoft)
+                            .bubbleClickable {
+                                CarApiProbe.probeHvacSection(context)
+                                hvacHint = "已完成空调接口扫描并存入接口中心"
+                                CockpitBannerBus.show("空调接口已扫描入库，可在「接口中心」查看")
+                            }
+                            .padding(horizontal = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("探测接口", color = ui.accent, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                    }
                 }
             }
 
@@ -4208,16 +4219,20 @@ private fun ControlScreen(
                 fun stepDriver(delta: Float) {
                     lastLocalHvacOpMs = System.currentTimeMillis()
                     hvacPowerOn = true
+                    if (fanLevel <= 0) {
+                        fanLevel = 1
+                        onBridge.setHvacFanLevel(1)
+                    }
                     driverTemp = (driverTemp + delta).coerceIn(16f, 32f)
                     if (hvacSyncOn) passTemp = driverTemp
                     drvPulseTick++
-                    val (_, msg) = onBridge.setHvacTemp(1, driverTemp)
+                    onBridge.setHvacTemp(1, driverTemp)
                     val label = when {
-                        driverTemp <= 16.0f -> "LO (16.0°C)"
-                        driverTemp >= 32.0f -> "HI (32.0°C)"
+                        driverTemp <= 16.0f -> "LO"
+                        driverTemp >= 32.0f -> "HI"
                         else -> String.format("%.1f°C", driverTemp)
                     }
-                    hvacHint = "主驾 $label · $msg"
+                    hvacHint = "主驾已调至 $label"
                 }
                 LaunchedEffect(drvPulseTick) {
                     if (drvPulseTick > 0) {
@@ -4302,12 +4317,18 @@ private fun ControlScreen(
                             contentAlignment = Alignment.Center
                         ) { Text("−", color = Color(0xFF38BDF8), fontSize = 17.sp, fontWeight = FontWeight.ExtraBold) }
 
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
                             Text(
-                                text = if (drvActiveAnim) "◂ 滑动 / 长按调温 ▸" else "主驾设定",
+                                text = if (drvActiveAnim) "滑动调温中" else "主驾设定",
                                 color = if (drvActiveAnim) drvColor else ui.textSecondary,
                                 fontSize = 9.5.sp,
-                                fontWeight = if (drvActiveAnim) FontWeight.Bold else FontWeight.Normal
+                                fontWeight = if (drvActiveAnim) FontWeight.Bold else FontWeight.Normal,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
                                 text = drvDisplay,
@@ -4373,8 +4394,8 @@ private fun ControlScreen(
                     hvacAutoOn = false
                     fanLevel = lv
                     hvacPowerOn = lv > 0
-                    val (_, msg) = onBridge.setHvacFanLevel(lv)
-                    hvacHint = if (lv <= 0) "风量已关闭 · $msg" else "风量 ${lv}挡 · $msg"
+                    onBridge.setHvacFanLevel(lv)
+                    hvacHint = if (lv <= 0) "风量已关闭" else "风量已调至 ${lv}挡"
                 }
                 Row(
                     modifier = mod
@@ -4460,16 +4481,20 @@ private fun ControlScreen(
                 fun stepPass(delta: Float) {
                     hvacSyncOn = false
                     hvacPowerOn = true
+                    if (fanLevel <= 0) {
+                        fanLevel = 1
+                        onBridge.setHvacFanLevel(1)
+                    }
                     lastLocalHvacOpMs = System.currentTimeMillis()
                     passTemp = (passTemp + delta).coerceIn(16f, 32f)
                     passPulseTick++
-                    val (_, msg) = onBridge.setHvacTemp(4, passTemp)
+                    onBridge.setHvacTemp(4, passTemp)
                     val label = when {
-                        passTemp <= 16.0f -> "LO (16.0°C)"
-                        passTemp >= 32.0f -> "HI (32.0°C)"
+                        passTemp <= 16.0f -> "LO"
+                        passTemp >= 32.0f -> "HI"
                         else -> String.format("%.1f°C", passTemp)
                     }
-                    hvacHint = "副驾 $label · $msg"
+                    hvacHint = "副驾已调至 $label"
                 }
                 LaunchedEffect(passPulseTick) {
                     if (passPulseTick > 0) {
@@ -4554,12 +4579,18 @@ private fun ControlScreen(
                             contentAlignment = Alignment.Center
                         ) { Text("−", color = Color(0xFF38BDF8), fontSize = 17.sp, fontWeight = FontWeight.ExtraBold) }
 
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
                             Text(
-                                text = if (passActiveAnim) "◂ 滑动 / 长按调温 ▸" else "副驾设定",
+                                text = if (passActiveAnim) "滑动调温中" else "副驾设定",
                                 color = if (passActiveAnim) passColor else ui.textSecondary,
                                 fontSize = 9.5.sp,
-                                fontWeight = if (passActiveAnim) FontWeight.Bold else FontWeight.Normal
+                                fontWeight = if (passActiveAnim) FontWeight.Bold else FontWeight.Normal,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
                                 text = passDisplay,
@@ -4827,8 +4858,9 @@ private fun ControlScreen(
                     isActionPulse = true,
                     modifier = btnMod2
                 ) {
+                    floatingSeatTarget = null
                     val ok = com.xingyuel.cockpit.automation.AdvancedVhalBridge.launchAvm360(context)
-                    hvacHint = if (ok) "已呼出原厂 360 全景影像" else "360 全景指令已发送（请确认实车环境）"
+                    hvacHint = if (ok) "已呼出原厂 360 全景影像" else "已发送 360 全景指令"
                 }
                 TactileIconButton(
                     label = if (quickPassScreenOn) "副驾屏开" else "副驾屏关",
@@ -4840,6 +4872,7 @@ private fun ControlScreen(
                     textInactive = ui.textPrimary,
                     modifier = btnMod2
                 ) {
+                    floatingSeatTarget = null
                     val next = !quickPassScreenOn
                     quickPassScreenOn = next
                     com.xingyuel.cockpit.automation.AdvancedVhalBridge.setPassengerScreen(context, next)
@@ -4856,6 +4889,7 @@ private fun ControlScreen(
                     isAltIconState = quickNightMode,
                     modifier = btnMod2
                 ) {
+                    floatingSeatTarget = null
                     val next = !quickNightMode
                     quickNightMode = next
                     com.xingyuel.cockpit.automation.AdvancedVhalBridge.setDayNightMode(context, next)
@@ -4871,56 +4905,65 @@ private fun ControlScreen(
                     textInactive = ui.textPrimary,
                     modifier = btnMod2
                 ) {
+                    floatingSeatTarget = null
                     val next = !snapshot.hdcOn
                     onBridge.setToggle(CarProperties.HDC_SWITCH, 0, if (next) 1 else 0)
                     onUpdate(snapshot.copy(hdcOn = next))
                     hvacHint = if (next) "已开启陡坡缓降" else "已关闭陡坡缓降"
                 }
                 TactileIconButton(
-                    label = if (snapshot.driverSeatHeat > 0) "主热" else "主驾加热",
+                    label = if (snapshot.driverSeatHeat > 0) "主热 ${snapshot.driverSeatHeat}档" else "主驾加热",
                     iconType = CarQuickIconType.SEAT_HEAT,
                     active = snapshot.driverSeatHeat > 0,
                     activeColor = heatLevelColor(snapshot.driverSeatHeat.coerceAtLeast(1)),
                     bgInactive = ui.bgPanel,
                     borderInactive = ui.border,
                     textInactive = ui.textPrimary,
-                    levelDots = snapshot.driverSeatHeat,
+                    levelDots = 0,
                     modifier = btnMod2
                 ) {
                     val next = (snapshot.driverSeatHeat + 1) % 4
                     onBridge.setSeatLevel(CarProperties.SEAT_HEATING, CarProperties.AREA_SEAT_DRIVER, next)
-                    onUpdate(snapshot.copy(driverSeatHeat = next))
+                    val nextVent = if (next > 0 && snapshot.driverSeatVent > 0) {
+                        onBridge.setSeatLevel(CarProperties.SEAT_VENTILATION, CarProperties.AREA_SEAT_DRIVER, 0)
+                        0
+                    } else snapshot.driverSeatVent
+                    onUpdate(snapshot.copy(driverSeatHeat = next, driverSeatVent = nextVent))
                     floatingSeatTarget = "driver_heat"
                     floatingBarToken++
                     hvacHint = if (next == 0) "已关闭主驾座椅加热" else "主驾座椅加热：${next}档"
                 }
                 TactileIconButton(
-                    label = if (snapshot.driverSeatVent > 0) "主风" else "主驾通风",
+                    label = if (snapshot.driverSeatVent > 0) "主风 ${snapshot.driverSeatVent}档" else "主驾通风",
                     iconType = CarQuickIconType.SEAT_VENT,
                     active = snapshot.driverSeatVent > 0,
                     activeColor = ventLevelColor(snapshot.driverSeatVent.coerceAtLeast(1)),
                     bgInactive = ui.bgPanel,
                     borderInactive = ui.border,
                     textInactive = ui.textPrimary,
-                    levelDots = snapshot.driverSeatVent,
+                    levelDots = 0,
                     modifier = btnMod2
                 ) {
                     val next = (snapshot.driverSeatVent + 1) % 4
                     onBridge.setSeatLevel(CarProperties.SEAT_VENTILATION, CarProperties.AREA_SEAT_DRIVER, next)
-                    onUpdate(snapshot.copy(driverSeatVent = next))
+                    val nextHeat = if (next > 0 && snapshot.driverSeatHeat > 0) {
+                        onBridge.setSeatLevel(CarProperties.SEAT_HEATING, CarProperties.AREA_SEAT_DRIVER, 0)
+                        0
+                    } else snapshot.driverSeatHeat
+                    onUpdate(snapshot.copy(driverSeatVent = next, driverSeatHeat = nextHeat))
                     floatingSeatTarget = "driver_vent"
                     floatingBarToken++
                     hvacHint = if (next == 0) "已关闭主驾座椅通风" else "主驾座椅通风：${next}档"
                 }
                 TactileIconButton(
-                    label = if (snapshot.passengerSeatHeat > 0) "副热" else "副驾加热",
+                    label = if (snapshot.passengerSeatHeat > 0) "副热 ${snapshot.passengerSeatHeat}档" else "副驾加热",
                     iconType = CarQuickIconType.SEAT_HEAT,
                     active = snapshot.passengerSeatHeat > 0,
                     activeColor = heatLevelColor(snapshot.passengerSeatHeat.coerceAtLeast(1)),
                     bgInactive = ui.bgPanel,
                     borderInactive = ui.border,
                     textInactive = ui.textPrimary,
-                    levelDots = snapshot.passengerSeatHeat,
+                    levelDots = 0,
                     modifier = btnMod2
                 ) {
                     val next = (snapshot.passengerSeatHeat + 1) % 4
@@ -4953,7 +4996,11 @@ private fun ControlScreen(
                         resetToken = floatingBarToken,
                         onSelectLevel = { lv ->
                             onBridge.setSeatLevel(CarProperties.SEAT_HEATING, CarProperties.AREA_SEAT_DRIVER, lv)
-                            onUpdate(snapshot.copy(driverSeatHeat = lv))
+                            val nextVent = if (lv > 0 && snapshot.driverSeatVent > 0) {
+                                onBridge.setSeatLevel(CarProperties.SEAT_VENTILATION, CarProperties.AREA_SEAT_DRIVER, 0)
+                                0
+                            } else snapshot.driverSeatVent
+                            onUpdate(snapshot.copy(driverSeatHeat = lv, driverSeatVent = nextVent))
                             floatingBarToken++
                             hvacHint = if (lv == 0) "已关闭主驾座椅加热" else "主驾座椅加热：${lv}档"
                         },
@@ -4971,7 +5018,11 @@ private fun ControlScreen(
                         resetToken = floatingBarToken,
                         onSelectLevel = { lv ->
                             onBridge.setSeatLevel(CarProperties.SEAT_VENTILATION, CarProperties.AREA_SEAT_DRIVER, lv)
-                            onUpdate(snapshot.copy(driverSeatVent = lv))
+                            val nextHeat = if (lv > 0 && snapshot.driverSeatHeat > 0) {
+                                onBridge.setSeatLevel(CarProperties.SEAT_HEATING, CarProperties.AREA_SEAT_DRIVER, 0)
+                                0
+                            } else snapshot.driverSeatHeat
+                            onUpdate(snapshot.copy(driverSeatVent = lv, driverSeatHeat = nextHeat))
                             floatingBarToken++
                             hvacHint = if (lv == 0) "已关闭主驾座椅通风" else "主驾座椅通风：${lv}档"
                         },
@@ -5114,18 +5165,16 @@ private fun ControlScreen(
                                 buttons = listOf(
                                     Triple("打开", ui.accent, CarProperties.TRUNK_OPEN),
                                     Triple("急停", ui.danger, CarProperties.TRUNK_PAUSE),
-                                    Triple("关闭", ui.textSecondary, CarProperties.TRUNK_CLOSE)
+                                    Triple("关闭", Color(0xFF64748B), CarProperties.TRUNK_CLOSE)
                                 ),
                                 ui = ui,
                                 modifier = Modifier.fillMaxWidth()
                             ) { label, cmd ->
                                 val runTrunk = {
                                     val ok = onBridge.setTrunkDirect(cmd)
-                                    android.widget.Toast.makeText(
-                                        context,
-                                        if (ok) "电动后备箱：已发送「$label」指令" else "电动后备箱：「$label」未响应（请确认P挡/ECARX）",
-                                        android.widget.Toast.LENGTH_SHORT
-                                    ).show()
+                                    CockpitBannerBus.show(
+                                        if (ok) "电动后备箱：已发送「$label」指令" else "电动后备箱：「$label」未响应（请确认在P挡）"
+                                    )
                                 }
                                 if (cmd == CarProperties.TRUNK_PAUSE) {
                                     runTrunk()
@@ -5139,8 +5188,8 @@ private fun ControlScreen(
                                 }
                             }
                             "driver_mem" -> MultiLevelCard(
-                                title = "主驾座椅记忆",
-                                options = listOf("位置1", "位置2"),
+                                title = "主驾座椅记忆 · 仅P挡有效",
+                                options = listOf("记忆 1", "记忆 2"),
                                 selectedIndex = snapshot.driverSeatMemory,
                                 levelColorProvider = { ui.accent },
                                 hasOffIndexZero = false,
@@ -5148,29 +5197,12 @@ private fun ControlScreen(
                                 modifier = Modifier.fillMaxWidth()
                             ) { idx ->
                                 val ok = onBridge.setSeatMemory(CarProperties.AREA_SEAT_DRIVER, idx)
-                                onUpdate(snapshot.copy(driverSeatMemory = idx))
-                                android.widget.Toast.makeText(
-                                    context,
-                                    if (ok) "主驾座椅记忆：已发送位置${idx + 1}" else "主驾座椅记忆：未响应（请确认在P挡/原厂支持）",
-                                    android.widget.Toast.LENGTH_SHORT
-                                ).show()
-                            }
-                            "pass_mem" -> MultiLevelCard(
-                                title = "副驾座椅记忆",
-                                options = listOf("位置1", "位置2", "位置3"),
-                                selectedIndex = snapshot.passengerSeatMemory,
-                                levelColorProvider = { ui.accent },
-                                hasOffIndexZero = false,
-                                ui = ui,
-                                modifier = Modifier.fillMaxWidth()
-                            ) { idx ->
-                                val ok = onBridge.setSeatMemory(CarProperties.AREA_SEAT_PASSENGER, idx)
-                                onUpdate(snapshot.copy(passengerSeatMemory = idx))
-                                android.widget.Toast.makeText(
-                                    context,
-                                    if (ok) "副驾座椅记忆：已发送位置${idx + 1}" else "副驾座椅记忆：未响应（请确认在P挡/原厂支持）",
-                                    android.widget.Toast.LENGTH_SHORT
-                                ).show()
+                                if (ok) {
+                                    onUpdate(snapshot.copy(driverSeatMemory = idx))
+                                    CockpitBannerBus.show("主驾座椅记忆：已切换至位置 ${idx + 1}")
+                                } else {
+                                    CockpitBannerBus.show("主驾座椅记忆：未响应（需在 P 挡且连接实车）")
+                                }
                             }
                             "hdc" -> ControlTile(
                                 title = "陡坡缓降",
@@ -5303,34 +5335,21 @@ private fun ControlScreen(
                     }
                     CarZonePopup.TRUNK -> {
                         ActionGroupCard(
-                            title = "电动后备箱",
+                            title = "电动后备箱 · 快捷控制",
                             subtitle = if (snapshot.trunkOpen) "已开启" else "已关闭",
                             buttons = listOf(
                                 Triple("打开", ui.accent, CarProperties.TRUNK_OPEN),
                                 Triple("急停", ui.danger, CarProperties.TRUNK_PAUSE),
-                                Triple("关闭", ui.textSecondary, CarProperties.TRUNK_CLOSE)
+                                Triple("关闭", Color(0xFF64748B), CarProperties.TRUNK_CLOSE)
                             ),
                             ui = ui,
                             modifier = Modifier.fillMaxWidth()
                         ) { label, cmd ->
-                            val runTrunk = {
-                                val ok = onBridge.setTrunkDirect(cmd)
-                                android.widget.Toast.makeText(
-                                    context,
-                                    if (ok) "电动后备箱：已发送「$label」指令" else "电动后备箱：「$label」未响应（请确认P挡/ECARX）",
-                                    android.widget.Toast.LENGTH_SHORT
-                                ).show()
-                            }
-                            if (cmd == CarProperties.TRUNK_PAUSE) {
-                                runTrunk()
-                            } else {
-                                SafetyConfirmBus.ask(
-                                    title = "确认${label}电动后备箱？",
-                                    message = if (cmd == CarProperties.TRUNK_OPEN) "请确认车尾周围无障碍物且车辆处于安全停放状态。" else "请确认后备箱周围无人，避免夹手。",
-                                    confirmLabel = "确认$label",
-                                    onConfirm = runTrunk
-                                )
-                            }
+                            activeZonePopup = CarZonePopup.NONE
+                            val ok = onBridge.setTrunkDirect(cmd)
+                            CockpitBannerBus.show(
+                                if (ok) "电动后备箱：已发送「$label」指令" else "电动后备箱：「$label」未响应（请确认在P挡）"
+                            )
                         }
                     }
                     CarZonePopup.AUTOMATION -> {
@@ -5450,19 +5469,31 @@ private fun ActionGroupCard(
             Text(title, color = ui.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
             Text(subtitle, color = ui.textSecondary, fontSize = 11.sp)
         }
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
             buttons.forEach { (label, tint, cmd) ->
-                Box(
+                val glyph = when (label) {
+                    "打开" -> "▲"
+                    "急停" -> "■"
+                    "关闭" -> "▼"
+                    else -> "•"
+                }
+                Row(
                     modifier = Modifier
                         .weight(1f)
-                        .height(31.dp)
-                        .clip(RoundedCornerShape(9.dp))
-                        .background(tint.copy(alpha = 0.14f))
-                        .border(1.dp, tint.copy(alpha = 0.4f), RoundedCornerShape(9.dp))
+                        .height(38.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(tint.copy(alpha = 0.24f), tint.copy(alpha = 0.10f))
+                            )
+                        )
+                        .border(1.1.dp, tint.copy(alpha = 0.56f), RoundedCornerShape(11.dp))
                         .bubbleClickable { onAction(label, cmd) },
-                    contentAlignment = Alignment.Center
+                    horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(label, color = tint, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text(glyph, color = tint, fontSize = 10.sp, fontWeight = FontWeight.Black)
+                    Text(label, color = ui.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
                 }
             }
         }
@@ -6058,7 +6089,7 @@ private fun ToolsScreen(
                     SmallToggle("吉利工程模式", false, ui, Modifier.weight(1f)) {
                         val launchedDirect = launchGeelyEngineeringModeDirect(context)
                         if (launchedDirect) {
-                            android.widget.Toast.makeText(context, "已直接唤起吉利原厂工程模式", android.widget.Toast.LENGTH_SHORT).show()
+                            CockpitBannerBus.show("已直接唤起吉利原厂工程模式")
                         } else {
                             onRunAdbAction("通过 ADB 唤起吉利工程模式") { adbClient.openEngineeringMode() }
                         }
@@ -6283,6 +6314,71 @@ private object SafetyConfirmBus {
 }
 
 @Composable
+private fun CockpitTopFeedbackBanner(ui: UiPalette) {
+    val msg by CockpitBannerBus.current.collectAsState()
+    LaunchedEffect(msg?.id) {
+        val currentId = msg?.id ?: return@LaunchedEffect
+        delay(2400L)
+        CockpitBannerBus.dismiss(currentId)
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(top = 14.dp, start = 20.dp, end = 20.dp),
+        contentAlignment = Alignment.TopCenter
+    ) {
+        AnimatedVisibility(
+            visible = msg != null,
+            enter = fadeIn(tween(180)) + slideInVertically(
+                animationSpec = spring(dampingRatio = 0.78f, stiffness = 480f),
+                initialOffsetY = { -it - 24 }
+            ),
+            exit = fadeOut(tween(150)) + slideOutVertically(
+                animationSpec = tween(160),
+                targetOffsetY = { -it - 24 }
+            )
+        ) {
+            val active = msg ?: return@AnimatedVisibility
+            val dotColor = when (active.tone) {
+                CockpitBannerTone.SUCCESS -> Color(0xFF22C55E)
+                CockpitBannerTone.INFO -> Color(0xFFF59E0B)
+                CockpitBannerTone.ERROR -> Color(0xFFEF4444)
+            }
+            Row(
+                modifier = Modifier
+                    .widthIn(min = 180.dp, max = 560.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(
+                        Brush.horizontalGradient(
+                            listOf(Color(0xF00B1324), Color(0xF0152238))
+                        )
+                    )
+                    .border(1.1.dp, dotColor.copy(alpha = 0.55f), RoundedCornerShape(999.dp))
+                    .noRippleClickable { CockpitBannerBus.dismiss(active.id) }
+                    .padding(horizontal = 16.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(9.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(dotColor)
+                )
+                Text(
+                    text = active.text,
+                    color = Color(0xFFF8FAFC),
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun SafetyConfirmOverlay(req: SafetyConfirmRequest, ui: UiPalette, onDismiss: () -> Unit) {
     var shown by remember(req) { mutableStateOf(false) }
     LaunchedEffect(req) { shown = true }
@@ -6292,108 +6388,116 @@ private fun SafetyConfirmOverlay(req: SafetyConfirmRequest, ui: UiPalette, onDis
         label = "confirm_alpha"
     )
     val cardScale by animateFloatAsState(
-        targetValue = if (shown) 1f else 0.92f,
-        animationSpec = spring(dampingRatio = 0.80f, stiffness = 460f),
+        targetValue = if (shown) 1f else 0.93f,
+        animationSpec = spring(dampingRatio = 0.82f, stiffness = 480f),
         label = "confirm_scale"
     )
     val isWarn = req.title.contains("清除") || req.title.contains("重置") || req.title.contains("删除")
+    val accentTint = if (isWarn) Color(0xFFEF4444) else ui.accent
     val primaryColors = if (isWarn) {
-        listOf(Color(0xFFEF4444), Color(0xFFDC2626))
+        listOf(Color(0xFFEF4444), Color(0xFFB91C1C))
     } else {
         listOf(ui.accent, Color(0xFF2563EB))
     }
-    val accentTint = if (isWarn) Color(0xFFEF4444) else ui.accent
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.62f * overlayAlpha))
+            .background(Color.Black.copy(alpha = 0.54f * overlayAlpha))
             .noRippleClickable { onDismiss() },
         contentAlignment = Alignment.Center
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth(0.86f)
-                .widthIn(max = 410.dp)
+                .fillMaxWidth(0.84f)
+                .widthIn(max = 420.dp)
                 .graphicsLayer {
                     scaleX = cardScale
                     scaleY = cardScale
                     alpha = overlayAlpha
                 }
-                .clip(RoundedCornerShape(24.dp))
+                .clip(RoundedCornerShape(22.dp))
                 .background(
                     Brush.verticalGradient(
-                        listOf(ui.bgPanel.copy(alpha = 0.98f), ui.bgCard.copy(alpha = 0.96f))
+                        listOf(Color(0xF5111B2E), Color(0xF50A1220))
                     )
                 )
-                .border(1.3.dp, accentTint.copy(alpha = 0.55f), RoundedCornerShape(24.dp))
+                .border(1.1.dp, accentTint.copy(alpha = 0.45f), RoundedCornerShape(22.dp))
                 .noRippleClickable {}
-                .padding(horizontal = 22.dp, vertical = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+                .padding(horizontal = 20.dp, vertical = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(0.32f)
+                    .height(3.dp)
+                    .align(Alignment.CenterHorizontally)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(accentTint.copy(alpha = 0.65f))
+            )
+
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalArrangement = Arrangement.spacedBy(11.dp)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(38.dp)
-                        .clip(CircleShape)
-                        .background(accentTint.copy(alpha = 0.18f))
-                        .border(1.2.dp, accentTint.copy(alpha = 0.55f), CircleShape),
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(accentTint.copy(alpha = 0.16f))
+                        .border(1.dp, accentTint.copy(alpha = 0.45f), RoundedCornerShape(11.dp)),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = if (isWarn) "!" else "✓",
                         color = accentTint,
-                        fontSize = 18.sp,
+                        fontSize = 16.sp,
                         fontWeight = FontWeight.Black
                     )
                 }
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(req.title, color = ui.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
-                    Text("安全操作二次确认", color = accentTint.copy(alpha = 0.85f), fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
+                    Text(req.title, color = Color(0xFFF8FAFC), fontSize = 15.5.sp, fontWeight = FontWeight.ExtraBold)
+                    Text("请确认后执行", color = Color(0xFF94A3B8), fontSize = 10.5.sp, fontWeight = FontWeight.Medium)
                 }
             }
 
             Text(
                 text = req.message,
-                color = ui.textSecondary,
-                fontSize = 13.sp,
-                lineHeight = 19.sp
+                color = Color(0xFFCBD5E1),
+                fontSize = 12.5.sp,
+                lineHeight = 18.sp
             )
 
-            // 主驾优先布局：确认在左（更大、顺手盲操），取消在右（零延迟瞬时响应）
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Box(
                     modifier = Modifier
                         .weight(1.25f)
-                        .height(44.dp)
-                        .clip(RoundedCornerShape(999.dp))
+                        .height(42.dp)
+                        .clip(RoundedCornerShape(13.dp))
                         .background(Brush.horizontalGradient(primaryColors))
-                        .noRippleClickable {
+                        .bubbleClickable {
                             val cb = req.onConfirm
                             onDismiss()
                             cb()
                         },
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(req.confirmLabel, color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.ExtraBold)
+                    Text(req.confirmLabel, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
                 }
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .height(44.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(ui.bgCard)
-                        .border(1.dp, ui.border, RoundedCornerShape(999.dp))
-                        .noRippleClickable { onDismiss() },
+                        .height(42.dp)
+                        .clip(RoundedCornerShape(13.dp))
+                        .background(Color(0xFF1E293B))
+                        .border(1.dp, Color(0xFF334155), RoundedCornerShape(13.dp))
+                        .bubbleClickable { onDismiss() },
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("取消", color = ui.textPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
+                    Text("取消", color = Color(0xFFE2E8F0), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -7490,7 +7594,7 @@ private fun AutoUpdateOverlay(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.56f))
-            .noRippleClickable { onDismiss() },
+            .noRippleClickable { if (!updateBusy) onDismiss() },
         contentAlignment = Alignment.Center
     ) {
         Column(

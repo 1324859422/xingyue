@@ -515,6 +515,13 @@ object OnlineLyricEngine {
         }
     }
 
+    /** V15.8.0 返回整首歌曲已缓存的 LRC 时间轴歌词（供大屏音乐浮层自由上下滑动与点击跳转） */
+    fun getLines(title: String, artist: String): List<Pair<Long, String>> {
+        val cleanTitle = title.trim()
+        if (cleanTitle.isEmpty()) return emptyList()
+        return cache[keyFor(cleanTitle, artist)].orEmpty()
+    }
+
     /** 根据当前播放进度返回 (上一句, 当前句, 下一句)，若无缓存或无歌词返回 null */
     fun lookup(title: String, artist: String, positionMs: Long): Triple<String, String, String>? {
         val lines = cache[keyFor(title, artist)] ?: return null
@@ -672,29 +679,46 @@ object MediaNotificationStore {
         ApiCallTracker.markCalled("notify_active")
         val now = System.currentTimeMillis()
         val prev = nowPlaying
-        // 优先使用状态栏滚动歌词 tickerText（QQ音乐/网易云/酷狗/汽水车机版标准歌词通道）
-        val incomingLyric = when {
-            cleanTicker.isNotBlank() && cleanTicker != cleanTitle -> cleanTicker
-            cleanText.isNotBlank() && cleanText != cleanTitle -> cleanText
-            else -> ""
+        // V15.8.0 修复网易云音乐「状态栏歌词」把当前句歌词填进 title、把 "歌名 - 歌手" 填进 text/artist 的经典错位
+        val isNeteaseDash = (pkg.contains("netease", ignoreCase = true) || cleanText.contains(" - ")) &&
+            cleanText.contains(" - ") && cleanTitle.isNotBlank() && !cleanTitle.contains(" - ")
+        val parsedSong: String
+        val parsedArtist: String
+        val incomingLyric: String
+        if (isNeteaseDash) {
+            val parts = cleanText.split(" - ", limit = 2)
+            parsedSong = parts[0].trim().ifBlank { prev.title }
+            parsedArtist = parts.getOrNull(1)?.trim().orEmpty().ifBlank { prev.artist }
+            incomingLyric = cleanTitle
+        } else {
+            parsedSong = cleanTitle.ifBlank { prev.title }
+            parsedArtist = prev.artist
+            // 优先使用状态栏滚动歌词 tickerText（QQ音乐/网易云/酷狗/汽水车机版标准歌词通道）
+            incomingLyric = when {
+                cleanTicker.isNotBlank() && cleanTicker != cleanTitle -> cleanTicker
+                cleanText.isNotBlank() && cleanText != cleanTitle && !cleanText.contains(" - ") -> cleanText
+                else -> ""
+            }
         }
         val prevLyricPlain = prev.lyricCurrent.removePrefix("♪ ").trim()
         val hasFreshLyric = incomingLyric.isNotBlank()
+        val songChanged = parsedSong.isNotBlank() && parsedSong != prev.title
         val nextLine = when {
             hasFreshLyric && prevLyricPlain.isNotBlank() && prevLyricPlain != incomingLyric && !prevLyricPlain.startsWith("开启播放器") ->
-                prevLyricPlain
-            cleanTitle.isNotBlank() && cleanTitle != prev.title -> "正在播放 · $label"
+                prev.lyricNext.ifBlank { "正在播放 · $label" }
+            songChanged -> "正在播放 · $label"
             else -> prev.lyricNext
         }
         nowPlaying = prev.copy(
             sourceName = label,
             packageName = pkg,
-            title = cleanTitle.ifBlank { prev.title },
-            lyricPrev = if (hasFreshLyric && prevLyricPlain.isNotBlank() && prevLyricPlain != incomingLyric && !prevLyricPlain.startsWith("开启播放器")) prevLyricPlain else prev.lyricPrev,
+            title = parsedSong,
+            artist = parsedArtist,
+            lyricPrev = if (hasFreshLyric && !songChanged && prevLyricPlain.isNotBlank() && prevLyricPlain != incomingLyric && !prevLyricPlain.startsWith("开启播放器")) prevLyricPlain else if (songChanged) "" else prev.lyricPrev,
             lyricCurrent = if (hasFreshLyric) "♪ $incomingLyric" else prev.lyricCurrent,
             lyricNext = nextLine,
             fromNotification = true,
-            lastLyricAtMs = if (hasFreshLyric) now else prev.lastLyricAtMs,
+            lastLyricAtMs = if (hasFreshLyric) now else if (songChanged) 0L else prev.lastLyricAtMs,
             updatedAtMs = now
         )
     }
@@ -811,22 +835,42 @@ object MediaNotificationStore {
                     meta?.getString("lyric"),
                     meta?.getString("lrc")
                 ).firstOrNull { !it.isNullOrBlank() }?.trim().orEmpty()
-                val songChanged = title.isNotBlank() && title != prev.title
-                val keepLiveLyric = !songChanged && prev.lastLyricAtMs > 0L && (now - prev.lastLyricAtMs) < 12_000L
-                val effTitle = title.ifBlank { prev.title }
-                val effArtist = artist.ifBlank { prev.artist }
-                if (!keepLiveLyric && effTitle.isNotBlank()) {
+                // V15.8.0 网易云开启状态栏歌词时，MediaMetadata.TITLE 会变成当前歌词，ARTIST 变成 "歌名 - 歌手"
+                val neteaseLyricInTitle = artist.contains(" - ") && title.isNotBlank() && !title.contains(" - ")
+                val effTitle: String
+                val effArtist: String
+                val titleEmbeddedLyric: String
+                if (neteaseLyricInTitle) {
+                    val parts = artist.split(" - ", limit = 2)
+                    effTitle = parts[0].trim().ifBlank { prev.title }
+                    effArtist = parts.getOrNull(1)?.trim().orEmpty().ifBlank { prev.artist }
+                    titleEmbeddedLyric = title
+                } else {
+                    effTitle = title.ifBlank { prev.title }
+                    effArtist = artist.ifBlank { prev.artist }
+                    titleEmbeddedLyric = ""
+                }
+                val songChanged = effTitle.isNotBlank() && effTitle != prev.title
+                val hasEmbeddedLyric = titleEmbeddedLyric.isNotBlank()
+                val keepLiveLyric = !songChanged && !hasEmbeddedLyric && prev.lastLyricAtMs > 0L && (now - prev.lastLyricAtMs) < 12_000L
+                if (effTitle.isNotBlank()) {
                     OnlineLyricEngine.ensureFetched(effTitle, effArtist)
                 }
-                val lrcSynced = if (!keepLiveLyric && effTitle.isNotBlank()) {
+                val lrcSynced = if (effTitle.isNotBlank()) {
                     OnlineLyricEngine.lookup(effTitle, effArtist, positionMs)
                 } else {
                     null
                 }
+                val prevLyricPlain = prev.lyricCurrent.removePrefix("♪ ").trim()
+                val hasValidPrevLyric = !songChanged && prevLyricPlain.isNotBlank() &&
+                    prevLyricPlain != effArtist &&
+                    !prevLyricPlain.startsWith("$effArtist ·") &&
+                    !prevLyricPlain.startsWith("开启播放器")
                 val fallbackLine = when {
-                    subtitle.isNotBlank() && subtitle != title -> "♪ $subtitle"
-                    artist.isNotBlank() && album.isNotBlank() -> "♪ $artist · $album"
-                    artist.isNotBlank() -> "♪ $artist"
+                    hasValidPrevLyric -> prev.lyricCurrent
+                    subtitle.isNotBlank() && subtitle != effTitle && !subtitle.contains(" - ") -> "♪ $subtitle"
+                    effArtist.isNotBlank() && album.isNotBlank() -> "♪ $effArtist · $album"
+                    effArtist.isNotBlank() -> "♪ $effArtist"
                     else -> prev.lyricCurrent
                 }
                 nowPlaying = prev.copy(
@@ -835,26 +879,34 @@ object MediaNotificationStore {
                     title = effTitle,
                     artist = effArtist,
                     lyricPrev = when {
+                        lrcSynced != null -> lrcSynced.first
+                        hasEmbeddedLyric -> if (!songChanged && prevLyricPlain.isNotBlank() && prevLyricPlain != titleEmbeddedLyric) prevLyricPlain else prev.lyricPrev
                         keepLiveLyric -> prev.lyricPrev
                         kuwoTriple != null -> kuwoTriple.first
-                        lrcSynced != null -> lrcSynced.first
+                        hasValidPrevLyric -> prev.lyricPrev
                         else -> ""
                     },
                     lyricCurrent = when {
+                        hasEmbeddedLyric -> "♪ $titleEmbeddedLyric"
+                        lrcSynced != null -> "♪ ${lrcSynced.second}"
                         keepLiveLyric -> prev.lyricCurrent
                         kuwoTriple != null -> "♪ ${kuwoTriple.second}"
-                        lrcSynced != null -> "♪ ${lrcSynced.second}"
                         metaLyric.isNotBlank() -> "♪ $metaLyric"
                         else -> fallbackLine
                     },
                     lyricNext = when {
+                        lrcSynced != null -> lrcSynced.third.ifBlank { if (playing) "正在播放 · $label" else "已暂停 · $label" }
+                        hasEmbeddedLyric -> prev.lyricNext.ifBlank { if (playing) "正在播放 · $label" else "已暂停 · $label" }
                         keepLiveLyric -> prev.lyricNext
                         kuwoTriple != null -> kuwoTriple.third.ifBlank { if (playing) "正在播放 · $label" else "已暂停 · $label" }
-                        lrcSynced != null -> lrcSynced.third.ifBlank { if (playing) "正在播放 · $label" else "已暂停 · $label" }
                         else -> if (playing) "正在播放 · $label" else "已暂停 · $label"
                     },
                     fromNotification = true,
-                    lastLyricAtMs = if (songChanged) 0L else prev.lastLyricAtMs,
+                    lastLyricAtMs = when {
+                        hasEmbeddedLyric -> now
+                        songChanged -> 0L
+                        else -> prev.lastLyricAtMs
+                    },
                     positionMs = positionMs,
                     durationMs = durationMs,
                     updatedAtMs = now

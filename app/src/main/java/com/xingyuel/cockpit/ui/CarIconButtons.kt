@@ -102,15 +102,15 @@ fun TactileIconButton(
             .background(bgBrush)
             .border(if (active) 1.3.dp else 1.dp, borderColor, RoundedCornerShape(11.dp))
             .bubbleClickable { onClick() }
-            .padding(horizontal = 8.dp),
+            .padding(horizontal = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally)
+        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)
     ) {
         CarQuickVectorIcon(
             type = iconType,
             tint = contentTint,
             isAltState = isAltIconState,
-            modifier = Modifier.size(18.dp)
+            modifier = Modifier.size(16.dp)
         )
         Text(
             text = label,
@@ -118,6 +118,7 @@ fun TactileIconButton(
             fontSize = 11.sp,
             fontWeight = if (active || isActionPulse) FontWeight.ExtraBold else FontWeight.SemiBold,
             maxLines = 1,
+            softWrap = false,
             overflow = TextOverflow.Ellipsis
         )
         if (levelDots in 1..3) {

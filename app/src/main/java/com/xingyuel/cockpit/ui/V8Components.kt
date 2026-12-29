@@ -597,12 +597,15 @@ fun RedesignedMediaCard(
         ) {
             // 顶栏：播放器切换胶囊 + 状态指示
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(30.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
                     modifier = Modifier
+                        .height(28.dp)
                         .clip(RoundedCornerShape(999.dp))
                         .background(
                             if (sourcePickerOpen) palette.accent
@@ -614,7 +617,7 @@ fun RedesignedMediaCard(
                             RoundedCornerShape(999.dp)
                         )
                         .bubbleClickable { sourcePickerOpen = !sourcePickerOpen }
-                        .padding(horizontal = 9.dp, vertical = 4.dp),
+                        .padding(horizontal = 9.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
@@ -626,16 +629,18 @@ fun RedesignedMediaCard(
                         fontWeight = FontWeight.Bold,
                         color = if (sourcePickerOpen) Color.White else palette.mediaTextPrimary,
                         maxLines = 1,
+                        softWrap = false,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
 
                 Row(
                     modifier = Modifier
+                        .height(26.dp)
                         .clip(RoundedCornerShape(999.dp))
                         .background(mediaChipBg)
                         .border(1.dp, mediaOutline.copy(alpha = 0.7f), RoundedCornerShape(999.dp))
-                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                        .padding(horizontal = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
@@ -1730,11 +1735,9 @@ fun SystemStartupAndDebugSection(
                                 }.getOrDefault(false)
                                 val cm = dialCtx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
                                 cm?.setPrimaryClip(android.content.ClipData.newPlainText("adb_dial_code", code))
-                                android.widget.Toast.makeText(
-                                    dialCtx,
-                                    if (opened) "已带入口令 $code 并复制到剪贴板" else "已复制口令 $code，请打开车机拨号盘输入",
-                                    android.widget.Toast.LENGTH_SHORT
-                                ).show()
+                                CockpitBannerBus.show(
+                                    if (opened) "已带入口令 $code 并复制到剪贴板" else "已复制口令 $code，请打开车机拨号盘输入"
+                                )
                             }
                             .padding(horizontal = 10.dp, vertical = 7.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,

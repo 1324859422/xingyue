@@ -1,5 +1,10 @@
 package com.xingyuel.cockpit.ui
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -25,15 +30,16 @@ import com.xingyuel.cockpit.sound.CustomSoundManager
 import com.xingyuel.cockpit.sound.SoundAudioChannel
 import com.xingyuel.cockpit.sound.SoundEvent
 import com.xingyuel.cockpit.sound.SoundSourceMode
+import com.xingyuel.cockpit.sound.TapSoundStyle
+import com.xingyuel.cockpit.sound.UiClickSoundEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * V15.7.0 全新旗舰「车辆状态语音播报中心」（重构旧版 V12.1 音效提示页面）：
- * 1. 顶部高级总控条：总开关 + 车机 TTS 语音引擎状态 + 5 路音频通道切换 + 一键试听当前通道音量
- * 2. 6 大分类胶囊（换挡启动 / 车门开启 / 车门关闭 / 未关提醒 / 转向灯与双闪 / 胎压安全）
- * 3. 宽屏 3 列旗舰卡片：展示当前播报文字预览、音源标签（内置 / 文字 / 音频），独立大触控「试听」「自定义」「开关」
- * 4. 纯应用内高级毛玻璃自定义编辑浮窗（支持切换内置/文字/音频、编辑自定义播报台词、一键试听、恢复默认）
+ * V15.8.0 高对比度「车辆状态语音播报中心」：
+ * 1. 总开关与每张播报卡片全部升级为高对比度滑动胶囊开关（翠绿亮起 vs 暗灰关闭，开启亮边/关闭压暗，主题切换一目了然）
+ * 2. 新增「全局按键点击音效」多音色选择条（关闭 / 水滴轻触 / 机械微动 / 科技脉冲 / 柔和咚声，即点即试听）
+ * 3. 保留 5 路音频通道 + 6 大分类 + 纯 Compose 毛玻璃自定义播报文案浮窗
  */
 @Composable
 fun SoundCenterScreen(
@@ -57,6 +63,7 @@ fun SoundCenterScreen(
     val isCompact = LocalCompactLayout.current
     val ttsReady by soundManager.ttsReady.collectAsState()
     val ttsStatus by soundManager.ttsStatusLabel.collectAsState()
+    val tapStyle by UiClickSoundEngine.style.collectAsState()
 
     var fileCacheTick by remember { mutableIntStateOf(0) }
     LaunchedEffect(version) {
@@ -82,15 +89,15 @@ fun SoundCenterScreen(
                 .padding(horizontal = if (isCompact) 4.dp else 6.dp, vertical = 4.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // ── 1. 顶部旗舰总控与 5 路音频通道卡片 ──
+            // ── 1. 顶部旗舰总控 + 5 路音频通道 + 全局按键点击音效 ──
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(22.dp))
                     .background(bgPanel)
-                    .border(1.dp, border, RoundedCornerShape(22.dp))
+                    .border(1.2.dp, if (masterOn) accent.copy(alpha = 0.55f) else border, RoundedCornerShape(22.dp))
                     .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(11.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -111,48 +118,51 @@ fun SoundCenterScreen(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(999.dp))
                                 .background(
-                                    if (ttsReady) Color(0xFF34C759).copy(alpha = 0.16f)
-                                    else accent.copy(alpha = 0.14f)
+                                    if (ttsReady) Color(0xFF22C55E).copy(alpha = 0.18f)
+                                    else accent.copy(alpha = 0.16f)
                                 )
                                 .border(
                                     1.dp,
-                                    if (ttsReady) Color(0xFF34C759).copy(alpha = 0.55f) else accent.copy(alpha = 0.45f),
+                                    if (ttsReady) Color(0xFF22C55E).copy(alpha = 0.65f) else accent.copy(alpha = 0.55f),
                                     RoundedCornerShape(999.dp)
                                 )
                                 .padding(horizontal = 10.dp, vertical = 3.dp)
                         ) {
                             Text(
                                 text = "● $ttsStatus",
-                                color = if (ttsReady) Color(0xFF34C759) else accent,
+                                color = if (ttsReady) Color(0xFF22C55E) else accent,
                                 fontSize = 10.5.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
-
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(if (masterOn) accent else bgCard)
-                                .border(1.dp, if (masterOn) accent else border, RoundedCornerShape(999.dp))
-                                .bubbleClickable { onToggleMaster() }
-                                .padding(horizontal = 14.dp, vertical = 6.dp)
-                        ) {
-                            Text(
-                                text = if (masterOn) "播报总开关 · 已开启" else "播报总开关 · 已关闭",
-                                color = if (masterOn) Color.White else textSecondary,
-                                fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Bold
                             )
                         }
                     }
+
+                    // 高对比度总开关（翠绿开启 / 暗灰关闭 + 滑动圆珠）
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(if (masterOn) Color(0xFF22C55E).copy(alpha = 0.18f) else bgCard)
+                            .border(
+                                1.2.dp,
+                                if (masterOn) Color(0xFF22C55E) else border,
+                                RoundedCornerShape(999.dp)
+                            )
+                            .bubbleClickable { onToggleMaster() }
+                            .padding(horizontal = 12.dp, vertical = 5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (masterOn) "播报总开关 · 已开启" else "播报总开关 · 已关闭",
+                            color = if (masterOn) Color(0xFF22C55E) else textSecondary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        HighContrastPillSwitch(checked = masterOn, onToggle = onToggleMaster)
+                    }
                 }
 
-                // 5 路专业音频通道 + 试听按钮 + 未关提醒秒数 + 局域网传音
+                // 5 路专业音频通道 + 试听音量 + 未关秒数 + 局域网传音
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -160,12 +170,7 @@ fun SoundCenterScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "播报通道：",
-                        color = textSecondary,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
+                    Text("播报通道", color = textSecondary, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(14.dp))
@@ -200,20 +205,14 @@ fun SoundCenterScreen(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(12.dp))
-                            .background(accent.copy(alpha = 0.16f))
-                            .border(1.dp, accent.copy(alpha = 0.65f), RoundedCornerShape(12.dp))
+                            .background(accent.copy(alpha = 0.18f))
+                            .border(1.2.dp, accent, RoundedCornerShape(12.dp))
                             .bubbleClickable { soundManager.testCurrentChannelVolume() }
                             .padding(horizontal = 13.dp, vertical = 7.dp)
                     ) {
-                        Text(
-                            text = "▶ 试听当前通道音量",
-                            color = accent,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold
-                        )
+                        Text("▶ 试听通道音量", color = accent, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                     }
 
-                    // 未关提醒延时步进
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(12.dp))
@@ -242,25 +241,58 @@ fun SoundCenterScreen(
                         ) { Text("+", color = textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold) }
                     }
 
-                    // 局域网传音快捷开关
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(12.dp))
-                            .background(if (lanRunning) Color(0xFF34C759).copy(alpha = 0.16f) else bgCard)
-                            .border(
-                                1.dp,
-                                if (lanRunning) Color(0xFF34C759) else border,
-                                RoundedCornerShape(12.dp)
-                            )
+                            .background(if (lanRunning) Color(0xFF22C55E).copy(alpha = 0.18f) else bgCard)
+                            .border(1.dp, if (lanRunning) Color(0xFF22C55E) else border, RoundedCornerShape(12.dp))
                             .bubbleClickable { onToggleLanServer() }
                             .padding(horizontal = 12.dp, vertical = 7.dp)
                     ) {
                         Text(
                             text = if (lanRunning) "无线传音中 · $lanUrl" else "手机无线传 MP3",
-                            color = if (lanRunning) Color(0xFF34C759) else textSecondary,
+                            color = if (lanRunning) Color(0xFF22C55E) else textSecondary,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold
                         )
+                    }
+                }
+
+                // 全局按键点击音效选择条（即点即试听）
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("按键点击音效", color = textSecondary, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(bgCard)
+                            .border(1.dp, border, RoundedCornerShape(14.dp))
+                            .padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        TapSoundStyle.values().forEach { st ->
+                            val sel = tapStyle == st
+                            val pillColor = if (st == TapSoundStyle.OFF) Color(0xFF64748B) else accent
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .background(if (sel) pillColor else Color.Transparent)
+                                    .bubbleClickable { UiClickSoundEngine.setStyle(st, preview = true) }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = st.label,
+                                    color = if (sel) Color.White else textSecondary,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -281,7 +313,7 @@ fun SoundCenterScreen(
                         modifier = Modifier
                             .clip(RoundedCornerShape(14.dp))
                             .background(if (active) accent else bgPanel)
-                            .border(1.dp, if (active) accent else border, RoundedCornerShape(14.dp))
+                            .border(1.2.dp, if (active) accent else border, RoundedCornerShape(14.dp))
                             .bubbleClickable { selectedCategory = cat }
                             .padding(horizontal = 16.dp, vertical = 9.dp)
                     ) {
@@ -295,7 +327,7 @@ fun SoundCenterScreen(
                 }
             }
 
-            // ── 3. 宽屏三列高质感播报事件大卡片 ──
+            // ── 3. 宽屏三列高对比度播报事件卡片 ──
             val cols = if (isCompact) 1 else 3
             val _v = version + fileCacheTick
             filteredEvents.chunked(cols).forEach { rowItems ->
@@ -311,28 +343,28 @@ fun SoundCenterScreen(
                         val active = enabled && masterOn
 
                         val badgeLabel = when {
-                            !enabled -> "已关"
-                            customFile != null && mode == SoundSourceMode.CUSTOM_FILE -> "音频"
-                            mode == SoundSourceMode.TTS -> "文字"
-                            soundManager.hasBuiltinRaw(ev) -> "内置"
-                            else -> "文字"
+                            !enabled -> "已关闭"
+                            customFile != null && mode == SoundSourceMode.CUSTOM_FILE -> "自定义音频"
+                            mode == SoundSourceMode.TTS -> "文字播报"
+                            soundManager.hasBuiltinRaw(ev) -> "内置语音"
+                            else -> "文字播报"
                         }
                         val badgeColor = when {
-                            !enabled -> textSecondary
-                            badgeLabel == "文字" -> Color(0xFF38BDF8)
-                            badgeLabel == "音频" -> Color(0xFFF59E0B)
-                            else -> accent
+                            !enabled -> Color(0xFF94A3B8)
+                            badgeLabel == "文字播报" -> Color(0xFF38BDF8)
+                            badgeLabel == "自定义音频" -> Color(0xFFF59E0B)
+                            else -> Color(0xFF22C55E)
                         }
 
                         Column(
                             modifier = Modifier
                                 .weight(1f)
                                 .clip(RoundedCornerShape(18.dp))
-                                .background(if (active) bgPanel else bgPanel.copy(alpha = 0.62f))
+                                .background(if (active) bgPanel else bgCard.copy(alpha = 0.45f))
                                 .border(
-                                    1.dp,
-                                    if (active) accent.copy(alpha = 0.45f) else border,
-                                    RoundedCornerShape(18.dp)
+                                    width = if (active) 1.4.dp else 1.dp,
+                                    color = if (active) Color(0xFF22C55E).copy(alpha = 0.65f) else border.copy(alpha = 0.55f),
+                                    shape = RoundedCornerShape(18.dp)
                                 )
                                 .padding(horizontal = 14.dp, vertical = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -342,38 +374,63 @@ fun SoundCenterScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    text = ev.label,
-                                    color = if (active) textPrimary else textSecondary,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(if (active) Color(0xFF22C55E) else Color(0xFF64748B))
+                                    )
+                                    Text(
+                                        text = ev.label,
+                                        color = if (active) textPrimary else textSecondary.copy(alpha = 0.65f),
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                HighContrastPillSwitch(
+                                    checked = enabled,
+                                    onToggle = {
+                                        soundManager.setEventEnabled(ev, !enabled)
+                                        onRefreshVersion()
+                                    }
                                 )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 Box(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(badgeColor.copy(alpha = 0.16f))
-                                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(badgeColor.copy(alpha = 0.18f))
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
                                 ) {
                                     Text(
                                         text = badgeLabel,
                                         color = badgeColor,
-                                        fontSize = 10.5.sp,
+                                        fontSize = 10.sp,
                                         fontWeight = FontWeight.Bold
                                     )
                                 }
+                                Text(
+                                    text = if (customFile != null && mode == SoundSourceMode.CUSTOM_FILE)
+                                        customFile.name else spokenText,
+                                    color = if (active) textSecondary else textSecondary.copy(alpha = 0.55f),
+                                    fontSize = 11.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
                             }
-
-                            Text(
-                                text = if (customFile != null && mode == SoundSourceMode.CUSTOM_FILE)
-                                    "自定义音频：${customFile.name}" else spokenText,
-                                color = textSecondary,
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
 
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -390,7 +447,7 @@ fun SoundCenterScreen(
                                         .bubbleClickable { soundManager.play(ev, forcePreview = true) },
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Text("试听", color = textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                    Text("▶ 试听", color = textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                                 }
                                 Box(
                                     modifier = Modifier
@@ -398,31 +455,11 @@ fun SoundCenterScreen(
                                         .height(34.dp)
                                         .clip(RoundedCornerShape(10.dp))
                                         .background(accent.copy(alpha = 0.16f))
-                                        .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+                                        .border(1.dp, accent.copy(alpha = 0.60f), RoundedCornerShape(10.dp))
                                         .bubbleClickable { editingEvent = ev },
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text("自定义", color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .width(50.dp)
-                                        .height(34.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(if (enabled) accent else bgCard)
-                                        .border(1.dp, if (enabled) accent else border, RoundedCornerShape(10.dp))
-                                        .bubbleClickable {
-                                            soundManager.setEventEnabled(ev, !enabled)
-                                            onRefreshVersion()
-                                        },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = if (enabled) "开" else "关",
-                                        color = if (enabled) Color.White else textSecondary,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
                                 }
                             }
                         }
@@ -435,7 +472,6 @@ fun SoundCenterScreen(
             Spacer(modifier = Modifier.height(8.dp))
         }
 
-        // ── 4. 高级毛玻璃自定义播报编辑浮窗（纯 Compose，绝不用系统弹窗）──
         val targetEv = editingEvent
         if (targetEv != null) {
             SoundEventEditorOverlay(
@@ -454,6 +490,41 @@ fun SoundCenterScreen(
                 onDismiss = { editingEvent = null }
             )
         }
+    }
+}
+
+@Composable
+private fun HighContrastPillSwitch(
+    checked: Boolean,
+    onToggle: () -> Unit
+) {
+    val trackColor by animateColorAsState(
+        targetValue = if (checked) Color(0xFF22C55E) else Color(0xFF475569),
+        animationSpec = tween(160),
+        label = "pill_sw_color"
+    )
+    val thumbOffset by animateDpAsState(
+        targetValue = if (checked) 22.dp else 2.dp,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = 500f),
+        label = "pill_sw_offset"
+    )
+    Box(
+        modifier = Modifier
+            .width(46.dp)
+            .height(26.dp)
+            .clip(RoundedCornerShape(999.dp))
+            .background(trackColor)
+            .border(1.dp, Color.White.copy(alpha = if (checked) 0.35f else 0.16f), RoundedCornerShape(999.dp))
+            .bubbleClickable { onToggle() },
+        contentAlignment = Alignment.CenterStart
+    ) {
+        Box(
+            modifier = Modifier
+                .offset(x = thumbOffset)
+                .size(20.dp)
+                .clip(CircleShape)
+                .background(Color.White)
+        )
     }
 }
 
@@ -487,9 +558,7 @@ private fun SoundEventEditorOverlay(
                 .fillMaxWidth(0.68f)
                 .widthIn(min = 340.dp, max = 660.dp)
                 .clip(RoundedCornerShape(26.dp))
-                .background(
-                    Brush.verticalGradient(listOf(bgPanel, bgCard))
-                )
+                .background(Brush.verticalGradient(listOf(bgPanel, bgCard)))
                 .border(1.2.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(26.dp))
                 .noRippleClickable {}
                 .padding(horizontal = 24.dp, vertical = 20.dp),
@@ -508,7 +577,7 @@ private fun SoundEventEditorOverlay(
                         fontWeight = FontWeight.Black
                     )
                     Text(
-                        text = "可自由切换内置语音、车机文字播报(TTS)或上传的 MP3 音频",
+                        text = "自由切换内置语音、车机文字播报(TTS)或上传的 MP3 音频",
                         color = textSecondary,
                         fontSize = 11.5.sp
                     )
@@ -525,7 +594,6 @@ private fun SoundEventEditorOverlay(
                 }
             }
 
-            // 音源模式选择
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -559,7 +627,6 @@ private fun SoundEventEditorOverlay(
                 }
             }
 
-            // 自定义文字输入框
             OutlinedTextField(
                 value = textInput,
                 onValueChange = { textInput = it },
@@ -577,7 +644,6 @@ private fun SoundEventEditorOverlay(
                 modifier = Modifier.fillMaxWidth()
             )
 
-            // 底部操作区：左侧确定保存（驾驶员优先），中间试听，右侧恢复默认
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -598,7 +664,6 @@ private fun SoundEventEditorOverlay(
                 ) {
                     Text("保存生效", color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.Bold)
                 }
-
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -618,7 +683,6 @@ private fun SoundEventEditorOverlay(
                 ) {
                     Text("▶ 立即试听", color = accent, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                 }
-
                 Box(
                     modifier = Modifier
                         .weight(0.9f)

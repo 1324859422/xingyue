@@ -25,6 +25,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -492,21 +493,31 @@ fun LiveMonitorScreen(
                         LiveSeatLevelRow("副驾座椅加热", snapshot.passengerSeatHeat, ::heatLevelColor, accent, bgCard, border, textPrimary, textSecondary, onSetPassSeatHeat)
                     } else if (livePopup == CarZonePopup.TRUNK) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            listOf("打开" to accent, "急停" to Color(0xFFEF4444), "关闭" to textSecondary).forEach { (lbl, col) ->
-                                Box(
+                            listOf(
+                                Triple("▲", "打开", accent),
+                                Triple("■", "急停", Color(0xFFEF4444)),
+                                Triple("▼", "关闭", Color(0xFF64748B))
+                            ).forEach { (glyph, lbl, col) ->
+                                Row(
                                     modifier = Modifier
                                         .weight(1f)
-                                        .height(40.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(col.copy(alpha = 0.16f))
-                                        .border(1.dp, col.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
+                                        .height(44.dp)
+                                        .clip(RoundedCornerShape(13.dp))
+                                        .background(
+                                            Brush.verticalGradient(
+                                                listOf(col.copy(alpha = 0.24f), col.copy(alpha = 0.11f))
+                                            )
+                                        )
+                                        .border(1.2.dp, col.copy(alpha = 0.62f), RoundedCornerShape(13.dp))
                                         .bubbleClickable {
                                             livePopup = CarZonePopup.NONE
                                             onTrunkAction(lbl)
                                         },
-                                    contentAlignment = Alignment.Center
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(lbl, color = col, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                                    Text(glyph, color = col, fontSize = 11.sp, fontWeight = FontWeight.Black)
+                                    Text(lbl, color = textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
                                 }
                             }
                         }

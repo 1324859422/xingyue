@@ -1,6 +1,5 @@
 package com.xingyuel.cockpit.ui
 
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
@@ -10,11 +9,6 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -23,6 +17,9 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.drag
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -48,14 +45,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xingyuel.cockpit.bridge.MediaNowPlaying
+import com.xingyuel.cockpit.bridge.OnlineLyricEngine
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * V15.7.0 旗舰暗夜玻璃音乐剧场（彻底修复滑块拖动失灵 + 重塑高颜值播控与布局）：
- * 1. 进度条 & 音量条改用单通道 awaitEachGesture（awaitFirstDown + drag），点击即定位、拖动零死区零冲突
- * 2. 彻底移除丑陋绿黑套娃边框，采用深邃磨砂暗夜渐变 + 呼吸氛围光斑 + 大触控区高质感玻璃圆键
- * 3. 右侧 64% 影院级 36sp 超大动态歌词 + 底部 42dp 高触控热区丝滑进度条
+ * V15.8.0 旗舰暗夜玻璃音乐剧场：
+ * 1. 左上角大号「← 收起」按钮（紧贴主驾左手边，盲操一触即退），外框留舒适暗色边缘点外面也能秒退
+ * 2. 右侧升级为全曲可上下滑动的完整 LRC 滚动歌词舞台（同屏 5~7 行、自动居中高亮、手动滑看整首、点哪句跳哪句）
+ * 3. 左侧音源切换条锁死 34dp 固定高度、不上下抖动且绝不裁切
  */
 @Composable
 fun MusicDetailOverlay(
@@ -84,7 +82,7 @@ fun MusicDetailOverlay(
         closing = true
         shown = false
         scope.launch {
-            delay(170L)
+            delay(160L)
             onDismiss()
         }
     }
@@ -96,12 +94,11 @@ fun MusicDetailOverlay(
     )
     val panelAlpha by animateFloatAsState(
         targetValue = if (shown) 1f else 0f,
-        animationSpec = tween(180),
+        animationSpec = tween(170),
         label = "music_overlay_alpha"
     )
 
-    // 唱片匀速旋转
-    val infinite = rememberInfiniteTransition(label = "vinyl_spin_v157")
+    val infinite = rememberInfiniteTransition(label = "vinyl_spin_v158")
     val spinDeg by infinite.animateFloat(
         initialValue = 0f,
         targetValue = 360f,
@@ -121,7 +118,6 @@ fun MusicDetailOverlay(
         label = "glow_pulse"
     )
 
-    // ── 进度条状态（带本地预览 + 1.2s 防回弹锁定）──
     val latestDurationMs by rememberUpdatedState(nowPlaying.durationMs)
     val latestOnSeekTo by rememberUpdatedState(onSeekTo)
     var livePosMs by remember { mutableLongStateOf(nowPlaying.positionMs) }
@@ -130,7 +126,6 @@ fun MusicDetailOverlay(
     var seekHoldUntilMs by remember { mutableLongStateOf(0L) }
     var progressWidthPx by remember { mutableIntStateOf(600) }
 
-    // ── 音量条状态（带本地即时拖动预览 + 60ms 节流同步）──
     val latestOnVolumeSet by rememberUpdatedState(onVolumeSet)
     var isDraggingVol by remember { mutableStateOf(false) }
     var volPreviewPct by remember { mutableIntStateOf(volumePercent) }
@@ -162,18 +157,47 @@ fun MusicDetailOverlay(
     val progressFrac = (displayPosMs.toFloat() / effectiveDuration.toFloat()).coerceIn(0f, 1f)
     val displayVolPct = if (isDraggingVol) volPreviewPct else volumePercent.coerceIn(0, 100)
 
-    val hasLiveLyric = nowPlaying.lastLyricAtMs > 0L ||
+    // ── 全曲 LRC 列表（随时拉取 + 滚动高亮 + 点击跳转）──
+    val fullLrcLines = remember(nowPlaying.title, nowPlaying.artist, nowPlaying.updatedAtMs) {
+        OnlineLyricEngine.ensureFetched(nowPlaying.title, nowPlaying.artist)
+        OnlineLyricEngine.getLines(nowPlaying.title, nowPlaying.artist)
+    }
+    val activeLrcIdx = remember(fullLrcLines, displayPosMs) {
+        if (fullLrcLines.isEmpty()) -1
+        else {
+            val target = (displayPosMs + 350L).coerceAtLeast(0L)
+            var idx = 0
+            for (i in fullLrcLines.indices) {
+                if (fullLrcLines[i].first <= target) idx = i else break
+            }
+            idx
+        }
+    }
+    val lyricListState = rememberLazyListState()
+    var lastManualScrollMs by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(lyricListState.isScrollInProgress) {
+        if (lyricListState.isScrollInProgress) {
+            lastManualScrollMs = System.currentTimeMillis()
+        }
+    }
+    LaunchedEffect(activeLrcIdx, fullLrcLines.size) {
+        if (activeLrcIdx >= 0 && fullLrcLines.isNotEmpty() && System.currentTimeMillis() - lastManualScrollMs > 4000L) {
+            val targetIdx = (activeLrcIdx - 2).coerceAtLeast(0)
+            runCatching { lyricListState.animateScrollToItem(targetIdx) }
+        }
+    }
+
+    val hasLiveLyric = fullLrcLines.isNotEmpty() || nowPlaying.lastLyricAtMs > 0L ||
         (nowPlaying.lyricCurrent.isNotBlank() && !nowPlaying.lyricCurrent.contains("等待"))
 
     val accentColor = palette.accent
-    val lyricHighlight = Color(0xFFFFFFFF)
     val glassSurface = Color.White.copy(alpha = 0.08f)
     val glassBorder = Color.White.copy(alpha = 0.14f)
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.78f * panelAlpha))
+            .background(Color.Black.copy(alpha = 0.76f * panelAlpha))
             .pointerInput(Unit) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
@@ -187,16 +211,16 @@ fun MusicDetailOverlay(
         val isCompact = LocalCompactLayout.current
         Box(
             modifier = Modifier
-                .fillMaxWidth(0.95f)
-                .fillMaxHeight(if (isCompact) 0.90f else 0.92f)
-                .widthIn(max = 1680.dp)
-                .heightIn(max = if (isCompact) 860.dp else 640.dp)
+                .fillMaxWidth(if (isCompact) 0.93f else 0.89f)
+                .fillMaxHeight(if (isCompact) 0.88f else 0.86f)
+                .widthIn(max = 1540.dp)
+                .heightIn(max = if (isCompact) 820.dp else 590.dp)
                 .graphicsLayer {
                     scaleX = panelScale
                     scaleY = panelScale
                     alpha = panelAlpha
                 }
-                .clip(RoundedCornerShape(30.dp))
+                .clip(RoundedCornerShape(28.dp))
                 .background(
                     Brush.linearGradient(
                         listOf(
@@ -206,8 +230,7 @@ fun MusicDetailOverlay(
                         )
                     )
                 )
-                .border(1.dp, glassBorder, RoundedCornerShape(30.dp))
-                // 仅在卡片空白处消费 down，绝不抢占子控件的滑动手势
+                .border(1.dp, glassBorder, RoundedCornerShape(28.dp))
                 .pointerInput(Unit) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
@@ -215,7 +238,6 @@ fun MusicDetailOverlay(
                     }
                 }
         ) {
-            // 柔和氛围呼吸光斑背景
             Canvas(modifier = Modifier.fillMaxSize()) {
                 drawCircle(
                     brush = Brush.radialGradient(
@@ -240,50 +262,67 @@ fun MusicDetailOverlay(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = if (isCompact) 18.dp else 30.dp, vertical = if (isCompact) 14.dp else 18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                    .padding(horizontal = if (isCompact) 16.dp else 26.dp, vertical = if (isCompact) 12.dp else 16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // ── 顶部极简标题栏 ──
+                // ── 顶部栏：左上角主驾顺手大号「← 收起」键 + 状态提示 ──
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().height(38.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(if (isPlaying) Color(0xFF34C759) else Color(0xFF94A3B8))
-                        )
-                        Text(
-                            text = if (hasLiveLyric) "沉浸歌词 · ${nowPlaying.sourceName}" else "车机音乐剧场 · ${nowPlaying.sourceName}",
-                            color = Color(0xFFE2E8F0),
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
+                                .height(36.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Color.White.copy(alpha = 0.14f))
+                                .border(1.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(999.dp))
+                                .bubbleClickable { requestDismiss() }
+                                .padding(horizontal = 18.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "← 收起",
+                                color = Color.White,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(if (isPlaying) Color(0xFF34C759) else Color(0xFF94A3B8))
+                            )
+                            Text(
+                                text = if (hasLiveLyric) "沉浸歌词 · ${nowPlaying.sourceName}" else "车机音乐剧场 · ${nowPlaying.sourceName}",
+                                color = Color(0xFFE2E8F0),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                        }
                     }
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(glassSurface)
-                            .border(1.dp, glassBorder, RoundedCornerShape(999.dp))
-                            .bubbleClickable { requestDismiss() }
-                            .padding(horizontal = 16.dp, vertical = 6.dp)
-                    ) {
+
+                    if (fullLrcLines.isNotEmpty()) {
                         Text(
-                            text = "收起 ✕",
-                            color = Color.White,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
+                            text = "上下滑动查看完整歌词 · 点击任意句跳转",
+                            color = Color.White.copy(alpha = 0.45f),
+                            fontSize = 11.sp,
+                            maxLines = 1
                         )
                     }
                 }
 
-                // ── 左侧：高质感唱片 + 歌名 + 大触控播控键 + 可拖动音量条 + 音源快切 ──
+                // ── 左侧：唱片 + 歌名 + 播控 + 可拖动音量条 + 固定高度音源快切 ──
                 val leftHubPanel: @Composable (Modifier) -> Unit = { panelMod ->
                     Column(
                         modifier = panelMod,
@@ -292,12 +331,11 @@ fun MusicDetailOverlay(
                     ) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            // 高质感黑胶唱片
                             Box(
                                 modifier = Modifier
-                                    .size(if (isCompact) 118.dp else 142.dp)
+                                    .size(if (isCompact) 110.dp else 120.dp)
                                     .graphicsLayer { rotationZ = if (isPlaying) spinDeg else 0f }
                                     .clip(CircleShape)
                                     .background(
@@ -328,17 +366,15 @@ fun MusicDetailOverlay(
                                 }
                                 Box(
                                     modifier = Modifier
-                                        .size(44.dp)
+                                        .size(38.dp)
                                         .clip(CircleShape)
-                                        .background(
-                                            Brush.linearGradient(listOf(accentColor, Color(0xFF38BDF8)))
-                                        )
+                                        .background(Brush.linearGradient(listOf(accentColor, Color(0xFF38BDF8))))
                                         .border(3.dp, Color(0xFF0C1220), CircleShape),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Box(
                                         modifier = Modifier
-                                            .size(12.dp)
+                                            .size(11.dp)
                                             .clip(CircleShape)
                                             .background(Color(0xFF0C1220))
                                     )
@@ -347,13 +383,13 @@ fun MusicDetailOverlay(
 
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                                modifier = Modifier.padding(horizontal = 8.dp)
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                                modifier = Modifier.padding(horizontal = 6.dp)
                             ) {
                                 Text(
                                     text = nowPlaying.title.ifBlank { "等待播放音乐" },
                                     color = Color.White,
-                                    fontSize = 22.sp,
+                                    fontSize = 20.sp,
                                     fontWeight = FontWeight.Black,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -362,7 +398,7 @@ fun MusicDetailOverlay(
                                 Text(
                                     text = nowPlaying.artist.ifBlank { nowPlaying.sourceName },
                                     color = Color(0xFF94A3B8),
-                                    fontSize = 13.5.sp,
+                                    fontSize = 13.sp,
                                     fontWeight = FontWeight.Medium,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -371,21 +407,21 @@ fun MusicDetailOverlay(
                             }
                         }
 
-                        // 大触控区高质感播控圆键
+                        // 播控圆键
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(24.dp),
+                            horizontalArrangement = Arrangement.spacedBy(22.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(50.dp)
+                                    .size(48.dp)
                                     .clip(CircleShape)
                                     .background(glassSurface)
                                     .border(1.dp, glassBorder, CircleShape)
                                     .bubbleClickable { onPrev() },
                                 contentAlignment = Alignment.Center
                             ) {
-                                Canvas(modifier = Modifier.size(20.dp)) {
+                                Canvas(modifier = Modifier.size(19.dp)) {
                                     val w = size.width; val h = size.height
                                     drawRoundRect(
                                         color = Color.White,
@@ -405,15 +441,13 @@ fun MusicDetailOverlay(
 
                             Box(
                                 modifier = Modifier
-                                    .size(66.dp)
+                                    .size(62.dp)
                                     .clip(CircleShape)
-                                    .background(
-                                        Brush.linearGradient(listOf(Color.White, Color(0xFFE2E8F0)))
-                                    )
+                                    .background(Brush.linearGradient(listOf(Color.White, Color(0xFFE2E8F0))))
                                     .bubbleClickable { onPlayPause() },
                                 contentAlignment = Alignment.Center
                             ) {
-                                Canvas(modifier = Modifier.size(26.dp)) {
+                                Canvas(modifier = Modifier.size(24.dp)) {
                                     val w = size.width; val h = size.height
                                     if (isPlaying) {
                                         drawRoundRect(
@@ -442,14 +476,14 @@ fun MusicDetailOverlay(
 
                             Box(
                                 modifier = Modifier
-                                    .size(50.dp)
+                                    .size(48.dp)
                                     .clip(CircleShape)
                                     .background(glassSurface)
                                     .border(1.dp, glassBorder, CircleShape)
                                     .bubbleClickable { onNext() },
                                 contentAlignment = Alignment.Center
                             ) {
-                                Canvas(modifier = Modifier.size(20.dp)) {
+                                Canvas(modifier = Modifier.size(19.dp)) {
                                     val w = size.width; val h = size.height
                                     val tri = Path().apply {
                                         moveTo(w * 0.16f, h * 0.18f)
@@ -468,21 +502,21 @@ fun MusicDetailOverlay(
                             }
                         }
 
-                        // ── 单通道丝滑可拖动音量条（点击即定位 + 拖动实时同步）──
+                        // 丝滑音量条
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(40.dp)
+                                .height(38.dp)
                                 .clip(RoundedCornerShape(999.dp))
                                 .background(glassSurface)
                                 .border(1.dp, glassBorder, RoundedCornerShape(999.dp))
-                                .padding(horizontal = 6.dp, vertical = 4.dp),
+                                .padding(horizontal = 5.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(30.dp)
+                                    .size(28.dp)
                                     .clip(CircleShape)
                                     .background(Color.White.copy(alpha = 0.10f))
                                     .bubbleClickable { onVolumeStep(-7) },
@@ -530,9 +564,7 @@ fun MusicDetailOverlay(
                                         .fillMaxHeight()
                                         .fillMaxWidth(frac)
                                         .clip(RoundedCornerShape(999.dp))
-                                        .background(
-                                            Brush.horizontalGradient(listOf(accentColor, Color(0xFF38BDF8)))
-                                        )
+                                        .background(Brush.horizontalGradient(listOf(accentColor, Color(0xFF38BDF8))))
                                 )
                                 Text(
                                     text = "音量 $displayVolPct%",
@@ -544,7 +576,7 @@ fun MusicDetailOverlay(
                             }
                             Box(
                                 modifier = Modifier
-                                    .size(30.dp)
+                                    .size(28.dp)
                                     .clip(CircleShape)
                                     .background(Color.White.copy(alpha = 0.10f))
                                     .bubbleClickable { onVolumeStep(+7) },
@@ -554,10 +586,11 @@ fun MusicDetailOverlay(
                             }
                         }
 
-                        // 底部精简音源切换条
+                        // 固定 34dp 高度音源切换条（绝不上下跳动、绝不裁切）
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .height(34.dp)
                                 .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -566,15 +599,16 @@ fun MusicDetailOverlay(
                                 val isSel = app.label == selectedSource
                                 Row(
                                     modifier = Modifier
+                                        .height(30.dp)
                                         .clip(RoundedCornerShape(999.dp))
                                         .background(if (isSel) accentColor else glassSurface)
                                         .border(1.dp, if (isSel) accentColor else glassBorder, RoundedCornerShape(999.dp))
                                         .bubbleClickable { onSelectSource(app.label, app.packageName) }
-                                        .padding(horizontal = 11.dp, vertical = 6.dp),
+                                        .padding(horizontal = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
-                                    AppMiniIcon(icon = app.icon, sizeDp = 15)
+                                    AppMiniIcon(icon = app.icon, sizeDp = 14)
                                     Text(
                                         text = app.label,
                                         color = if (isSel) Color.White else Color(0xFFD5E1F2),
@@ -588,7 +622,7 @@ fun MusicDetailOverlay(
                     }
                 }
 
-                // ── 右侧 64%：影院级 36sp 超大动态歌词 + 42dp 高触控热区丝滑进度条 ──
+                // ── 右侧 64%：全曲可上下滑动的完整歌词舞台 + 底部丝滑进度条 ──
                 val rightCinemaLyricPanel: @Composable (Modifier) -> Unit = { panelMod ->
                     Column(
                         modifier = panelMod,
@@ -598,74 +632,101 @@ fun MusicDetailOverlay(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .weight(1f)
-                                .padding(horizontal = if (isCompact) 4.dp else 22.dp),
+                                .padding(horizontal = if (isCompact) 4.dp else 18.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            AnimatedContent(
-                                targetState = Triple(nowPlaying.lyricPrev, nowPlaying.lyricCurrent, nowPlaying.lyricNext),
-                                transitionSpec = {
-                                    (fadeIn(tween(240)) + slideInVertically(tween(260)) { it / 6 }) togetherWith
-                                        (fadeOut(tween(160)) + slideOutVertically(tween(180)) { -it / 6 })
-                                },
-                                label = "cinema_lyric_stage_v157",
-                                modifier = Modifier.fillMaxWidth()
-                            ) { (prevLine, curLine, nextLine) ->
+                            if (fullLrcLines.isNotEmpty()) {
+                                LazyColumn(
+                                    state = lyricListState,
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentPadding = PaddingValues(vertical = 36.dp),
+                                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                                ) {
+                                    itemsIndexed(fullLrcLines) { idx, (timeMs, lineText) ->
+                                        val isCur = idx == activeLrcIdx
+                                        val isNear = kotlin.math.abs(idx - activeLrcIdx) == 1
+                                        Text(
+                                            text = lineText,
+                                            color = when {
+                                                isCur -> Color.White
+                                                isNear -> Color.White.copy(alpha = 0.62f)
+                                                else -> Color.White.copy(alpha = 0.32f)
+                                            },
+                                            fontSize = when {
+                                                isCur -> if (isCompact) 22.sp else 30.sp
+                                                isNear -> if (isCompact) 15.sp else 19.sp
+                                                else -> if (isCompact) 13.5.sp else 16.sp
+                                            },
+                                            fontWeight = if (isCur) FontWeight.Black else FontWeight.Medium,
+                                            lineHeight = if (isCur) 40.sp else 26.sp,
+                                            textAlign = if (isCompact) TextAlign.Center else TextAlign.Start,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .bubbleClickable {
+                                                    livePosMs = timeMs
+                                                    seekHoldUntilMs = System.currentTimeMillis() + 1200L
+                                                    latestOnSeekTo(timeMs)
+                                                }
+                                                .padding(vertical = 2.dp, horizontal = 4.dp)
+                                        )
+                                    }
+                                }
+                            } else {
+                                // 无完整 LRC 时平滑展示实时三行同步歌词
                                 Column(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalAlignment = if (isCompact) Alignment.CenterHorizontally else Alignment.Start,
-                                    verticalArrangement = Arrangement.spacedBy(20.dp)
+                                    verticalArrangement = Arrangement.spacedBy(18.dp)
                                 ) {
                                     Text(
-                                        text = prevLine.ifBlank { " " },
-                                        color = Color.White.copy(alpha = 0.34f),
-                                        fontSize = if (isCompact) 15.sp else 20.sp,
+                                        text = nowPlaying.lyricPrev.ifBlank { " " },
+                                        color = Color.White.copy(alpha = 0.36f),
+                                        fontSize = if (isCompact) 15.sp else 19.sp,
                                         fontWeight = FontWeight.Medium,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
-                                        textAlign = if (isCompact) TextAlign.Center else TextAlign.Start,
                                         modifier = Modifier.fillMaxWidth()
                                     )
                                     Text(
-                                        text = curLine.ifBlank { "等待歌词同步..." },
-                                        color = lyricHighlight,
-                                        fontSize = if (isCompact) 24.sp else 36.sp,
+                                        text = nowPlaying.lyricCurrent.removePrefix("♪ ").ifBlank { "等待歌词同步..." },
+                                        color = Color.White,
+                                        fontSize = if (isCompact) 24.sp else 34.sp,
                                         fontWeight = FontWeight.Black,
-                                        lineHeight = if (isCompact) 32.sp else 48.sp,
+                                        lineHeight = if (isCompact) 32.sp else 46.sp,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
-                                        textAlign = if (isCompact) TextAlign.Center else TextAlign.Start,
                                         modifier = Modifier.fillMaxWidth()
                                     )
                                     Text(
-                                        text = nextLine.ifBlank { " " },
+                                        text = nowPlaying.lyricNext.ifBlank { " " },
                                         color = Color.White.copy(alpha = 0.56f),
-                                        fontSize = if (isCompact) 16.sp else 21.sp,
+                                        fontSize = if (isCompact) 16.sp else 20.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
-                                        textAlign = if (isCompact) TextAlign.Center else TextAlign.Start,
                                         modifier = Modifier.fillMaxWidth()
                                     )
                                 }
                             }
                         }
 
-                        // 单通道丝滑跟手进度条（42dp 高触控区，点击/拖动零死区）
+                        // 单通道丝滑进度条
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = if (isCompact) 0.dp else 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
                             val knobScale by animateFloatAsState(
                                 targetValue = if (isSeeking) 1.5f else 1f,
                                 animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
-                                label = "music_knob_scale_v157"
+                                label = "music_knob_scale_v158"
                             )
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(42.dp)
+                                    .height(40.dp)
                                     .onSizeChanged { if (it.width > 0) progressWidthPx = it.width }
                                     .pointerInput(Unit) {
                                         awaitEachGesture {
@@ -749,17 +810,17 @@ fun MusicDetailOverlay(
                             .fillMaxWidth()
                             .weight(1f)
                             .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         leftHubPanel(Modifier.fillMaxWidth())
-                        rightCinemaLyricPanel(Modifier.fillMaxWidth().heightIn(min = 210.dp))
+                        rightCinemaLyricPanel(Modifier.fillMaxWidth().heightIn(min = 240.dp))
                     }
                 } else {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f),
-                        horizontalArrangement = Arrangement.spacedBy(28.dp),
+                        horizontalArrangement = Arrangement.spacedBy(24.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         leftHubPanel(Modifier.weight(0.36f).fillMaxHeight())
