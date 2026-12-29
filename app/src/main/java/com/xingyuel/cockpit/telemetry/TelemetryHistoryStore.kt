@@ -20,12 +20,11 @@ enum class CurveMetric(
     SPEED("speed", "车速", "km/h", 0f, 120f, 0xFF007AFF, true),
     THROTTLE("throttle", "油门开合", "%", 0f, 100f, 0xFFFF6B35, true),
     BRAKE("brake", "刹车强度", "%", 0f, 100f, 0xFFFF3B30, true),
-    RPM("rpm", "发动机转速", "RPM", 0f, 5000f, 0xFFAF52DE, false),
+    RPM("rpm", "发动机转速", "RPM", 0f, 5000f, 0xFFAF52DE, true),
     STEERING("steering", "方向盘转角", "°", -180f, 180f, 0xFF00C7BE, false),
     COOLANT("coolant", "平均油耗", "L", 4f, 18f, 0xFFFF9500, false),
     CABIN_TEMP("cabin", "车内温度", "°C", 0f, 40f, 0xFF34C759, false),
     OUTDOOR_TEMP("outdoor", "车外温度", "°C", -15f, 45f, 0xFF32ADE6, false),
-    VOLTAGE("voltage", "机油液位", "%", 0f, 100f, 0xFF00B4D8, false),
     TRAFFIC("traffic", "网络流量", "KB/s", 0f, 800f, 0xFF5856D6, false)
 }
 
@@ -50,7 +49,6 @@ data class TelemetrySample(
         CurveMetric.BRAKE -> brakePercent
         CurveMetric.CABIN_TEMP -> cabinTempC
         CurveMetric.OUTDOOR_TEMP -> outdoorTempC
-        CurveMetric.VOLTAGE -> voltageV
         CurveMetric.RPM -> rpm
         CurveMetric.STEERING -> steeringDeg
     }
@@ -83,21 +81,11 @@ class TelemetryHistoryStore(context: Context) {
         val saved = prefs.getStringSet(KEY_SELECTED_CURVES, null)
             ?: return CurveMetric.values().filter { it.defaultEnabled }.toSet()
         val mapped = CurveMetric.values().filter { it.id in saved }.toSet()
-        return if (mapped.isEmpty()) setOf(CurveMetric.SPEED, CurveMetric.THROTTLE, CurveMetric.BRAKE) else mapped
+        return if (mapped.isEmpty()) setOf(CurveMetric.SPEED, CurveMetric.THROTTLE, CurveMetric.BRAKE, CurveMetric.RPM) else mapped
     }
 
     fun saveSelectedCurves(curves: Set<CurveMetric>) {
         prefs.edit().putStringSet(KEY_SELECTED_CURVES, curves.map { it.id }.toSet()).apply()
-    }
-
-    /** 持久化保存折叠状态 */
-    fun loadCollapsedCurves(): Set<CurveMetric> {
-        val saved = prefs.getStringSet(KEY_COLLAPSED_CURVES, null) ?: return emptySet()
-        return CurveMetric.values().filter { it.id in saved }.toSet()
-    }
-
-    fun saveCollapsedCurves(collapsed: Set<CurveMetric>) {
-        prefs.edit().putStringSet(KEY_COLLAPSED_CURVES, collapsed.map { it.id }.toSet()).apply()
     }
 
     init {
@@ -292,7 +280,6 @@ class TelemetryHistoryStore(context: Context) {
     companion object {
         private const val KEY_RETENTION_DAYS = "retention_days"
         private const val KEY_SELECTED_CURVES = "selected_curves"
-        private const val KEY_COLLAPSED_CURVES = "collapsed_curves"
         private const val MAX_SAMPLES = 25_000
         private const val APPEND_MIN_INTERVAL_MS = 5_000L
         private const val SAVE_INTERVAL_MS = 15_000L

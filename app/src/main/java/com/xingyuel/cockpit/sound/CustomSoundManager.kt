@@ -213,8 +213,8 @@ class CustomSoundManager(context: Context) {
         }
 
     var doorAlertSeconds: Int
-        get() = prefs.getInt("door_alert_seconds", 8).coerceIn(5, 15)
-        set(v) = prefs.edit().putInt("door_alert_seconds", v.coerceIn(5, 15)).apply()
+        get() = prefs.getInt("door_alert_seconds", 8).coerceIn(3, 60)
+        set(v) = prefs.edit().putInt("door_alert_seconds", v.coerceIn(3, 60)).apply()
 
     fun isEventEnabled(event: SoundEvent): Boolean =
         prefs.getBoolean("ev_${event.id}", event.defaultEnabled)

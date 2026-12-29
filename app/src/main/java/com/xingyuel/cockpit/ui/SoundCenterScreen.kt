@@ -15,6 +15,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -65,6 +72,7 @@ fun SoundCenterScreen(
     val ttsReady by soundManager.ttsReady.collectAsState()
     val ttsStatus by soundManager.ttsStatusLabel.collectAsState()
     val tapStyle by UiClickSoundEngine.style.collectAsState()
+    var showDoorDelayPicker by remember { mutableStateOf(false) }
 
     var fileCacheTick by remember { mutableIntStateOf(0) }
     LaunchedEffect(version) {
@@ -214,32 +222,21 @@ fun SoundCenterScreen(
                         Text("▶ 试听通道音量", color = accent, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                     }
 
-                    Row(
+                    Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(12.dp))
-                            .background(bgCard)
-                            .border(1.dp, border, RoundedCornerShape(12.dp))
-                            .padding(horizontal = 8.dp, vertical = 5.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .background(if (showDoorDelayPicker) accent.copy(alpha = 0.20f) else bgCard)
+                            .border(1.dp, if (showDoorDelayPicker) accent else border, RoundedCornerShape(12.dp))
+                            .bubbleClickable { showDoorDelayPicker = !showDoorDelayPicker }
+                            .padding(horizontal = 11.dp, vertical = 7.dp)
                     ) {
-                        Text("门未关 ${doorAlertSec}秒", color = textSecondary, fontSize = 11.sp, fontWeight = FontWeight.Medium)
-                        Box(
-                            modifier = Modifier
-                                .size(22.dp)
-                                .clip(CircleShape)
-                                .background(bgPanel)
-                                .bubbleClickable { onDoorAlertSecChange((doorAlertSec - 1).coerceAtLeast(5)) },
-                            contentAlignment = Alignment.Center
-                        ) { Text("−", color = textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold) }
-                        Box(
-                            modifier = Modifier
-                                .size(22.dp)
-                                .clip(CircleShape)
-                                .background(bgPanel)
-                                .bubbleClickable { onDoorAlertSecChange((doorAlertSec + 1).coerceAtMost(15)) },
-                            contentAlignment = Alignment.Center
-                        ) { Text("+", color = textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold) }
+                        Text(
+                            text = "门未关 ${doorAlertSec}秒 ${if (showDoorDelayPicker) "▴" else "▾"}",
+                            color = if (showDoorDelayPicker) accent else textPrimary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
                     }
 
                     Box(
@@ -255,6 +252,71 @@ fun SoundCenterScreen(
                             color = if (lanRunning) Color(0xFF22C55E) else textSecondary,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+
+                // 车门未关延迟提醒快捷档位 + 丝滑滑块（点击上方胶囊展开，再也不用一下一下点 +1/-1）
+                AnimatedVisibility(
+                    visible = showDoorDelayPicker,
+                    enter = fadeIn(tween(160)) + expandVertically(animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f)),
+                    exit = fadeOut(tween(130)) + shrinkVertically(animationSpec = tween(160))
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(bgCard)
+                            .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("车门未关多久后提醒", color = textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                            Text("${doorAlertSec} 秒", color = accent, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf(3, 5, 8, 10, 15, 30, 60).forEach { sec ->
+                                val active = doorAlertSec == sec
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(30.dp)
+                                        .clip(RoundedCornerShape(9.dp))
+                                        .background(if (active) accent else bgPanel)
+                                        .border(1.dp, if (active) accent else border, RoundedCornerShape(9.dp))
+                                        .bubbleClickable {
+                                            onDoorAlertSecChange(sec)
+                                            CockpitBannerBus.show("车门未关提醒已设为 ${sec} 秒")
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "${sec}s",
+                                        color = if (active) Color.White else textPrimary,
+                                        fontSize = 11.sp,
+                                        fontWeight = if (active) FontWeight.ExtraBold else FontWeight.Medium,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                        Slider(
+                            value = doorAlertSec.toFloat(),
+                            onValueChange = { onDoorAlertSecChange(it.toInt().coerceIn(3, 60)) },
+                            valueRange = 3f..60f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = accent,
+                                activeTrackColor = accent,
+                                inactiveTrackColor = border
+                            )
                         )
                     }
                 }

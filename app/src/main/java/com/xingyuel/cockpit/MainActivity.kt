@@ -210,6 +210,13 @@ private data class UiPalette(
 
 class MainActivity : ComponentActivity() {
 
+    companion object {
+        @Volatile
+        private var crashHandlerInstalled: Boolean = false
+        @Volatile
+        var isDimActiveForCrash: Boolean = false
+    }
+
     private lateinit var bridge: VehicleBridge
     private lateinit var obd2: Obd2Manager
     private lateinit var historyStore: TelemetryHistoryStore
@@ -249,6 +256,15 @@ class MainActivity : ComponentActivity() {
         com.xingyuel.cockpit.sound.UiClickSoundEngine.init(this)
 
         val prefs = getSharedPreferences("xyl_prefs", Context.MODE_PRIVATE)
+        // V15.14.0 启动防黑屏自检：若上次因崩溃或强杀未正常退出投射，自动发送 0 恢复原厂仪表
+        if (prefs.getBoolean("cluster_dirty_exit", false)) {
+            prefs.edit().putBoolean("cluster_dirty_exit", false).apply()
+            runCatching {
+                GeelyDimProjection.setProjection(false, this, 0)
+            }
+        }
+        // V15.14.0 全局崩溃兜底：发生未捕获异常时同步标记并紧急恢复原厂仪表
+        installClusterCrashFailsafe(applicationContext)
         if (prefs.getBoolean("auto_wake_enabled", false)) {
             AutoWakeService.start(this)
         }
@@ -507,6 +523,11 @@ class MainActivity : ComponentActivity() {
             return false
         }
         clusterPresentation = pres
+        isDimActiveForCrash = dimSwitchActive || (displayId == 1 || displayId == 2)
+        getSharedPreferences("xyl_prefs", Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean("cluster_dirty_exit", true)
+            .apply()
         // V14.5.2 移除右上角冗余红色悬浮退出钮：#0/#3 可直接长按画面 3 秒退出，#2 仪表可在投射页内一键关闭
         ProjectionExitOverlay.dismiss(this)
         // V14.6.0 去掉星越L上过大的系统 Toast 弹框；仅在 DIM 切换异常时给出简短提示
@@ -514,6 +535,26 @@ class MainActivity : ComponentActivity() {
             showQuickToast("DIM 未开启，请检查模式")
         }
         return true
+    }
+
+    private fun installClusterCrashFailsafe(appCtx: Context) {
+        if (crashHandlerInstalled) return
+        crashHandlerInstalled = true
+        val prevHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            runCatching {
+                val casting = isDimActiveForCrash || ClusterOverlayConfig.activePresentation?.get() != null
+                if (casting) {
+                    appCtx.getSharedPreferences("xyl_prefs", Context.MODE_PRIVATE)
+                        .edit()
+                        .putBoolean("cluster_dirty_exit", true)
+                        .commit()
+                    GeelyDimProjection.setProjection(false, appCtx, 0)
+                    isDimActiveForCrash = false
+                }
+            }
+            prevHandler?.uncaughtException(thread, throwable)
+        }
     }
 
     private fun stopClusterCast() {
@@ -526,6 +567,11 @@ class MainActivity : ComponentActivity() {
             GeelyDimProjection.setProjection(false, this, 0)
         }
         dimSwitchActive = false
+        isDimActiveForCrash = false
+        getSharedPreferences("xyl_prefs", Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean("cluster_dirty_exit", false)
+            .apply()
     }
 
     override fun onDestroy() {
@@ -3050,6 +3096,13 @@ private fun CockpitApp(
                                         "正在下载：已下载 $dlMb MB"
                                     }
                                 }.onSuccess { apkFile ->
+                                    // V15.14.0 安装前安全退出仪表投射，等待原厂仪表平滑恢复后再执行安装
+                                    val wasCasting = ClusterOverlayConfig.activePresentation?.get() != null || MainActivity.isDimActiveForCrash
+                                    if (wasCasting) {
+                                        updateStatusText = "下载完成，正在安全恢复原厂仪表并准备安装..."
+                                        runCatching { onStopCast() }
+                                        delay(500L)
+                                    }
                                     if (adbConnected) {
                                         updateStatusText = "检测到车机 ADB，正在静默覆盖安装并自动重启..."
                                         val (ok, out) = AutoUpdater.installViaAdb(adbClient, apkFile)

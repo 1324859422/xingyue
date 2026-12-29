@@ -1,15 +1,13 @@
 package com.xingyuel.cockpit.telemetry
 
-import androidx.compose.animation.animateContentSize
-import com.xingyuel.cockpit.ui.LocalCompactLayout
-import com.xingyuel.cockpit.ui.noRippleClickable
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -33,10 +31,13 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.xingyuel.cockpit.ui.LocalCompactLayout
+import com.xingyuel.cockpit.ui.noRippleClickable
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -44,8 +45,7 @@ import java.util.Locale
 import kotlin.math.abs
 
 /**
- * 历史行程分段实体：当两次采样间隔 >= 5 分钟（熄火/停车）时自动切分为独立行程，
- * 让用户在下午也能一键点选今天早晨或前几天的某一次行程完整回看曲线与行程报告。
+ * 历史行程分段实体：两次采样间隔 >= 5 分钟（熄火/停车）时自动切分为独立行程
  */
 private enum class CardRangeMode(val label: String) {
     LIVE("实时"),
@@ -53,6 +53,31 @@ private enum class CardRangeMode(val label: String) {
     DAYS_3("近3天"),
     DAYS_7("近7天")
 }
+
+private enum class CurveGroup(val id: String, val label: String, val accentHex: Long) {
+    POWERTRAIN("powertrain", "动力联动", 0xFF007AFF),
+    TEMP("temp", "车内外温度", 0xFF34C759),
+    STEERING("steering", "方向盘转角", 0xFF00C7BE),
+    COOLANT("coolant", "平均油耗", 0xFFFF9500),
+    TRAFFIC("traffic", "网络流量", 0xFF5856D6)
+}
+
+private val POWERTRAIN_METRICS = listOf(
+    CurveMetric.SPEED,
+    CurveMetric.RPM,
+    CurveMetric.THROTTLE,
+    CurveMetric.BRAKE
+)
+
+private val PEDAL_METRICS = listOf(
+    CurveMetric.THROTTLE,
+    CurveMetric.BRAKE
+)
+
+private val TEMP_METRICS = listOf(
+    CurveMetric.CABIN_TEMP,
+    CurveMetric.OUTDOOR_TEMP
+)
 
 data class HistoryTripSegment(
     val id: String,
@@ -119,10 +144,10 @@ private fun segmentHistoryTrips(
                 maxSpeedKmh = maxSpd
             )
         }
-        .reversed() // 最新行程排在最前面，方便一点即看
+        .reversed()
 }
 
-/** 均匀抽样到最多 maxPoints 个点（保留首尾），确保一整段 30~60 分钟的行程都能完整画在屏上，不再只截最后 60 秒 */
+/** 均匀抽样到最多 maxPoints 个点（保留首尾），完整绘制整趟行程 */
 private fun downsampleForChart(
     list: List<TelemetrySample>,
     maxPoints: Int = 120
@@ -138,10 +163,11 @@ private fun downsampleForChart(
 }
 
 /**
- * V13.4 车辆数据曲线页：
- * - 支持「本回合」实时曲线 与 「留1天 / 留3天 / 留7天」多天历史行程回放
- * - 切到历史模式时，顶部自动按停车熄火间隔分段列出每一次行程（如「今天 08:12~08:38 · 26分」），一键点击完整回看该段曲线与行程报告
- * - 全程自动等距抽样完整绘制，不再只截最后 60 秒
+ * V15.15 精简重排数据曲线页：
+ * - 精简为 5 组核心入口：动力联动、车内外温度、方向盘转角、平均油耗、网络流量
+ * - 动力联动（车速 + 转速 + 油门 + 刹车）支持卡片内一键「合并 4 合 1 / 拆分卡片」
+ * - 拆分后：车速、转速、油门&刹车（共 0~100% 纵轴 + 卡片内油门/刹车开关）
+ * - 车内外温度双线合一（共 °C 纵轴 + 温差提示 + 卡片内车内/车外开关）
  */
 @Composable
 fun TelemetryChartScreen(
@@ -164,11 +190,14 @@ fun TelemetryChartScreen(
     textSecondary: Color,
     accent: Color
 ) {
+    val context = LocalContext.current
+    val uiPrefs = remember(context) {
+        context.getSharedPreferences("xyl_telemetry_prefs", android.content.Context.MODE_PRIVATE)
+    }
+
     val historyTrips = remember(samples) { segmentHistoryTrips(samples) }
-    // null 表示查看「全部历史」；否则为某个历史行程的 id
     var selectedTripId by remember { mutableStateOf<String?>(null) }
 
-    // 首次进入历史模式或当前选中行程被清理时，默认自动选中最近一段历史行程（若有多段）
     LaunchedEffect(showRoundOnly, historyTrips.size) {
         if (!showRoundOnly && historyTrips.isNotEmpty()) {
             if (selectedTripId != null && selectedTripId != "ALL" && historyTrips.none { it.id == selectedTripId }) {
@@ -192,25 +221,35 @@ fun TelemetryChartScreen(
         }
     }
 
-    val visibleSamples = remember(activeRawSamples, showRoundOnly) {
-        if (showRoundOnly) {
-            // 本回合：<= 120 点全量绘制，超过后等距抽样看整趟趋势
-            downsampleForChart(activeRawSamples, 120)
-        } else {
-            downsampleForChart(activeRawSamples, 120)
-        }
+    val visibleSamples = remember(activeRawSamples) {
+        downsampleForChart(activeRawSamples, 120)
     }
 
     val latest = activeRawSamples.lastOrNull()
     val timeFmt = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
     val dateTimeFmt = remember { SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()) }
-    var splitMode by remember { mutableStateOf(true) }
-    var collapsedCurves by remember { mutableStateOf(setOf<CurveMetric>()) }
-    // 每张卡片底部独立的「实时 / 近3天 / 近7天」快捷切换
-    var cardRangeOverrides by remember { mutableStateOf<Map<CurveMetric, CardRangeMode>>(emptyMap()) }
+    val isCompact = LocalCompactLayout.current
+
+    // 动力联动 4 合 1 合并 / 拆分状态（默认合并，一点切换）
+    var powertrainMerged by remember {
+        mutableStateOf(uiPrefs.getBoolean("powertrain_merged", true))
+    }
+    // 4 合 1 卡片内部的子曲线显示开关
+    var showSpeedLine by remember { mutableStateOf(true) }
+    var showRpmLine by remember { mutableStateOf(true) }
+    var showThrottleLine by remember { mutableStateOf(true) }
+    var showBrakeLine by remember { mutableStateOf(true) }
+    // 车内外温度卡片内部的子曲线开关
+    var showCabinTempLine by remember { mutableStateOf(true) }
+    var showOutdoorTempLine by remember { mutableStateOf(true) }
+    // 卡片折叠状态 & 独立时间范围
+    var collapsedKeys by remember { mutableStateOf(setOf<String>()) }
+    var cardRangeOverrides by remember { mutableStateOf<Map<String, CardRangeMode>>(emptyMap()) }
+
     LaunchedEffect(showRoundOnly, retentionDays, selectedTripId) {
         cardRangeOverrides = emptyMap()
     }
+
     val defaultCardMode = when {
         showRoundOnly -> CardRangeMode.LIVE
         retentionDays <= 1 -> CardRangeMode.DAYS_1
@@ -218,13 +257,61 @@ fun TelemetryChartScreen(
         else -> CardRangeMode.DAYS_3
     }
 
-    val timeSpanLabel = remember(activeRawSamples, showRoundOnly) {
-        if (activeRawSamples.size < 2) ""
-        else {
-            val s = activeRawSamples.first().ts
-            val e = activeRawSamples.last().ts
-            if (showRoundOnly) "${timeFmt.format(Date(s))} ~ ${timeFmt.format(Date(e))}"
-            else "${dateTimeFmt.format(Date(s))} ~ ${timeFmt.format(Date(e))}"
+    fun resolveCardSamples(key: String): Pair<CardRangeMode, List<TelemetrySample>> {
+        val overrideMode = cardRangeOverrides[key]
+        val activeMode = overrideMode ?: defaultCardMode
+        val raw = when (overrideMode) {
+            null -> activeRawSamples
+            CardRangeMode.LIVE -> roundSamples
+            CardRangeMode.DAYS_1 -> samples.filter { it.ts >= System.currentTimeMillis() - 1L * 86_400_000L }
+            CardRangeMode.DAYS_3 -> samples.filter { it.ts >= System.currentTimeMillis() - 3L * 86_400_000L }
+            CardRangeMode.DAYS_7 -> samples.filter { it.ts >= System.currentTimeMillis() - 7L * 86_400_000L }
+        }
+        return activeMode to downsampleForChart(raw, 120)
+    }
+
+    fun setPowertrainMergedPersist(merged: Boolean) {
+        powertrainMerged = merged
+        uiPrefs.edit().putBoolean("powertrain_merged", merged).apply()
+    }
+
+    // 组级显示状态（复用已有 selectedCurves 持久化，无需改动 MainActivity）
+    val showPowertrainGroup = POWERTRAIN_METRICS.any { it in selectedCurves }
+    val showTempGroup = TEMP_METRICS.any { it in selectedCurves }
+    val showSteeringGroup = CurveMetric.STEERING in selectedCurves
+    val showCoolantGroup = CurveMetric.COOLANT in selectedCurves
+    val showTrafficGroup = CurveMetric.TRAFFIC in selectedCurves
+
+    fun isGroupSelected(group: CurveGroup): Boolean = when (group) {
+        CurveGroup.POWERTRAIN -> showPowertrainGroup
+        CurveGroup.TEMP -> showTempGroup
+        CurveGroup.STEERING -> showSteeringGroup
+        CurveGroup.COOLANT -> showCoolantGroup
+        CurveGroup.TRAFFIC -> showTrafficGroup
+    }
+
+    fun toggleGroup(group: CurveGroup) {
+        val active = isGroupSelected(group)
+        val enabledGroupCount = CurveGroup.values().count { isGroupSelected(it) }
+        if (active && enabledGroupCount <= 1) return
+        when (group) {
+            CurveGroup.POWERTRAIN -> {
+                if (active) {
+                    POWERTRAIN_METRICS.filter { it in selectedCurves }.forEach { onToggleCurve(it) }
+                } else {
+                    POWERTRAIN_METRICS.filter { it !in selectedCurves }.forEach { onToggleCurve(it) }
+                }
+            }
+            CurveGroup.TEMP -> {
+                if (active) {
+                    TEMP_METRICS.filter { it in selectedCurves }.forEach { onToggleCurve(it) }
+                } else {
+                    TEMP_METRICS.filter { it !in selectedCurves }.forEach { onToggleCurve(it) }
+                }
+            }
+            CurveGroup.STEERING -> onToggleCurve(CurveMetric.STEERING)
+            CurveGroup.COOLANT -> onToggleCurve(CurveMetric.COOLANT)
+            CurveGroup.TRAFFIC -> onToggleCurve(CurveMetric.TRAFFIC)
         }
     }
 
@@ -238,7 +325,7 @@ fun TelemetryChartScreen(
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // 顶栏：标题与控制栏分两行紧凑排布，绝不挤压右侧「该段报告 / 清空」按钮，并随页面整体上滑
+        // 顶栏
         Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -246,7 +333,7 @@ fun TelemetryChartScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    if (showRoundOnly) "车辆数据曲线（点卡片标题可折叠）"
+                    if (showRoundOnly) "车辆数据曲线"
                     else if (selectedTrip != null) "历史回放 · ${selectedTrip.detailLabel}"
                     else "历史曲线 · 近 ${retentionDays} 天全部行程",
                     color = textPrimary,
@@ -257,11 +344,8 @@ fun TelemetryChartScreen(
                     modifier = Modifier.weight(1f)
                 )
                 Text(
-                    if (showRoundOnly) {
-                        "本回合 ${roundSamples.size} 条"
-                    } else {
-                        "历史 ${samples.size} 点 · ${historyTrips.size} 段 · ${storageKb}KB"
-                    },
+                    if (showRoundOnly) "本回合 ${roundSamples.size} 条"
+                    else "历史 ${samples.size} 点 · ${historyTrips.size} 段 · ${storageKb}KB",
                     color = textSecondary,
                     fontSize = 10.sp,
                     maxLines = 1
@@ -272,43 +356,21 @@ fun TelemetryChartScreen(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(if (splitMode) accent else bgCard)
-                        .border(1.dp, if (splitMode) accent else border, RoundedCornerShape(50))
-                        .clickable { splitMode = true }
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
-                ) {
-                    Text("分图小卡", color = if (splitMode) Color.White else textPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                }
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(if (!splitMode) accent else bgCard)
-                        .border(1.dp, if (!splitMode) accent else border, RoundedCornerShape(50))
-                        .clickable { splitMode = false }
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
-                ) {
-                    Text("叠加对比", color = if (!splitMode) Color.White else textPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                }
-                if (splitMode && selectedCurves.isNotEmpty()) {
-                    val allCollapsed = selectedCurves.all { it in collapsedCurves }
+                // 一键合并/拆分 动力联动 4 合 1
+                if (showPowertrainGroup) {
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
-                            .background(bgCard)
-                            .border(1.dp, border, RoundedCornerShape(50))
-                            .clickable {
-                                collapsedCurves = if (allCollapsed) emptySet() else selectedCurves
-                            }
-                            .padding(horizontal = 9.dp, vertical = 4.dp)
+                            .background(if (powertrainMerged) accent else bgCard)
+                            .border(1.dp, if (powertrainMerged) accent else border, RoundedCornerShape(50))
+                            .clickable { setPowertrainMergedPersist(!powertrainMerged) }
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
                     ) {
                         Text(
-                            if (allCollapsed) "全部展开" else "全部折叠",
-                            color = textPrimary,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.SemiBold
+                            if (powertrainMerged) "4合1对比中 · 点此拆分" else "拆分中 · 点此4合1",
+                            color = if (powertrainMerged) Color.White else textPrimary,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold
                         )
                     }
                 }
@@ -377,7 +439,7 @@ fun TelemetryChartScreen(
             }
         }
 
-        // ===== 历史行程分段点选条（切到 留1天 / 留3天 / 留7天 时展示，方便直接点选早晨或前几天的行程） =====
+        // 历史行程分段点选条
         if (!showRoundOnly) {
             Row(
                 modifier = Modifier
@@ -398,7 +460,7 @@ fun TelemetryChartScreen(
                 )
                 if (historyTrips.isEmpty()) {
                     Text(
-                        "暂无历史记录（行车过程中每 5 秒自动存档，熄火停车超过 5 分钟自动分为独立一段）",
+                        "暂无历史记录（行车每 5 秒自动存档，熄火超过 5 分钟自动分段）",
                         color = textSecondary,
                         fontSize = 10.5.sp
                     )
@@ -441,28 +503,34 @@ fun TelemetryChartScreen(
             }
         }
 
-        // 指标勾选胶囊条
+        // 精简后的 5 组胶囊选择条
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            CurveMetric.values().forEach { metric ->
-                val active = metric in selectedCurves
-                val c = Color(metric.colorHex)
-                val valStr = latest?.let { formatMetricValue(metric, it.valueOf(metric)) } ?: "--"
+            CurveGroup.values().forEach { group ->
+                val active = isGroupSelected(group)
+                val c = Color(group.accentHex)
+                val badge = when (group) {
+                    CurveGroup.POWERTRAIN -> latest?.let { "${it.speedKmh.toInt()}km/h" } ?: ""
+                    CurveGroup.TEMP -> latest?.let { "${String.format(Locale.US, "%.0f", it.cabinTempC)}°/${String.format(Locale.US, "%.0f", it.outdoorTempC)}°" } ?: ""
+                    CurveGroup.STEERING -> latest?.let { "${it.steeringDeg.toInt()}°" } ?: ""
+                    CurveGroup.COOLANT -> latest?.let { "${String.format(Locale.US, "%.1f", it.coolantC)}L" } ?: ""
+                    CurveGroup.TRAFFIC -> latest?.let { "${it.trafficKbps.toInt()}KB/s" } ?: ""
+                }
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
                         .background(if (active) c.copy(alpha = 0.16f) else bgCard)
                         .border(1.2.dp, if (active) c else border, RoundedCornerShape(50))
-                        .clickable { onToggleCurve(metric) }
+                        .clickable { toggleGroup(group) }
                         .padding(horizontal = 10.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(if (active) c else textSecondary.copy(alpha = 0.35f)))
                     Text(
-                        "${metric.label} $valStr${metric.unit}",
+                        if (badge.isNotEmpty()) "${group.label} $badge" else group.label,
                         color = if (active) c else textSecondary,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold
@@ -489,183 +557,652 @@ fun TelemetryChartScreen(
                     fontSize = 12.sp
                 )
             }
-        } else if (selectedCurves.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(220.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(bgCard)
-                    .border(1.dp, border, RoundedCornerShape(14.dp)),
-                contentAlignment = Alignment.Center
-            ) {
-                Text("请先在上方点击勾选至少 1 项要查看的数据曲线", color = textSecondary, fontSize = 12.sp)
-            }
-        } else if (splitMode) {
-            val isCompact = LocalCompactLayout.current
-            val activeList = CurveMetric.values().filter { it in selectedCurves }
-            val renderMetricCard: @Composable (CurveMetric) -> Unit = { metric ->
-                val isCollapsed = metric in collapsedCurves
-                val overrideMode = cardRangeOverrides[metric]
-                val activeMode = overrideMode ?: defaultCardMode
-                val cardRaw = when (overrideMode) {
-                    null -> activeRawSamples
-                    CardRangeMode.LIVE -> roundSamples
-                    CardRangeMode.DAYS_1 -> {
-                        val cutoff = System.currentTimeMillis() - 1L * 86_400_000L
-                        samples.filter { it.ts >= cutoff }
-                    }
-                    CardRangeMode.DAYS_3 -> {
-                        val cutoff = System.currentTimeMillis() - 3L * 86_400_000L
-                        samples.filter { it.ts >= cutoff }
-                    }
-                    CardRangeMode.DAYS_7 -> {
-                        val cutoff = System.currentTimeMillis() - 7L * 86_400_000L
-                        samples.filter { it.ts >= cutoff }
-                    }
-                }
-                val cardVisible = downsampleForChart(cardRaw, 120)
-                SingleMetricSparkCard(
-                    metric = metric,
-                    samples = cardVisible,
-                    activeRangeMode = activeMode,
-                    onSelectRangeMode = { mode ->
-                        cardRangeOverrides = cardRangeOverrides + (metric to mode)
-                    },
-                    collapsed = isCollapsed,
-                    onToggleCollapse = {
-                        collapsedCurves = if (isCollapsed) collapsedCurves - metric else collapsedCurves + metric
-                    },
-                    bgCard = bgCard,
-                    border = border,
-                    textPrimary = textPrimary,
-                    textSecondary = textSecondary,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-            if (isCompact) {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    activeList.forEach { metric -> renderMetricCard(metric) }
-                }
-            } else {
-                // ===== 分图独立双列瀑布流（折叠任意卡片，下方卡片立即无缝顶上去，绝不留空！） =====
-                val leftMetrics = activeList.filterIndexed { idx, _ -> idx % 2 == 0 }
-                val rightMetrics = activeList.filterIndexed { idx, _ -> idx % 2 == 1 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.Top
-                ) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        leftMetrics.forEach { metric -> renderMetricCard(metric) }
-                    }
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        rightMetrics.forEach { metric -> renderMetricCard(metric) }
-                    }
-                }
-            }
         } else {
-            // ===== 叠加对比模式（每条曲线独立归一化 + 车机安全折线 + 完整数值刻度） =====
-            val activeList = CurveMetric.values().filter { it in selectedCurves }
-            val primaryMetric = activeList.first()
-            val primaryVals = visibleSamples.map { it.valueOf(primaryMetric) }
-            val (pMin, pMax) = friendlyRange(primaryMetric, primaryVals)
-            val pMid = (pMin + pMax) * 0.5f
-
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(330.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(bgCard)
-                    .border(1.dp, border, RoundedCornerShape(14.dp))
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    activeList.forEach { metric ->
-                        val vals = visibleSamples.map { it.valueOf(metric) }
-                        val c = Color(metric.colorHex)
-                        val cur = vals.lastOrNull() ?: 0f
-                        val status = metricStatusTag(metric, cur)
-                        Text(
-                            text = "● ${metric.label} ${formatMetricValue(metric, cur)}${metric.unit} ($status)",
-                            color = c,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
+            // ===== 1. 动力联动区（车速 / 转速 / 油门 / 刹车：一键 4合1 叠加 ↔ 拆分） =====
+            if (showPowertrainGroup) {
+                if (powertrainMerged) {
+                    val (mode, cardSamples) = resolveCardSamples("powertrain_merged")
+                    val activeMetrics = buildList {
+                        if (showSpeedLine) add(CurveMetric.SPEED)
+                        if (showRpmLine) add(CurveMetric.RPM)
+                        if (showThrottleLine) add(CurveMetric.THROTTLE)
+                        if (showBrakeLine) add(CurveMetric.BRAKE)
+                    }
+                    PowertrainMergedCard(
+                        samples = cardSamples,
+                        activeMetrics = activeMetrics,
+                        showSpeed = showSpeedLine,
+                        showRpm = showRpmLine,
+                        showThrottle = showThrottleLine,
+                        showBrake = showBrakeLine,
+                        onToggleSpeed = {
+                            if (!showSpeedLine || activeMetrics.size > 1) showSpeedLine = !showSpeedLine
+                        },
+                        onToggleRpm = {
+                            if (!showRpmLine || activeMetrics.size > 1) showRpmLine = !showRpmLine
+                        },
+                        onToggleThrottle = {
+                            if (!showThrottleLine || activeMetrics.size > 1) showThrottleLine = !showThrottleLine
+                        },
+                        onToggleBrake = {
+                            if (!showBrakeLine || activeMetrics.size > 1) showBrakeLine = !showBrakeLine
+                        },
+                        onSplit = { setPowertrainMergedPersist(false) },
+                        activeRangeMode = mode,
+                        onSelectRangeMode = { cardRangeOverrides = cardRangeOverrides + ("powertrain_merged" to it) },
+                        timeFmt = timeFmt,
+                        dateTimeFmt = dateTimeFmt,
+                        showRoundOnly = showRoundOnly,
+                        chartHeightDp = if (isCompact) 180 else 210,
+                        bgCard = bgCard,
+                        border = border,
+                        textPrimary = textPrimary,
+                        textSecondary = textSecondary,
+                        accent = accent
+                    )
+                } else {
+                    // 拆分模式：油门&刹车双线合一（0~100%共轴） + 车速 + 转速
+                    val pedalCard: @Composable () -> Unit = {
+                        val (mode, cardSamples) = resolveCardSamples("pedals")
+                        DualMetricCard(
+                            cardTitle = "油门 & 刹车",
+                            subtitleBadge = "0~100% 共轴",
+                            actionLabel = "合并 4 合 1",
+                            onAction = { setPowertrainMergedPersist(true) },
+                            firstMetric = CurveMetric.THROTTLE,
+                            secondMetric = CurveMetric.BRAKE,
+                            showFirst = showThrottleLine,
+                            showSecond = showBrakeLine,
+                            onToggleFirst = {
+                                if (!showThrottleLine || showBrakeLine) showThrottleLine = !showThrottleLine
+                            },
+                            onToggleSecond = {
+                                if (!showBrakeLine || showThrottleLine) showBrakeLine = !showBrakeLine
+                            },
+                            fixedRange = 0f to 100f,
+                            samples = cardSamples,
+                            activeRangeMode = mode,
+                            onSelectRangeMode = { cardRangeOverrides = cardRangeOverrides + ("pedals" to it) },
+                            collapsed = "pedals" in collapsedKeys,
+                            onToggleCollapse = {
+                                collapsedKeys = if ("pedals" in collapsedKeys) collapsedKeys - "pedals" else collapsedKeys + "pedals"
+                            },
+                            bgCard = bgCard,
+                            border = border,
+                            textPrimary = textPrimary,
+                            textSecondary = textSecondary,
+                            accent = accent
                         )
                     }
+                    val speedCard: @Composable () -> Unit = {
+                        val (mode, cardSamples) = resolveCardSamples("speed")
+                        SingleMetricSparkCard(
+                            metric = CurveMetric.SPEED,
+                            samples = cardSamples,
+                            activeRangeMode = mode,
+                            onSelectRangeMode = { cardRangeOverrides = cardRangeOverrides + ("speed" to it) },
+                            collapsed = "speed" in collapsedKeys,
+                            onToggleCollapse = {
+                                collapsedKeys = if ("speed" in collapsedKeys) collapsedKeys - "speed" else collapsedKeys + "speed"
+                            },
+                            actionLabel = "合并 4 合 1",
+                            onAction = { setPowertrainMergedPersist(true) },
+                            bgCard = bgCard,
+                            border = border,
+                            textPrimary = textPrimary,
+                            textSecondary = textSecondary,
+                            accent = accent,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    val rpmCard: @Composable () -> Unit = {
+                        val (mode, cardSamples) = resolveCardSamples("rpm")
+                        SingleMetricSparkCard(
+                            metric = CurveMetric.RPM,
+                            samples = cardSamples,
+                            activeRangeMode = mode,
+                            onSelectRangeMode = { cardRangeOverrides = cardRangeOverrides + ("rpm" to it) },
+                            collapsed = "rpm" in collapsedKeys,
+                            onToggleCollapse = {
+                                collapsedKeys = if ("rpm" in collapsedKeys) collapsedKeys - "rpm" else collapsedKeys + "rpm"
+                            },
+                            actionLabel = "合并 4 合 1",
+                            onAction = { setPowertrainMergedPersist(true) },
+                            bgCard = bgCard,
+                            border = border,
+                            textPrimary = textPrimary,
+                            textSecondary = textSecondary,
+                            accent = accent,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    if (isCompact) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            pedalCard()
+                            speedCard()
+                            rpmCard()
+                        }
+                    } else {
+                        pedalCard()
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            Box(modifier = Modifier.weight(1f)) { speedCard() }
+                            Box(modifier = Modifier.weight(1f)) { rpmCard() }
+                        }
+                    }
+                }
+            }
+
+            // ===== 2. 辅助卡片区（车内外温度双线合一 + 方向盘 / 油耗 / 流量） =====
+            val auxCards = mutableListOf<@Composable () -> Unit>()
+            if (showTempGroup) {
+                auxCards += {
+                    val (mode, cardSamples) = resolveCardSamples("temp_dual")
+                    val deltaText = cardSamples.lastOrNull()?.let {
+                        val diff = abs(it.cabinTempC - it.outdoorTempC)
+                        "温差 ${String.format(Locale.US, "%.1f", diff)}°C"
+                    } ?: "°C 共轴"
+                    DualMetricCard(
+                        cardTitle = "车内外温度",
+                        subtitleBadge = deltaText,
+                        actionLabel = null,
+                        onAction = null,
+                        firstMetric = CurveMetric.CABIN_TEMP,
+                        secondMetric = CurveMetric.OUTDOOR_TEMP,
+                        showFirst = showCabinTempLine,
+                        showSecond = showOutdoorTempLine,
+                        onToggleFirst = {
+                            if (!showCabinTempLine || showOutdoorTempLine) showCabinTempLine = !showCabinTempLine
+                        },
+                        onToggleSecond = {
+                            if (!showOutdoorTempLine || showCabinTempLine) showOutdoorTempLine = !showOutdoorTempLine
+                        },
+                        fixedRange = null,
+                        samples = cardSamples,
+                        activeRangeMode = mode,
+                        onSelectRangeMode = { cardRangeOverrides = cardRangeOverrides + ("temp_dual" to it) },
+                        collapsed = "temp_dual" in collapsedKeys,
+                        onToggleCollapse = {
+                            collapsedKeys = if ("temp_dual" in collapsedKeys) collapsedKeys - "temp_dual" else collapsedKeys + "temp_dual"
+                        },
+                        bgCard = bgCard,
+                        border = border,
+                        textPrimary = textPrimary,
+                        textSecondary = textSecondary,
+                        accent = accent
+                    )
+                }
+            }
+            if (showSteeringGroup) {
+                auxCards += {
+                    val (mode, cardSamples) = resolveCardSamples("steering")
+                    SingleMetricSparkCard(
+                        metric = CurveMetric.STEERING,
+                        samples = cardSamples,
+                        activeRangeMode = mode,
+                        onSelectRangeMode = { cardRangeOverrides = cardRangeOverrides + ("steering" to it) },
+                        collapsed = "steering" in collapsedKeys,
+                        onToggleCollapse = {
+                            collapsedKeys = if ("steering" in collapsedKeys) collapsedKeys - "steering" else collapsedKeys + "steering"
+                        },
+                        bgCard = bgCard,
+                        border = border,
+                        textPrimary = textPrimary,
+                        textSecondary = textSecondary,
+                        accent = accent,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+            if (showCoolantGroup) {
+                auxCards += {
+                    val (mode, cardSamples) = resolveCardSamples("coolant")
+                    SingleMetricSparkCard(
+                        metric = CurveMetric.COOLANT,
+                        samples = cardSamples,
+                        activeRangeMode = mode,
+                        onSelectRangeMode = { cardRangeOverrides = cardRangeOverrides + ("coolant" to it) },
+                        collapsed = "coolant" in collapsedKeys,
+                        onToggleCollapse = {
+                            collapsedKeys = if ("coolant" in collapsedKeys) collapsedKeys - "coolant" else collapsedKeys + "coolant"
+                        },
+                        bgCard = bgCard,
+                        border = border,
+                        textPrimary = textPrimary,
+                        textSecondary = textSecondary,
+                        accent = accent,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+            if (showTrafficGroup) {
+                auxCards += {
+                    val (mode, cardSamples) = resolveCardSamples("traffic")
+                    SingleMetricSparkCard(
+                        metric = CurveMetric.TRAFFIC,
+                        samples = cardSamples,
+                        activeRangeMode = mode,
+                        onSelectRangeMode = { cardRangeOverrides = cardRangeOverrides + ("traffic" to it) },
+                        collapsed = "traffic" in collapsedKeys,
+                        onToggleCollapse = {
+                            collapsedKeys = if ("traffic" in collapsedKeys) collapsedKeys - "traffic" else collapsedKeys + "traffic"
+                        },
+                        bgCard = bgCard,
+                        border = border,
+                        textPrimary = textPrimary,
+                        textSecondary = textSecondary,
+                        accent = accent,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+
+            if (auxCards.isNotEmpty()) {
+                if (isCompact) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        auxCards.forEach { it() }
+                    }
+                } else {
+                    val left = auxCards.filterIndexed { i, _ -> i % 2 == 0 }
+                    val right = auxCards.filterIndexed { i, _ -> i % 2 == 1 }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            left.forEach { it() }
+                        }
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            right.forEach { it() }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 动力联动 4 合 1 叠加对比大图：
+ * - 同时绘制 车速 / 转速 / 油门 / 刹车（各自归一化到直观区间），一眼看清联动关系
+ * - 标题下方内置 4 颗开关胶囊，点一下即可单独显隐某条曲线
+ * - 右上角「拆分卡片」一键拆回 车速 / 转速 / 油门&刹车 三张卡片
+ */
+@Composable
+private fun PowertrainMergedCard(
+    samples: List<TelemetrySample>,
+    activeMetrics: List<CurveMetric>,
+    showSpeed: Boolean,
+    showRpm: Boolean,
+    showThrottle: Boolean,
+    showBrake: Boolean,
+    onToggleSpeed: () -> Unit,
+    onToggleRpm: () -> Unit,
+    onToggleThrottle: () -> Unit,
+    onToggleBrake: () -> Unit,
+    onSplit: () -> Unit,
+    activeRangeMode: CardRangeMode,
+    onSelectRangeMode: (CardRangeMode) -> Unit,
+    timeFmt: SimpleDateFormat,
+    dateTimeFmt: SimpleDateFormat,
+    showRoundOnly: Boolean,
+    chartHeightDp: Int,
+    bgCard: Color,
+    border: Color,
+    textPrimary: Color,
+    textSecondary: Color,
+    accent: Color
+) {
+    val latest = samples.lastOrNull()
+    val primaryMetric = activeMetrics.firstOrNull() ?: CurveMetric.SPEED
+    val primaryVals = samples.map { it.valueOf(primaryMetric) }
+    val (pMin, pMax) = friendlyRange(primaryMetric, primaryVals)
+    val pMid = (pMin + pMax) * 0.5f
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .animateContentSize()
+            .clip(RoundedCornerShape(16.dp))
+            .background(bgCard)
+            .border(1.dp, accent.copy(alpha = 0.38f), RoundedCornerShape(16.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        // 标题行 + 一键拆分按钮
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(accent))
+                Text("动力联动 · 4 合 1", color = textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(accent.copy(alpha = 0.14f))
+                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                ) {
+                    Text("叠加对比", color = accent, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(accent.copy(alpha = 0.14f))
+                    .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(50))
+                    .clickable { onSplit() }
+                    .padding(horizontal = 9.dp, vertical = 3.dp)
+            ) {
+                Text("拆分卡片", color = accent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+
+        // 内置 4 颗子曲线开关胶囊（直接点显隐，带实时读数）
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            LegendTogglePill(
+                label = "车速",
+                valueText = latest?.let { "${it.speedKmh.toInt()} km/h" } ?: "--",
+                color = Color(CurveMetric.SPEED.colorHex),
+                checked = showSpeed,
+                border = border,
+                textSecondary = textSecondary,
+                onClick = onToggleSpeed
+            )
+            LegendTogglePill(
+                label = "转速",
+                valueText = latest?.let { "${it.rpm.toInt()} RPM" } ?: "--",
+                color = Color(CurveMetric.RPM.colorHex),
+                checked = showRpm,
+                border = border,
+                textSecondary = textSecondary,
+                onClick = onToggleRpm
+            )
+            LegendTogglePill(
+                label = "油门",
+                valueText = latest?.let { "${it.throttlePercent.toInt()}%" } ?: "--",
+                color = Color(CurveMetric.THROTTLE.colorHex),
+                checked = showThrottle,
+                border = border,
+                textSecondary = textSecondary,
+                onClick = onToggleThrottle
+            )
+            LegendTogglePill(
+                label = "刹车",
+                valueText = latest?.let { "${it.brakePercent.toInt()}%" } ?: "--",
+                color = Color(CurveMetric.BRAKE.colorHex),
+                checked = showBrake,
+                border = border,
+                textSecondary = textSecondary,
+                onClick = onToggleBrake
+            )
+        }
+
+        // 叠加主曲线画布
+        Row(
+            modifier = Modifier.fillMaxWidth().height(chartHeightDp.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(
+                modifier = Modifier.fillMaxHeight().padding(end = 6.dp, top = 4.dp, bottom = 4.dp),
+                verticalArrangement = Arrangement.SpaceBetween,
+                horizontalAlignment = Alignment.End
+            ) {
+                Text("${formatMetricValue(primaryMetric, pMax)}${primaryMetric.unit}", color = Color(primaryMetric.colorHex), fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                Text("${formatMetricValue(primaryMetric, pMid)}${primaryMetric.unit}", color = textSecondary, fontSize = 9.sp)
+                Text("${formatMetricValue(primaryMetric, pMin)}${primaryMetric.unit}", color = textSecondary, fontSize = 9.sp)
+            }
+            Canvas(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                val w = size.width
+                val h = size.height
+                if (w <= 4f || h <= 4f || samples.size < 2) return@Canvas
+                val padV = 10f
+                val plotH = (h - padV * 2).coerceAtLeast(10f)
+                val dash = PathEffect.dashPathEffect(floatArrayOf(8f, 8f), 0f)
+                for (i in 0..2) {
+                    val y = padV + plotH * (i / 2f)
+                    drawLine(border.copy(alpha = 0.65f), Offset(0f, y), Offset(w, y), 1.2f, pathEffect = dash)
+                }
+                val stepX = w / (samples.size - 1)
+                activeMetrics.forEach { metric ->
+                    val c = Color(metric.colorHex)
+                    val vals = samples.map { it.valueOf(metric) }
+                    val (dMin, dMax) = friendlyRange(metric, vals)
+                    val span = (dMax - dMin).coerceAtLeast(1f)
+                    val pts = vals.mapIndexed { idx, v ->
+                        val norm = ((v - dMin) / span).coerceIn(0f, 1f)
+                        Offset(idx * stepX, padV + plotH * (1f - norm))
+                    }
+                    if (pts.size >= 2) {
+                        val linePath = buildSafePolylinePath(pts)
+                        if (activeMetrics.size == 1) {
+                            val fillPath = Path().apply {
+                                addPath(linePath)
+                                lineTo(pts.last().x, padV + plotH)
+                                lineTo(pts.first().x, padV + plotH)
+                                close()
+                            }
+                            drawPath(
+                                path = fillPath,
+                                brush = Brush.verticalGradient(
+                                    listOf(c.copy(alpha = 0.24f), c.copy(alpha = 0.02f)),
+                                    startY = padV,
+                                    endY = padV + plotH
+                                )
+                            )
+                        }
+                        drawPath(
+                            path = linePath,
+                            color = c,
+                            style = Stroke(width = 3.5f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                        )
+                        drawCircle(c.copy(alpha = 0.25f), radius = 8.5f, center = pts.last())
+                        drawCircle(c, radius = 4.4f, center = pts.last())
+                    }
+                }
+            }
+        }
+
+        // 底部时间轴 + 独立时段切换
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                if (samples.size < 2) "暂无该时段记录"
+                else {
+                    val startLabel = if (showRoundOnly) timeFmt.format(Date(samples.first().ts)) else dateTimeFmt.format(Date(samples.first().ts))
+                    val endLabel = timeFmt.format(Date(samples.last().ts))
+                    "$startLabel ~ $endLabel · 主轴${primaryMetric.label}"
+                },
+                color = textSecondary,
+                fontSize = 9.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            RangeChipRow(
+                activeRangeMode = activeRangeMode,
+                onSelectRangeMode = onSelectRangeMode,
+                accentColor = accent,
+                border = border,
+                textSecondary = textSecondary
+            )
+        }
+    }
+}
+
+/**
+ * 双线共轴卡片（用于「油门 & 刹车 0~100%」和「车内外温度 °C」）：
+ * - 两条曲线共享同一个真实纵轴，变化对比最直观
+ * - 卡片内自带两条曲线的显隐开关胶囊
+ */
+@Composable
+private fun DualMetricCard(
+    cardTitle: String,
+    subtitleBadge: String,
+    actionLabel: String?,
+    onAction: (() -> Unit)?,
+    firstMetric: CurveMetric,
+    secondMetric: CurveMetric,
+    showFirst: Boolean,
+    showSecond: Boolean,
+    onToggleFirst: () -> Unit,
+    onToggleSecond: () -> Unit,
+    fixedRange: Pair<Float, Float>?,
+    samples: List<TelemetrySample>,
+    activeRangeMode: CardRangeMode,
+    onSelectRangeMode: (CardRangeMode) -> Unit,
+    collapsed: Boolean,
+    onToggleCollapse: () -> Unit,
+    bgCard: Color,
+    border: Color,
+    textPrimary: Color,
+    textSecondary: Color,
+    accent: Color
+) {
+    val c1 = Color(firstMetric.colorHex)
+    val c2 = Color(secondMetric.colorHex)
+    val vals1 = samples.map { it.valueOf(firstMetric) }
+    val vals2 = samples.map { it.valueOf(secondMetric) }
+    val latest1 = vals1.lastOrNull() ?: 0f
+    val latest2 = vals2.lastOrNull() ?: 0f
+
+    val (dynMin, dynMax) = fixedRange ?: run {
+        val combined = buildList {
+            if (showFirst) addAll(vals1)
+            if (showSecond) addAll(vals2)
+        }
+        val lo = combined.minOrNull() ?: minOf(firstMetric.minVal, secondMetric.minVal)
+        val hi = combined.maxOrNull() ?: maxOf(firstMetric.maxVal, secondMetric.maxVal)
+        val pad = maxOf(3f, (hi - lo) * 0.18f)
+        (lo - pad) to (hi + pad)
+    }
+    val dynMid = (dynMin + dynMax) * 0.5f
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .animateContentSize()
+            .clip(RoundedCornerShape(14.dp))
+            .background(bgCard)
+            .border(1.dp, c1.copy(alpha = if (collapsed) 0.22f else 0.35f), RoundedCornerShape(14.dp))
+            .padding(horizontal = 10.dp, vertical = if (collapsed) 9.dp else 10.dp),
+        verticalArrangement = Arrangement.spacedBy(if (collapsed) 0.dp else 6.dp)
+    ) {
+        // 标题行
+        Row(
+            modifier = Modifier.fillMaxWidth().noRippleClickable { onToggleCollapse() },
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(c1))
+                Text(cardTitle, color = textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(c1.copy(alpha = 0.14f))
+                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                ) {
+                    Text(subtitleBadge, color = c1, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (actionLabel != null && onAction != null) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(accent.copy(alpha = 0.14f))
+                            .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(50))
+                            .clickable { onAction() }
+                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text(actionLabel, color = accent, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+                Text(if (collapsed) "▾" else "▴", color = textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+
+        AnimatedVisibility(
+            visible = !collapsed,
+            enter = expandVertically(tween(260, easing = FastOutSlowInEasing)) + fadeIn(tween(220)),
+            exit = shrinkVertically(tween(240, easing = FastOutSlowInEasing)) + fadeOut(tween(180))
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                // 内置两条曲线开关胶囊
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    LegendTogglePill(
+                        label = firstMetric.label,
+                        valueText = "${formatMetricValue(firstMetric, latest1)}${firstMetric.unit}",
+                        color = c1,
+                        checked = showFirst,
+                        border = border,
+                        textSecondary = textSecondary,
+                        onClick = onToggleFirst
+                    )
+                    LegendTogglePill(
+                        label = secondMetric.label,
+                        valueText = "${formatMetricValue(secondMetric, latest2)}${secondMetric.unit}",
+                        color = c2,
+                        checked = showSecond,
+                        border = border,
+                        textSecondary = textSecondary,
+                        onClick = onToggleSecond
+                    )
                 }
 
+                // 共轴双线画布
                 Row(
-                    modifier = Modifier.fillMaxWidth().weight(1f).heightIn(min = 160.dp),
+                    modifier = Modifier.fillMaxWidth().height(112.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(
-                        modifier = Modifier.fillMaxHeight().padding(end = 6.dp, top = 4.dp, bottom = 4.dp),
+                        modifier = Modifier.fillMaxHeight().padding(end = 6.dp, top = 2.dp, bottom = 2.dp),
                         verticalArrangement = Arrangement.SpaceBetween,
                         horizontalAlignment = Alignment.End
                     ) {
-                        Text(
-                            "${formatMetricValue(primaryMetric, pMax)}${primaryMetric.unit}",
-                            color = Color(primaryMetric.colorHex),
-                            fontSize = 9.5.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            "${formatMetricValue(primaryMetric, pMid)}${primaryMetric.unit}",
-                            color = textSecondary,
-                            fontSize = 9.5.sp
-                        )
-                        Text(
-                            "${formatMetricValue(primaryMetric, pMin)}${primaryMetric.unit}",
-                            color = textSecondary,
-                            fontSize = 9.5.sp
-                        )
+                        Text(formatMetricValue(firstMetric, dynMax), color = textSecondary, fontSize = 8.5.sp)
+                        Text(formatMetricValue(firstMetric, dynMid), color = textSecondary, fontSize = 8.5.sp)
+                        Text(formatMetricValue(firstMetric, dynMin), color = textSecondary, fontSize = 8.5.sp)
                     }
-
                     Canvas(modifier = Modifier.weight(1f).fillMaxHeight()) {
                         val w = size.width
                         val h = size.height
-                        if (w <= 4f || h <= 4f) return@Canvas
-                        val padV = 10f
-                        val plotH = (h - padV * 2).coerceAtLeast(10f)
-                        val dash = PathEffect.dashPathEffect(floatArrayOf(8f, 8f), 0f)
+                        if (w <= 4f || h <= 4f || samples.size < 2) return@Canvas
+                        val padV = 7f
+                        val plotH = (h - padV * 2).coerceAtLeast(8f)
+                        val dash = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f)
+                        drawLine(border.copy(alpha = 0.55f), Offset(0f, padV), Offset(w, padV), 1f, pathEffect = dash)
+                        drawLine(border.copy(alpha = 0.55f), Offset(0f, padV + plotH / 2f), Offset(w, padV + plotH / 2f), 1f, pathEffect = dash)
+                        drawLine(border.copy(alpha = 0.55f), Offset(0f, padV + plotH), Offset(w, padV + plotH), 1f, pathEffect = dash)
 
-                        for (i in 0..2) {
-                            val y = padV + plotH * (i / 2f)
-                            drawLine(
-                                color = border.copy(alpha = 0.75f),
-                                start = Offset(0f, y),
-                                end = Offset(w, y),
-                                strokeWidth = 1.2f,
-                                pathEffect = dash
-                            )
-                        }
-
-                        val stepX = if (visibleSamples.size > 1) w / (visibleSamples.size - 1) else w
-                        val drawFill = activeList.size == 1
-
-                        activeList.forEach { metric ->
-                            val c = Color(metric.colorHex)
-                            val vals = visibleSamples.map { it.valueOf(metric) }
-                            val (dMin, dMax) = friendlyRange(metric, vals)
-                            val dSpan = (dMax - dMin).coerceAtLeast(1f)
-
+                        val span = (dynMax - dynMin).coerceAtLeast(1f)
+                        val stepX = w / (samples.size - 1)
+                        val drawSeries: (List<Float>, Color, Boolean) -> Unit = { vals, col, fill ->
                             val pts = vals.mapIndexed { idx, v ->
-                                val norm = ((v - dMin) / dSpan).coerceIn(0f, 1f)
+                                val norm = ((v - dynMin) / span).coerceIn(0f, 1f)
                                 Offset(idx * stepX, padV + plotH * (1f - norm))
                             }
                             if (pts.size >= 2) {
                                 val linePath = buildSafePolylinePath(pts)
-                                if (drawFill) {
+                                if (fill) {
                                     val fillPath = Path().apply {
                                         addPath(linePath)
                                         lineTo(pts.last().x, padV + plotH)
@@ -675,46 +1212,40 @@ fun TelemetryChartScreen(
                                     drawPath(
                                         path = fillPath,
                                         brush = Brush.verticalGradient(
-                                            colors = listOf(c.copy(alpha = 0.24f), c.copy(alpha = 0.02f)),
+                                            listOf(col.copy(alpha = 0.22f), col.copy(alpha = 0.02f)),
                                             startY = padV,
                                             endY = padV + plotH
                                         )
                                     )
                                 }
-                                drawPath(
-                                    path = linePath,
-                                    color = c,
-                                    style = Stroke(width = 3.8f, cap = StrokeCap.Round, join = StrokeJoin.Round)
-                                )
-                                drawCircle(color = c.copy(alpha = 0.25f), radius = 9f, center = pts.last())
-                                drawCircle(color = c, radius = 4.8f, center = pts.last())
+                                drawPath(linePath, col, style = Stroke(width = 3.4f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                                drawCircle(col.copy(alpha = 0.25f), radius = 8f, center = pts.last())
+                                drawCircle(col, radius = 4.2f, center = pts.last())
                             }
                         }
+                        if (showFirst) drawSeries(vals1, c1, !showSecond)
+                        if (showSecond) drawSeries(vals2, c2, !showFirst)
                     }
                 }
 
+                // 底部区间 + 独立时间切换
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        if (showRoundOnly) timeFmt.format(Date(visibleSamples.first().ts))
-                        else dateTimeFmt.format(Date(visibleSamples.first().ts)),
-                        color = textSecondary,
-                        fontSize = 10.sp
-                    )
-                    Text(
-                        if (showRoundOnly) "主刻度：${primaryMetric.label} · 本回合全程趋势"
-                        else "主刻度：${primaryMetric.label} · 历史行程回放（${activeRawSamples.size}点）",
-                        color = textSecondary,
-                        fontSize = 9.5.sp
-                    )
-                    Text(
-                        if (showRoundOnly) "现在 ${timeFmt.format(Date(visibleSamples.last().ts))}"
-                        else "结束 ${timeFmt.format(Date(visibleSamples.last().ts))}",
-                        color = accent,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold
+                    val summary = if (samples.size < 2) "暂无该时段记录" else {
+                        val s1 = "${firstMetric.label}峰值 ${formatMetricValue(firstMetric, vals1.maxOrNull() ?: 0f)}${firstMetric.unit}"
+                        val s2 = "${secondMetric.label}峰值 ${formatMetricValue(secondMetric, vals2.maxOrNull() ?: 0f)}${secondMetric.unit}"
+                        "$s1 · $s2"
+                    }
+                    Text(summary, color = textSecondary, fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    RangeChipRow(
+                        activeRangeMode = activeRangeMode,
+                        onSelectRangeMode = onSelectRangeMode,
+                        accentColor = c1,
+                        border = border,
+                        textSecondary = textSecondary
                     )
                 }
             }
@@ -734,6 +1265,9 @@ private fun SingleMetricSparkCard(
     border: Color,
     textPrimary: Color,
     textSecondary: Color,
+    accent: Color,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val c = Color(metric.colorHex)
@@ -755,11 +1289,8 @@ private fun SingleMetricSparkCard(
             .padding(horizontal = 10.dp, vertical = if (collapsed) 9.dp else 10.dp),
         verticalArrangement = Arrangement.spacedBy(if (collapsed) 0.dp else 6.dp)
     ) {
-        // 顶部标题栏：点一下即可折叠 / 展开
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .noRippleClickable { onToggleCollapse() },
+            modifier = Modifier.fillMaxWidth().noRippleClickable { onToggleCollapse() },
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -776,132 +1307,181 @@ private fun SingleMetricSparkCard(
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (actionLabel != null && onAction != null) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(accent.copy(alpha = 0.14f))
+                            .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(50))
+                            .clickable { onAction() }
+                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text(actionLabel, color = accent, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
                 Text(
                     "${formatMetricValue(metric, curVal)} ${metric.unit}",
                     color = c,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.ExtraBold
                 )
-                Text(
-                    if (collapsed) "▾" else "▴",
-                    color = textSecondary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold
-                )
+                Text(if (collapsed) "▾" else "▴", color = textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
             }
         }
 
         AnimatedVisibility(
             visible = !collapsed,
-            enter = expandVertically(animationSpec = tween(260, easing = FastOutSlowInEasing)) + fadeIn(tween(220)),
-            exit = shrinkVertically(animationSpec = tween(240, easing = FastOutSlowInEasing)) + fadeOut(tween(180))
+            enter = expandVertically(tween(260, easing = FastOutSlowInEasing)) + fadeIn(tween(220)),
+            exit = shrinkVertically(tween(240, easing = FastOutSlowInEasing)) + fadeOut(tween(180))
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            // 左侧三档直观数值刻度 + 右侧发光折线图
-            Row(
-                modifier = Modifier.fillMaxWidth().height(98.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(
-                    modifier = Modifier.fillMaxHeight().padding(end = 6.dp, top = 2.dp, bottom = 2.dp),
-                    verticalArrangement = Arrangement.SpaceBetween,
-                    horizontalAlignment = Alignment.End
+                Row(
+                    modifier = Modifier.fillMaxWidth().height(98.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(formatMetricValue(metric, dynMax), color = textSecondary, fontSize = 8.5.sp)
-                    Text(formatMetricValue(metric, dynMid), color = textSecondary, fontSize = 8.5.sp)
-                    Text(formatMetricValue(metric, dynMin), color = textSecondary, fontSize = 8.5.sp)
-                }
-
-                Canvas(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                    val w = size.width
-                    val h = size.height
-                    if (w <= 4f || h <= 4f) return@Canvas
-                    val padV = 7f
-                    val plotH = (h - padV * 2).coerceAtLeast(8f)
-                    val dash = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f)
-
-                    drawLine(border.copy(alpha = 0.55f), Offset(0f, padV), Offset(w, padV), 1f, pathEffect = dash)
-                    drawLine(border.copy(alpha = 0.55f), Offset(0f, padV + plotH / 2f), Offset(w, padV + plotH / 2f), 1f, pathEffect = dash)
-                    drawLine(border.copy(alpha = 0.55f), Offset(0f, padV + plotH), Offset(w, padV + plotH), 1f, pathEffect = dash)
-
-                    val span = (dynMax - dynMin).coerceAtLeast(1f)
-                    val stepX = if (values.size > 1) w / (values.size - 1) else w
-                    val pts = values.mapIndexed { idx, v ->
-                        val norm = ((v - dynMin) / span).coerceIn(0f, 1f)
-                        Offset(idx * stepX, padV + plotH * (1f - norm))
+                    Column(
+                        modifier = Modifier.fillMaxHeight().padding(end = 6.dp, top = 2.dp, bottom = 2.dp),
+                        verticalArrangement = Arrangement.SpaceBetween,
+                        horizontalAlignment = Alignment.End
+                    ) {
+                        Text(formatMetricValue(metric, dynMax), color = textSecondary, fontSize = 8.5.sp)
+                        Text(formatMetricValue(metric, dynMid), color = textSecondary, fontSize = 8.5.sp)
+                        Text(formatMetricValue(metric, dynMin), color = textSecondary, fontSize = 8.5.sp)
                     }
-                    if (pts.size >= 2) {
-                        val linePath = buildSafePolylinePath(pts)
-                        val fillPath = Path().apply {
-                            addPath(linePath)
-                            lineTo(pts.last().x, padV + plotH)
-                            lineTo(pts.first().x, padV + plotH)
-                            close()
+                    Canvas(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                        val w = size.width
+                        val h = size.height
+                        if (w <= 4f || h <= 4f) return@Canvas
+                        val padV = 7f
+                        val plotH = (h - padV * 2).coerceAtLeast(8f)
+                        val dash = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f)
+                        drawLine(border.copy(alpha = 0.55f), Offset(0f, padV), Offset(w, padV), 1f, pathEffect = dash)
+                        drawLine(border.copy(alpha = 0.55f), Offset(0f, padV + plotH / 2f), Offset(w, padV + plotH / 2f), 1f, pathEffect = dash)
+                        drawLine(border.copy(alpha = 0.55f), Offset(0f, padV + plotH), Offset(w, padV + plotH), 1f, pathEffect = dash)
+
+                        val span = (dynMax - dynMin).coerceAtLeast(1f)
+                        val stepX = if (values.size > 1) w / (values.size - 1) else w
+                        val pts = values.mapIndexed { idx, v ->
+                            val norm = ((v - dynMin) / span).coerceIn(0f, 1f)
+                            Offset(idx * stepX, padV + plotH * (1f - norm))
                         }
-                        drawPath(
-                            path = fillPath,
-                            brush = Brush.verticalGradient(
-                                colors = listOf(c.copy(alpha = 0.26f), c.copy(alpha = 0.02f)),
-                                startY = padV,
-                                endY = padV + plotH
+                        if (pts.size >= 2) {
+                            val linePath = buildSafePolylinePath(pts)
+                            val fillPath = Path().apply {
+                                addPath(linePath)
+                                lineTo(pts.last().x, padV + plotH)
+                                lineTo(pts.first().x, padV + plotH)
+                                close()
+                            }
+                            drawPath(
+                                path = fillPath,
+                                brush = Brush.verticalGradient(
+                                    listOf(c.copy(alpha = 0.26f), c.copy(alpha = 0.02f)),
+                                    startY = padV,
+                                    endY = padV + plotH
+                                )
                             )
-                        )
-                        drawPath(
-                            path = linePath,
-                            color = c,
-                            style = Stroke(width = 3.4f, cap = StrokeCap.Round, join = StrokeJoin.Round)
-                        )
-                        drawCircle(color = c.copy(alpha = 0.25f), radius = 8.5f, center = pts.last())
-                        drawCircle(color = c, radius = 4.4f, center = pts.last())
-                    }
-                }
-            }
-
-            // 底部小白友好摘要 + 该卡片独立「实时 / 近3天 / 近7天」一键切换条
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    if (samples.size < 2) "暂无该时段记录"
-                    else "低 ${formatMetricValue(metric, minV)} · 均 ${formatMetricValue(metric, avgV)} · 高 ${formatMetricValue(metric, maxV)}${metric.unit}",
-                    color = textSecondary,
-                    fontSize = 9.5.sp
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    CardRangeMode.values().forEach { mode ->
-                        val on = mode == activeRangeMode
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(if (on) c.copy(alpha = 0.20f) else Color.Transparent)
-                                .border(1.dp, if (on) c else border.copy(alpha = 0.7f), RoundedCornerShape(50))
-                                .clickable { onSelectRangeMode(mode) }
-                                .padding(horizontal = 7.dp, vertical = 2.dp)
-                        ) {
-                            Text(
-                                text = mode.label,
-                                color = if (on) c else textSecondary,
-                                fontSize = 9.5.sp,
-                                fontWeight = if (on) FontWeight.Bold else FontWeight.Medium
-                            )
+                            drawPath(linePath, c, style = Stroke(width = 3.4f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                            drawCircle(c.copy(alpha = 0.25f), radius = 8.5f, center = pts.last())
+                            drawCircle(c, radius = 4.4f, center = pts.last())
                         }
                     }
                 }
-            }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        if (samples.size < 2) "暂无该时段记录"
+                        else "低 ${formatMetricValue(metric, minV)} · 均 ${formatMetricValue(metric, avgV)} · 高 ${formatMetricValue(metric, maxV)}${metric.unit}",
+                        color = textSecondary,
+                        fontSize = 9.5.sp
+                    )
+                    RangeChipRow(
+                        activeRangeMode = activeRangeMode,
+                        onSelectRangeMode = onSelectRangeMode,
+                        accentColor = c,
+                        border = border,
+                        textSecondary = textSecondary
+                    )
+                }
             }
         }
     }
 }
 
-/** 根据指标类型提供直观合理的纵轴刻度，避免停车全 0 时出现 1 / 0 / 0 这种让人困惑的刻度 */
+@Composable
+private fun LegendTogglePill(
+    label: String,
+    valueText: String,
+    color: Color,
+    checked: Boolean,
+    border: Color,
+    textSecondary: Color,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(if (checked) color.copy(alpha = 0.16f) else Color.Transparent)
+            .border(1.dp, if (checked) color else border.copy(alpha = 0.75f), RoundedCornerShape(50))
+            .clickable { onClick() }
+            .padding(horizontal = 9.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(7.dp)
+                .clip(CircleShape)
+                .background(if (checked) color else textSecondary.copy(alpha = 0.35f))
+        )
+        Text(
+            "$label $valueText",
+            color = if (checked) color else textSecondary,
+            fontSize = 10.5.sp,
+            fontWeight = if (checked) FontWeight.Bold else FontWeight.Medium
+        )
+    }
+}
+
+@Composable
+private fun RangeChipRow(
+    activeRangeMode: CardRangeMode,
+    onSelectRangeMode: (CardRangeMode) -> Unit,
+    accentColor: Color,
+    border: Color,
+    textSecondary: Color
+) {
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+        CardRangeMode.values().forEach { mode ->
+            val on = mode == activeRangeMode
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(if (on) accentColor.copy(alpha = 0.20f) else Color.Transparent)
+                    .border(1.dp, if (on) accentColor else border.copy(alpha = 0.7f), RoundedCornerShape(50))
+                    .clickable { onSelectRangeMode(mode) }
+                    .padding(horizontal = 7.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = mode.label,
+                    color = if (on) accentColor else textSecondary,
+                    fontSize = 9.5.sp,
+                    fontWeight = if (on) FontWeight.Bold else FontWeight.Medium
+                )
+            }
+        }
+    }
+}
+
 private fun friendlyRange(metric: CurveMetric, values: List<Float>): Pair<Float, Float> {
     val lo = values.minOrNull() ?: metric.minVal
     val hi = values.maxOrNull() ?: metric.maxVal
     return when (metric) {
         CurveMetric.SPEED -> 0f to maxOf(60f, hi * 1.15f)
-        CurveMetric.THROTTLE, CurveMetric.BRAKE, CurveMetric.VOLTAGE -> 0f to 100f
+        CurveMetric.THROTTLE, CurveMetric.BRAKE -> 0f to 100f
         CurveMetric.RPM -> 0f to maxOf(3000f, hi * 1.15f)
         CurveMetric.STEERING -> {
             val peak = maxOf(180f, abs(lo), abs(hi))
@@ -914,7 +1494,6 @@ private fun friendlyRange(metric: CurveMetric, values: List<Float>): Pair<Float,
     }
 }
 
-/** 一句话大白话解读当前状态，小白一眼秒懂 */
 private fun metricStatusTag(metric: CurveMetric, v: Float): String = when (metric) {
     CurveMetric.SPEED -> when {
         v < 1f -> "停车待命"
@@ -956,11 +1535,6 @@ private fun metricStatusTag(metric: CurveMetric, v: Float): String = when (metri
         v <= 26f -> "舒适"
         else -> "偏热"
     }
-    CurveMetric.VOLTAGE -> when {
-        v <= 0.1f -> "待读取"
-        v >= 60f -> "机油充足"
-        else -> "注意检查"
-    }
     CurveMetric.TRAFFIC -> when {
         v < 10f -> "网络空闲"
         v < 200f -> "正常联网"
@@ -970,7 +1544,7 @@ private fun metricStatusTag(metric: CurveMetric, v: Float): String = when (metri
 
 private fun formatMetricValue(metric: CurveMetric, v: Float): String {
     return when (metric) {
-        CurveMetric.CABIN_TEMP, CurveMetric.OUTDOOR_TEMP, CurveMetric.COOLANT -> String.format("%.1f", v)
+        CurveMetric.CABIN_TEMP, CurveMetric.OUTDOOR_TEMP, CurveMetric.COOLANT -> String.format(Locale.US, "%.1f", v)
         else -> v.toInt().toString()
     }
 }
