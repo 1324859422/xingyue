@@ -709,9 +709,9 @@ fun TelemetryChartScreen(
             }
 
             // ===== 2. 辅助卡片区（车内外温度双线合一 + 方向盘 / 油耗 / 流量） =====
-            val auxCards = mutableListOf<Pair<String, @Composable (Boolean) -> Unit>>()
+            val auxCards = mutableListOf<AuxCurveCardEntry>()
             if (showTempGroup) {
-                auxCards += "temp_dual" to { stretch: Boolean ->
+                auxCards += AuxCurveCardEntry("temp_dual") { stretch ->
                     val (mode, cardSamples) = resolveCardSamples("temp_dual")
                     val deltaText = cardSamples.lastOrNull()?.let {
                         val diff = abs(it.cabinTempC - it.outdoorTempC)
@@ -750,7 +750,7 @@ fun TelemetryChartScreen(
                 }
             }
             if (showSteeringGroup) {
-                auxCards += "steering" to { stretch: Boolean ->
+                auxCards += AuxCurveCardEntry("steering") { stretch ->
                     val (mode, cardSamples) = resolveCardSamples("steering")
                     SingleMetricSparkCard(
                         metric = CurveMetric.STEERING,
@@ -771,7 +771,7 @@ fun TelemetryChartScreen(
                 }
             }
             if (showCoolantGroup) {
-                auxCards += "coolant" to { stretch: Boolean ->
+                auxCards += AuxCurveCardEntry("coolant") { stretch ->
                     val (mode, cardSamples) = resolveCardSamples("coolant")
                     SingleMetricSparkCard(
                         metric = CurveMetric.COOLANT,
@@ -792,7 +792,7 @@ fun TelemetryChartScreen(
                 }
             }
             if (showTrafficGroup) {
-                auxCards += "traffic" to { stretch: Boolean ->
+                auxCards += AuxCurveCardEntry("traffic") { stretch ->
                     val (mode, cardSamples) = resolveCardSamples("traffic")
                     SingleMetricSparkCard(
                         metric = CurveMetric.TRAFFIC,
@@ -816,7 +816,7 @@ fun TelemetryChartScreen(
             if (auxCards.isNotEmpty()) {
                 if (isCompact) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        auxCards.forEach { (_, card) -> card(false) }
+                        auxCards.forEach { it.render(false) }
                     }
                 } else {
                     Column(
@@ -825,19 +825,19 @@ fun TelemetryChartScreen(
                     ) {
                         auxCards.chunked(2).forEach { pair ->
                             val bothExpanded = pair.size == 2 &&
-                                (pair[0].first !in collapsedKeys) &&
-                                (pair[1].first !in collapsedKeys)
+                                (pair[0].key !in collapsedKeys) &&
+                                (pair[1].key !in collapsedKeys)
                             Row(
                                 modifier = if (bothExpanded) Modifier.fillMaxWidth().height(IntrinsicSize.Max) else Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.Top
                             ) {
                                 Box(modifier = if (bothExpanded) Modifier.weight(1f).fillMaxHeight() else Modifier.weight(1f)) {
-                                    pair[0].second(bothExpanded)
+                                    pair[0].render(bothExpanded)
                                 }
                                 if (pair.size > 1) {
                                     Box(modifier = if (bothExpanded) Modifier.weight(1f).fillMaxHeight() else Modifier.weight(1f)) {
-                                        pair[1].second(bothExpanded)
+                                        pair[1].render(bothExpanded)
                                     }
                                 } else {
                                     Spacer(modifier = Modifier.weight(1f))
@@ -1715,3 +1715,6 @@ private fun buildSafePolylinePath(pts: List<Offset>): Path {
         }
     }
 }
+
+private class AuxCurveCardEntry(val key: String, val render: @Composable (Boolean) -> Unit)
+
