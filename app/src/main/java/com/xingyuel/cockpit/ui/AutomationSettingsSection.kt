@@ -45,6 +45,8 @@ fun AutomationSettingsSection(
     val status by AutomationEngine.status.collectAsState()
     val navi by GeelyNaviBridge.snapshot.collectAsState()
     val oneOsLastEvent by OneOsWheelKeyController.lastEventText.collectAsState()
+    val oneOsCaptureMode by OneOsWheelKeyController.captureMode.collectAsState()
+    val oneOsRecentKeys by OneOsWheelKeyController.recentCapturedKeys.collectAsState()
 
     fun updateCfg(transform: (AutomationConfig) -> AutomationConfig) {
         AutomationPrefs.update(ctx, transform)
@@ -234,12 +236,65 @@ fun AutomationSettingsSection(
                 textSecondary = textSecondary
             ) {
                 SettingsSwitchRow(
-                    title = "启用方向盘方控监听",
-                    subtitle = "识别原车方向盘按键信号",
+                    title = "启用方向盘多通道监听（兼容 2021 银河OS）",
+                    subtitle = "物理按键直捕 + 媒体会话 + 车控广播，支持第三方切歌",
                     checked = cfg.oneOsWheelEnabled,
                     accent = accent, bgCard = bgCard, border = border,
                     textPrimary = textPrimary, textSecondary = textSecondary
                 ) { updateCfg { it.copy(oneOsWheelEnabled = !it.oneOsWheelEnabled) } }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(36.dp)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(if (oneOsCaptureMode) Color(0xFFFF375F) else accent.copy(alpha = 0.16f))
+                            .border(1.dp, if (oneOsCaptureMode) Color(0xFFFF375F) else accent.copy(alpha = 0.55f), RoundedCornerShape(11.dp))
+                            .bubbleClickable { OneOsWheelKeyController.setCaptureMode(!oneOsCaptureMode) },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (oneOsCaptureMode) "● 抓码中（请按方向盘按键）· 点此停止" else "开始实时抓取方向盘按键码",
+                            color = if (oneOsCaptureMode) Color.White else accent,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    if (oneOsRecentKeys.isNotEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .height(36.dp)
+                                .clip(RoundedCornerShape(11.dp))
+                                .background(bgCard)
+                                .border(1.dp, border, RoundedCornerShape(11.dp))
+                                .bubbleClickable { OneOsWheelKeyController.clearCapturedKeys() }
+                                .padding(horizontal = 12.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("清空", color = textSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+                if (oneOsRecentKeys.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(bgCard)
+                            .border(1.dp, border, RoundedCornerShape(12.dp))
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        oneOsRecentKeys.take(5).forEach { line ->
+                            Text(line, color = textPrimary, fontSize = 11.sp)
+                        }
+                    }
+                }
 
                 if (cfg.oneOsWheelEnabled) {
                     SettingsSwitchRow(

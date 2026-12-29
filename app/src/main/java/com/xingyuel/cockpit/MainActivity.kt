@@ -133,6 +133,8 @@ import com.xingyuel.cockpit.ui.LiveMonitorScreen
 import com.xingyuel.cockpit.ui.MonitorDetailKind
 import com.xingyuel.cockpit.ui.MonitorDetailOverlay
 import com.xingyuel.cockpit.ui.MusicDetailOverlay
+import com.xingyuel.cockpit.automation.OneOsWheelKeyController
+import com.xingyuel.cockpit.ui.SoundCenterScreen
 import com.xingyuel.cockpit.ui.HomeTpmsCard
 import com.xingyuel.cockpit.ui.HomeSteeringCard
 import com.xingyuel.cockpit.automation.AutomationCallbacks
@@ -223,6 +225,13 @@ class MainActivity : ComponentActivity() {
             activeToast?.cancel()
             activeToast = Toast.makeText(this, msg, Toast.LENGTH_SHORT).also { it.show() }
         }
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (OneOsWheelKeyController.onActivityKeyEvent(event)) {
+            return true
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -742,6 +751,9 @@ private fun CockpitApp(
     var doorRlTicks by remember { mutableStateOf(0) }
     var doorRrTicks by remember { mutableStateOf(0) }
     var prevTrunkOpen by remember { mutableStateOf(false) }
+    var prevTurnLeft by remember { mutableStateOf(false) }
+    var prevTurnRight by remember { mutableStateOf(false) }
+    var lastTpmsWarnMs by remember { mutableStateOf(0L) }
     var trunkOpenTicks by remember { mutableStateOf(0) }
     var doorPollReadyCount by remember { mutableStateOf(0) }
 
@@ -1276,6 +1288,32 @@ private fun CockpitApp(
                 prevDoorRl = snapshot.doorRlOpen
                 prevDoorRr = snapshot.doorRrOpen
                 prevTrunkOpen = snapshot.trunkOpen
+                val liveVhal = com.xingyuel.cockpit.automation.AutomationEngine.status.value.latestVhal
+                val curTurnL = liveVhal.turnLeftOn == true
+                val curTurnR = liveVhal.turnRightOn == true
+                val prevHaz = prevTurnLeft && prevTurnRight
+                val curHaz = curTurnL && curTurnR
+                if (curHaz && !prevHaz) {
+                    soundManager.play(SoundEvent.HAZARD_ON)
+                } else if (!curHaz && prevHaz) {
+                    soundManager.play(SoundEvent.HAZARD_OFF)
+                } else if (!curHaz) {
+                    if (curTurnL && !prevTurnLeft) soundManager.play(SoundEvent.TURN_LEFT_ON)
+                    if (curTurnR && !prevTurnRight) soundManager.play(SoundEvent.TURN_RIGHT_ON)
+                }
+                prevTurnLeft = curTurnL
+                prevTurnRight = curTurnR
+                val nowAlertMs = System.currentTimeMillis()
+                if (snapshot.tpmsIsLive && nowAlertMs - lastTpmsWarnMs > 180_000L) {
+                    val bars = listOfNotNull(snapshot.tpmsFlBar, snapshot.tpmsFrBar, snapshot.tpmsRlBar, snapshot.tpmsRrBar)
+                    if (bars.any { it < 2.0f }) {
+                        lastTpmsWarnMs = nowAlertMs
+                        soundManager.play(SoundEvent.TPMS_LOW)
+                    } else if (bars.any { it > 2.9f }) {
+                        lastTpmsWarnMs = nowAlertMs
+                        soundManager.play(SoundEvent.TPMS_HIGH)
+                    }
+                }
                 doorFlTicks = 0; doorFrTicks = 0; doorRlTicks = 0; doorRrTicks = 0; trunkOpenTicks = 0
             } else {
                 fun handleDoor(
@@ -2321,25 +2359,18 @@ private fun CockpitApp(
                                 onBridge = onBridge,
                                 ui = ui
                             )
-                            CockpitTab.SOUND -> SoundSettingsScreen(
+                            CockpitTab.SOUND -> SoundCenterScreen(
                                 soundManager = soundManager,
                                 masterOn = soundMasterOn,
-                                useNavChannel = soundNavChannel,
                                 version = soundVersion,
                                 onToggleMaster = {
                                     soundMasterOn = !soundMasterOn
                                     soundManager.masterEnabled = soundMasterOn
-                                },
-                                onSetNavChannel = { nav ->
-                                    soundNavChannel = nav
-                                    soundManager.useNavChannel = nav
-                                },
-                                onToggleEvent = { ev ->
-                                    soundManager.setEventEnabled(ev, !soundManager.isEventEnabled(ev))
                                     soundVersion++
                                 },
-                                onPreviewEvent = { ev ->
-                                    soundManager.play(ev, forcePreview = true)
+                                onRefreshVersion = {
+                                    soundNavChannel = soundManager.useNavChannel
+                                    soundVersion++
                                 },
                                 doorAlertSec = doorAlertSec,
                                 onDoorAlertSecChange = { sec ->
@@ -2357,7 +2388,12 @@ private fun CockpitApp(
                                         if (!lanRunning) onToast("启动快传端口 8899 失败")
                                     }
                                 },
-                                ui = ui
+                                bgPanel = ui.bgPanel,
+                                bgCard = ui.bgCard,
+                                border = ui.border,
+                                textPrimary = ui.textPrimary,
+                                textSecondary = ui.textSecondary,
+                                accent = ui.accent
                             )
                             CockpitTab.PROFILE -> CarProfileScreen(
                                 palette = v8Palette,
