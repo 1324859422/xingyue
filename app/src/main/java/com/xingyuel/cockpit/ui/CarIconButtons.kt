@@ -8,6 +8,16 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -359,9 +369,9 @@ fun CarQuickVectorIcon(
 }
 
 /**
- * 小米 SU7 风格自动收起挡位浮条（V15.1.0）：
- * - 点击顶部加热/通风图标后在下方平滑展开，与顶部按钮双向实时同步
- * - 支持直接点选 关 / 1档 / 2档 / 3档，每一档自带渐进高光色，无操作约 3 秒后自动优雅收起
+ * V15.4.0 小米 SU7 / HyperOS 旗舰丝滑挡位浮条：
+ * - 弹簧物理滑动高亮胶囊（在 关/1档/2档/3档 之间丝滑跟手滑移，与顶部按钮双向同步）
+ * - 底部内置 3.2 秒细腻呼吸倒计时流光条，无操作自动优雅收起
  */
 @Composable
 fun XiaomiFloatingLevelBar(
@@ -373,84 +383,135 @@ fun XiaomiFloatingLevelBar(
     border: Color,
     textPrimary: Color,
     textSecondary: Color,
+    resetToken: Int = 0,
     onSelectLevel: (Int) -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val activeAccent = if (selectedLevel > 0) levelColorProvider(selectedLevel) else border
-    Row(
+    val targetAccent = if (selectedLevel > 0) levelColorProvider(selectedLevel) else textSecondary
+    val activeAccent by animateColorAsState(targetAccent, tween(220), label = "xm_bar_accent")
+    val countdownFrac = remember { Animatable(1f) }
+    LaunchedEffect(selectedLevel, resetToken) {
+        countdownFrac.snapTo(1f)
+        countdownFrac.animateTo(0f, animationSpec = tween(durationMillis = 3200, easing = LinearEasing))
+    }
+
+    Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(13.dp))
-            .background(bgPanel)
-            .border(1.2.dp, activeAccent.copy(alpha = 0.72f), RoundedCornerShape(13.dp))
-            .padding(horizontal = 12.dp, vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+            .clip(RoundedCornerShape(15.dp))
+            .background(
+                Brush.verticalGradient(
+                    listOf(bgPanel.copy(alpha = 0.98f), bgCard.copy(alpha = 0.94f))
+                )
+            )
+            .border(1.2.dp, activeAccent.copy(alpha = if (selectedLevel > 0) 0.72f else 0.42f), RoundedCornerShape(15.dp))
     ) {
         Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.widthIn(min = 82.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.widthIn(min = 78.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(if (selectedLevel > 0) activeAccent else textSecondary.copy(alpha = 0.45f))
+                )
+                Text(
+                    text = title,
+                    color = textPrimary,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1
+                )
+            }
+
+            // 弹簧滑动胶囊轨道（关 | 1档 | 2档 | 3档）
+            BoxWithConstraints(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(bgCard.copy(alpha = 0.85f))
+                    .border(1.dp, border.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
+                    .padding(3.dp)
+            ) {
+                val segW = maxWidth / 4f
+                val pillOffset by animateDpAsState(
+                    targetValue = segW * selectedLevel.coerceIn(0, 3),
+                    animationSpec = spring(dampingRatio = 0.78f, stiffness = 420f),
+                    label = "xm_pill_offset"
+                )
+                Box(
+                    modifier = Modifier
+                        .offset(x = pillOffset)
+                        .width(segW)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(
+                            if (selectedLevel > 0) {
+                                Brush.horizontalGradient(listOf(activeAccent.copy(alpha = 0.92f), activeAccent))
+                            } else {
+                                Brush.horizontalGradient(listOf(textSecondary.copy(alpha = 0.28f), textSecondary.copy(alpha = 0.22f)))
+                            }
+                        )
+                )
+                Row(modifier = Modifier.fillMaxSize()) {
+                    listOf("关", "1档", "2档", "3档").forEachIndexed { lv, lbl ->
+                        val isSel = selectedLevel == lv
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .clip(RoundedCornerShape(8.dp))
+                                .noRippleClickable { onSelectLevel(lv) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = lbl,
+                                color = if (isSel && lv > 0) Color.White else if (isSel) textPrimary else textSecondary,
+                                fontSize = 11.sp,
+                                fontWeight = if (isSel) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(bgCard)
+                    .border(1.dp, border, RoundedCornerShape(50))
+                    .noRippleClickable { onClose() }
+                    .padding(horizontal = 10.dp, vertical = 5.dp)
+            ) {
+                Text("收起", color = textSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+
+        // 底部 3.2 秒细腻自动收起流光进度线
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(2.dp)
+                .background(border.copy(alpha = 0.22f))
         ) {
             Box(
                 modifier = Modifier
-                    .size(7.dp)
-                    .clip(CircleShape)
-                    .background(if (selectedLevel > 0) activeAccent else textSecondary.copy(alpha = 0.5f))
+                    .fillMaxWidth(countdownFrac.value.coerceIn(0f, 1f))
+                    .fillMaxHeight()
+                    .background(activeAccent.copy(alpha = 0.85f))
             )
-            Text(
-                text = title,
-                color = textPrimary,
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.ExtraBold,
-                maxLines = 1
-            )
-        }
-        Row(
-            modifier = Modifier.weight(1f),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            listOf("关", "1档", "2档", "3档").forEachIndexed { lv, lbl ->
-                val isSel = selectedLevel == lv
-                val chipCol = if (lv == 0) textSecondary else levelColorProvider(lv)
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(32.dp)
-                        .clip(RoundedCornerShape(9.dp))
-                        .background(
-                            if (isSel) {
-                                if (lv == 0) chipCol.copy(alpha = 0.28f) else chipCol
-                            } else bgCard
-                        )
-                        .border(
-                            width = if (isSel) 1.3.dp else 1.dp,
-                            color = if (isSel) chipCol else border,
-                            shape = RoundedCornerShape(9.dp)
-                        )
-                        .bubbleClickable { onSelectLevel(lv) },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = lbl,
-                        color = if (isSel && lv > 0) Color.White else if (isSel) textPrimary else textSecondary,
-                        fontSize = 11.sp,
-                        fontWeight = if (isSel) FontWeight.ExtraBold else FontWeight.SemiBold,
-                        maxLines = 1
-                    )
-                }
-            }
-        }
-        Box(
-            modifier = Modifier
-                .clip(RoundedCornerShape(50))
-                .background(bgCard)
-                .border(1.dp, border, RoundedCornerShape(50))
-                .bubbleClickable { onClose() }
-                .padding(horizontal = 9.dp, vertical = 4.dp)
-        ) {
-            Text("收起", color = textSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
         }
     }
 }

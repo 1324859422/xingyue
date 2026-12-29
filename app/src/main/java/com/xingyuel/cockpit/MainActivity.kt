@@ -28,6 +28,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import com.xingyuel.cockpit.ui.CarQuickVectorIcon
@@ -4798,11 +4799,13 @@ private fun ControlScreen(
                 }
             }
 
-            // V15.1.0 小米风格自动收起挡位浮条（与上方按钮双向同步，3.2秒无操作自动消失）
+            // V15.4.0 小米 SU7 风格丝滑弹簧挡位浮条（与上方按钮双向同步，3.2秒流光倒计时自动收起）
             AnimatedVisibility(
                 visible = floatingSeatTarget != null,
-                enter = fadeIn() + expandVertically(),
-                exit = fadeOut() + shrinkVertically()
+                enter = fadeIn(tween(220)) + expandVertically(
+                    animationSpec = spring(dampingRatio = 0.82f, stiffness = 380f)
+                ),
+                exit = fadeOut(tween(180)) + shrinkVertically(animationSpec = tween(220))
             ) {
                 when (floatingSeatTarget) {
                     "driver_heat" -> XiaomiFloatingLevelBar(
@@ -4814,6 +4817,7 @@ private fun ControlScreen(
                         border = ui.border,
                         textPrimary = ui.textPrimary,
                         textSecondary = ui.textSecondary,
+                        resetToken = floatingBarToken,
                         onSelectLevel = { lv ->
                             onBridge.setSeatLevel(CarProperties.SEAT_HEATING, CarProperties.AREA_SEAT_DRIVER, lv)
                             onUpdate(snapshot.copy(driverSeatHeat = lv))
@@ -4831,6 +4835,7 @@ private fun ControlScreen(
                         border = ui.border,
                         textPrimary = ui.textPrimary,
                         textSecondary = ui.textSecondary,
+                        resetToken = floatingBarToken,
                         onSelectLevel = { lv ->
                             onBridge.setSeatLevel(CarProperties.SEAT_VENTILATION, CarProperties.AREA_SEAT_DRIVER, lv)
                             onUpdate(snapshot.copy(driverSeatVent = lv))
@@ -4848,6 +4853,7 @@ private fun ControlScreen(
                         border = ui.border,
                         textPrimary = ui.textPrimary,
                         textSecondary = ui.textSecondary,
+                        resetToken = floatingBarToken,
                         onSelectLevel = { lv ->
                             onBridge.setSeatLevel(CarProperties.SEAT_HEATING, CarProperties.AREA_SEAT_PASSENGER, lv)
                             onUpdate(snapshot.copy(passengerSeatHeat = lv))
@@ -6145,53 +6151,116 @@ private object SafetyConfirmBus {
 
 @Composable
 private fun SafetyConfirmOverlay(req: SafetyConfirmRequest, ui: UiPalette, onDismiss: () -> Unit) {
+    var shown by remember(req) { mutableStateOf(false) }
+    LaunchedEffect(req) { shown = true }
+    val overlayAlpha by animateFloatAsState(
+        targetValue = if (shown) 1f else 0f,
+        animationSpec = tween(160),
+        label = "confirm_alpha"
+    )
+    val cardScale by animateFloatAsState(
+        targetValue = if (shown) 1f else 0.92f,
+        animationSpec = spring(dampingRatio = 0.80f, stiffness = 460f),
+        label = "confirm_scale"
+    )
+    val isWarn = req.title.contains("清除") || req.title.contains("重置") || req.title.contains("删除")
+    val primaryColors = if (isWarn) {
+        listOf(Color(0xFFEF4444), Color(0xFFDC2626))
+    } else {
+        listOf(ui.accent, Color(0xFF2563EB))
+    }
+    val accentTint = if (isWarn) Color(0xFFEF4444) else ui.accent
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.58f))
+            .background(Color.Black.copy(alpha = 0.62f * overlayAlpha))
             .noRippleClickable { onDismiss() },
         contentAlignment = Alignment.Center
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth(0.84f)
-                .widthIn(max = 380.dp)
-                .clickable(enabled = false) {}
-                .clip(RoundedCornerShape(22.dp))
-                .background(ui.bgPanel)
-                .border(1.dp, ui.danger.copy(alpha = 0.45f), RoundedCornerShape(22.dp))
-                .padding(20.dp),
+                .fillMaxWidth(0.86f)
+                .widthIn(max = 410.dp)
+                .graphicsLayer {
+                    scaleX = cardScale
+                    scaleY = cardScale
+                    alpha = overlayAlpha
+                }
+                .clip(RoundedCornerShape(24.dp))
+                .background(
+                    Brush.verticalGradient(
+                        listOf(ui.bgPanel.copy(alpha = 0.98f), ui.bgCard.copy(alpha = 0.96f))
+                    )
+                )
+                .border(1.3.dp, accentTint.copy(alpha = 0.55f), RoundedCornerShape(24.dp))
+                .noRippleClickable {}
+                .padding(horizontal = 22.dp, vertical = 20.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Text(req.title, color = ui.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
-            Text(req.message, color = ui.textSecondary, fontSize = 13.sp, lineHeight = 19.sp)
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 Box(
                     modifier = Modifier
-                        .weight(1f)
-                        .height(40.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(ui.bgCard)
-                        .border(1.dp, ui.border, RoundedCornerShape(50))
-                        .bubbleClickable { onDismiss() },
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(accentTint.copy(alpha = 0.18f))
+                        .border(1.2.dp, accentTint.copy(alpha = 0.55f), CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("取消", color = ui.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        text = if (isWarn) "!" else "✓",
+                        color = accentTint,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Black
+                    )
                 }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(req.title, color = ui.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
+                    Text("安全操作二次确认", color = accentTint.copy(alpha = 0.85f), fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+
+            Text(
+                text = req.message,
+                color = ui.textSecondary,
+                fontSize = 13.sp,
+                lineHeight = 19.sp
+            )
+
+            // 主驾优先布局：确认在左（更大、顺手盲操），取消在右（零延迟瞬时响应）
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 Box(
                     modifier = Modifier
-                        .weight(1f)
-                        .height(40.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(ui.danger)
-                        .bubbleClickable {
+                        .weight(1.25f)
+                        .height(44.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Brush.horizontalGradient(primaryColors))
+                        .noRippleClickable {
                             val cb = req.onConfirm
                             onDismiss()
                             cb()
                         },
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(req.confirmLabel, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    Text(req.confirmLabel, color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.ExtraBold)
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(ui.bgCard)
+                        .border(1.dp, ui.border, RoundedCornerShape(999.dp))
+                        .noRippleClickable { onDismiss() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("取消", color = ui.textPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
