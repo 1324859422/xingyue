@@ -28,6 +28,10 @@ import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -478,6 +482,133 @@ class AutoNaviBridge(private val context: Context) {
 /**
  * 通知栏媒体与歌词同步状态持有者
  */
+/**
+ * V14.8.1 在线 LRC 同步歌词引擎：
+ * 当车机音乐（如网易云音乐车机版/蓝牙音乐）未通过通知栏推送逐行歌词时，
+ * 自动按「歌名 + 歌手」在线拉取带时间轴的 LRC 歌词，并结合 MediaSession 实时播放进度逐行滚动。
+ */
+object OnlineLyricEngine {
+    private val cache = ConcurrentHashMap<String, List<Pair<Long, String>>>()
+    private val inFlight = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+    private val lrcLineRegex = Regex("""\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?]""")
+
+    private fun keyFor(title: String, artist: String): String =
+        "${title.trim().lowercase()}|${artist.trim().lowercase()}"
+
+    fun ensureFetched(title: String, artist: String) {
+        val cleanTitle = title.trim()
+        if (cleanTitle.isEmpty() || cleanTitle == "等待同步车机音乐") return
+        val key = keyFor(cleanTitle, artist)
+        if (cache.containsKey(key) || !inFlight.add(key)) return
+        Thread {
+            try {
+                val lines = fetchNeteaseLrc(cleanTitle, artist.trim())
+                cache[key] = lines
+            } catch (_: Throwable) {
+                cache[key] = emptyList()
+            } finally {
+                inFlight.remove(key)
+            }
+        }.apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    /** 根据当前播放进度返回 (上一句, 当前句, 下一句)，若无缓存或无歌词返回 null */
+    fun lookup(title: String, artist: String, positionMs: Long): Triple<String, String, String>? {
+        val lines = cache[keyFor(title, artist)] ?: return null
+        if (lines.isEmpty()) return null
+        val target = (positionMs + 350L).coerceAtLeast(0L)
+        var idx = -1
+        for (i in lines.indices) {
+            if (lines[i].first <= target) idx = i else break
+        }
+        if (idx < 0) {
+            return Triple("", lines[0].second, lines.getOrNull(1)?.second.orEmpty())
+        }
+        val prev = lines.getOrNull(idx - 1)?.second.orEmpty()
+        val cur = lines[idx].second
+        val next = lines.getOrNull(idx + 1)?.second.orEmpty()
+        return Triple(prev, cur, next)
+    }
+
+    private fun httpGet(urlStr: String): String? {
+        val conn = (URL(urlStr).openConnection() as? HttpURLConnection) ?: return null
+        return try {
+            conn.requestMethod = "GET"
+            conn.connectTimeout = 4500
+            conn.readTimeout = 4500
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 9)")
+            conn.setRequestProperty("Referer", "https://music.163.com/")
+            if (conn.responseCode !in 200..299) return null
+            conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        } finally {
+            runCatching { conn.disconnect() }
+        }
+    }
+
+    private fun fetchNeteaseLrc(title: String, artist: String): List<Pair<Long, String>> {
+        val kw = if (artist.isNotBlank()) "$title $artist" else title
+        val encoded = URLEncoder.encode(kw, "UTF-8")
+        val searchJson = httpGet("https://music.163.com/api/search/get/web?type=1&limit=3&s=$encoded") ?: return emptyList()
+        val songs = JSONObject(searchJson).optJSONObject("result")?.optJSONArray("songs") ?: return emptyList()
+        if (songs.length() == 0) return emptyList()
+        var bestId = songs.getJSONObject(0).optLong("id", 0L)
+        if (artist.isNotBlank()) {
+            for (i in 0 until songs.length()) {
+                val s = songs.getJSONObject(i)
+                val sName = s.optString("name", "")
+                val artists = s.optJSONArray("artists")
+                var artistHit = false
+                if (artists != null) {
+                    for (j in 0 until artists.length()) {
+                        if (artists.getJSONObject(j).optString("name", "").contains(artist, ignoreCase = true)) {
+                            artistHit = true
+                            break
+                        }
+                    }
+                }
+                if (artistHit && sName.contains(title, ignoreCase = true)) {
+                    bestId = s.optLong("id", bestId)
+                    break
+                }
+            }
+        }
+        if (bestId <= 0L) return emptyList()
+        val lrcJson = httpGet("https://music.163.com/api/song/lyric?id=$bestId&lv=1&kv=1&tv=-1") ?: return emptyList()
+        val rawLrc = JSONObject(lrcJson).optJSONObject("lrc")?.optString("lyric", "").orEmpty()
+        if (rawLrc.isBlank()) return emptyList()
+        return parseLrc(rawLrc)
+    }
+
+    private fun parseLrc(raw: String): List<Pair<Long, String>> {
+        val result = mutableListOf<Pair<Long, String>>()
+        raw.lineSequence().forEach { line ->
+            val matches = lrcLineRegex.findAll(line).toList()
+            if (matches.isEmpty()) return@forEach
+            val text = line.replace(lrcLineRegex, "").trim()
+            if (text.isBlank()) return@forEach
+            if (text.startsWith("作词") || text.startsWith("作曲") || text.startsWith("编曲") || text.startsWith("制作人")) {
+                return@forEach
+            }
+            for (m in matches) {
+                val min = m.groupValues[1].toLongOrNull() ?: 0L
+                val sec = m.groupValues[2].toLongOrNull() ?: 0L
+                val fracStr = m.groupValues[3]
+                val ms = when (fracStr.length) {
+                    0 -> 0L
+                    1 -> (fracStr.toLongOrNull() ?: 0L) * 100L
+                    2 -> (fracStr.toLongOrNull() ?: 0L) * 10L
+                    else -> (fracStr.take(3).toLongOrNull() ?: 0L)
+                }
+                result.add((min * 60_000L + sec * 1000L + ms) to text)
+            }
+        }
+        return result.sortedBy { it.first }
+    }
+}
+
 object MediaNotificationStore {
     @Volatile
     var nowPlaying: MediaNowPlaying = MediaNowPlaying()
@@ -671,7 +802,17 @@ object MediaNotificationStore {
             if (title.isNotBlank() || artist.isNotBlank() || subtitle.isNotBlank()) {
                 val prev = nowPlaying
                 val songChanged = title.isNotBlank() && title != prev.title
-                val keepLiveLyric = !songChanged && prev.lastLyricAtMs > 0L && (now - prev.lastLyricAtMs) < 15_000L
+                val keepLiveLyric = !songChanged && prev.lastLyricAtMs > 0L && (now - prev.lastLyricAtMs) < 12_000L
+                val effTitle = title.ifBlank { prev.title }
+                val effArtist = artist.ifBlank { prev.artist }
+                if (!keepLiveLyric && effTitle.isNotBlank()) {
+                    OnlineLyricEngine.ensureFetched(effTitle, effArtist)
+                }
+                val lrcSynced = if (!keepLiveLyric && effTitle.isNotBlank()) {
+                    OnlineLyricEngine.lookup(effTitle, effArtist, positionMs)
+                } else {
+                    null
+                }
                 val fallbackLine = when {
                     subtitle.isNotBlank() && subtitle != title -> "♪ $subtitle"
                     artist.isNotBlank() && album.isNotBlank() -> "♪ $artist · $album"
@@ -681,10 +822,23 @@ object MediaNotificationStore {
                 nowPlaying = prev.copy(
                     sourceName = label,
                     packageName = pkg,
-                    title = title.ifBlank { prev.title },
-                    artist = artist.ifBlank { prev.artist },
-                    lyricCurrent = if (keepLiveLyric) prev.lyricCurrent else fallbackLine,
-                    lyricNext = if (keepLiveLyric) prev.lyricNext else if (playing) "正在播放 · $label" else "已暂停 · $label",
+                    title = effTitle,
+                    artist = effArtist,
+                    lyricPrev = when {
+                        keepLiveLyric -> prev.lyricPrev
+                        lrcSynced != null -> lrcSynced.first
+                        else -> ""
+                    },
+                    lyricCurrent = when {
+                        keepLiveLyric -> prev.lyricCurrent
+                        lrcSynced != null -> "♪ ${lrcSynced.second}"
+                        else -> fallbackLine
+                    },
+                    lyricNext = when {
+                        keepLiveLyric -> prev.lyricNext
+                        lrcSynced != null -> lrcSynced.third.ifBlank { if (playing) "正在播放 · $label" else "已暂停 · $label" }
+                        else -> if (playing) "正在播放 · $label" else "已暂停 · $label"
+                    },
                     fromNotification = true,
                     lastLyricAtMs = if (songChanged) 0L else prev.lastLyricAtMs,
                     positionMs = positionMs,

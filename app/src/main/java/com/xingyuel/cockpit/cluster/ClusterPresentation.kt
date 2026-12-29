@@ -503,13 +503,14 @@ class ClusterNativeView(context: Context) : View(context) {
         canvas.drawLine(w * 0.24f, h * 0.02f, w * 0.15f, h * 0.62f, strokePaint)
         canvas.drawLine(w * 0.76f, h * 0.02f, w * 0.85f, h * 0.62f, strokePaint)
 
-        // 左翼：机甲分段斜切 RPM 能量条 (y = 67% ~ 78%，稳稳留在底部 85% 安全区之上)
+        // V14.8.1 实车避让安全区：避开左侧原厂白色小车(x<16%)、右侧 R/N/D 挡位条(x>88%) 与底部原厂通栏(y>78%)
+        // 左翼：机甲分段斜切 RPM 能量条 (x = 16.5% ~ 34.5%, y = 50% ~ 57%)
         drawSlantedEnergyBar(
             canvas = canvas,
-            left = w * 0.045f,
-            top = h * 0.66f,
-            barW = w * 0.23f,
-            barH = h * 0.068f,
+            left = w * 0.165f,
+            top = h * 0.50f,
+            barW = w * 0.18f,
+            barH = h * 0.064f,
             progress = rpmFrac,
             activeColor = accent,
             trackColor = Color.argb(38, Color.red(primary), Color.green(primary), Color.blue(primary)),
@@ -518,21 +519,21 @@ class ClusterNativeView(context: Context) : View(context) {
         textPaint.textAlign = Paint.Align.LEFT
         textPaint.color = primary
         textPaint.typeface = Typeface.DEFAULT_BOLD
-        textPaint.textSize = h * 0.048f
+        textPaint.textSize = h * 0.046f
         val rpmVal = snapshot.rpm ?: 0
-        canvas.drawText("${rpmVal} RPM", w * 0.045f, h * 0.635f, textPaint)
+        canvas.drawText("${rpmVal} RPM", w * 0.165f, h * 0.472f, textPaint)
         textPaint.color = secondary
-        textPaint.textSize = h * 0.030f
+        textPaint.textSize = h * 0.028f
         textPaint.typeface = Typeface.DEFAULT
-        canvas.drawText("ENGINE POWER · ${snapshot.accelPercent?.toInt() ?: 0}%", w * 0.045f, h * 0.775f, textPaint)
+        canvas.drawText("ENGINE · ${snapshot.accelPercent?.toInt() ?: 0}%", w * 0.165f, h * 0.618f, textPaint)
 
-        // 右翼：机甲分段斜切 车速能量条
+        // 右翼：机甲分段斜切 车速能量条 (x = 65.5% ~ 83.5%, y = 50% ~ 57%)
         drawSlantedEnergyBar(
             canvas = canvas,
-            left = w * 0.725f,
-            top = h * 0.66f,
-            barW = w * 0.23f,
-            barH = h * 0.068f,
+            left = w * 0.655f,
+            top = h * 0.50f,
+            barW = w * 0.18f,
+            barH = h * 0.064f,
             progress = spdFrac,
             activeColor = accent2,
             trackColor = Color.argb(38, Color.red(primary), Color.green(primary), Color.blue(primary)),
@@ -541,22 +542,22 @@ class ClusterNativeView(context: Context) : View(context) {
         textPaint.textAlign = Paint.Align.RIGHT
         textPaint.color = primary
         textPaint.typeface = Typeface.DEFAULT_BOLD
-        textPaint.textSize = h * 0.048f
+        textPaint.textSize = h * 0.046f
         val spdVal = snapshot.speedKmh ?: 0
-        canvas.drawText("${spdVal} KM/H", w * 0.955f, h * 0.635f, textPaint)
+        canvas.drawText("${spdVal} KM/H", w * 0.835f, h * 0.472f, textPaint)
         textPaint.color = secondary
-        textPaint.textSize = h * 0.030f
+        textPaint.textSize = h * 0.028f
         textPaint.typeface = Typeface.DEFAULT
-        canvas.drawText("BRAKE ${snapshot.brakePercent?.toInt() ?: 0}% · STEER ${snapshot.steeringAngleRaw?.toInt() ?: 0}°", w * 0.955f, h * 0.775f, textPaint)
+        canvas.drawText("BRAKE ${snapshot.brakePercent?.toInt() ?: 0}% · STEER ${snapshot.steeringAngleRaw?.toInt() ?: 0}°", w * 0.835f, h * 0.618f, textPaint)
         textPaint.textAlign = Paint.Align.CENTER
 
-        // 中央下方安全区 (y = 36% ~ 82%)：三行大歌词 + 底部动态音频声浪柱
+        // 中央安全区 (y = 33% ~ 76%)：三行实时滚动歌词 + 底部动态音频声浪柱（完全在底部原厂媒体条之上）
         drawCenterLyricsStage(
             canvas = canvas,
             cx = w * 0.5f,
-            topY = h * 0.37f,
-            bottomY = h * 0.81f,
-            maxWidth = w * 0.42f,
+            topY = h * 0.33f,
+            bottomY = h * 0.76f,
+            maxWidth = w * 0.30f,
             accent = accent,
             primary = primary,
             secondary = secondary,

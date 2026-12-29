@@ -36,6 +36,10 @@
         <package android:name="com.apple.android.music" />
         <package android:name="com.spotify.music" />
         <package android:name="com.qingting.qtradio" />
+        <package android:name="com.geely.map" />
+        <package android:name="com.ecarx.parking" />
+        <package android:name="cn.aqzscn.stream_music" />
+        <package android:name="com.geely.service.oneosapi" />
     </queries>
 
     <application

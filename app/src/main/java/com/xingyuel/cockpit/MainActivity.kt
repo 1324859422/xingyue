@@ -125,7 +125,10 @@ import com.xingyuel.cockpit.ui.MonitorDetailOverlay
 import com.xingyuel.cockpit.ui.MusicDetailOverlay
 import com.xingyuel.cockpit.ui.HomeTpmsCard
 import com.xingyuel.cockpit.ui.HomeSteeringCard
+import com.xingyuel.cockpit.automation.AutomationCallbacks
+import com.xingyuel.cockpit.automation.AutomationEngine
 import com.xingyuel.cockpit.ui.AutoStartAppsOverlay
+import com.xingyuel.cockpit.ui.AutomationSettingsSection
 import com.xingyuel.cockpit.ui.ClusterEditorOverlay
 import com.xingyuel.cockpit.ui.CompactTopMenuOverlay
 import com.xingyuel.cockpit.ui.SettingsActionRow
@@ -989,6 +992,71 @@ private fun CockpitApp(
             }
             if (adbConnected) adbClient.goHome()
             onToast("自启队列执行完成")
+        }
+    }
+
+    DisposableEffect(Unit) {
+        AutomationEngine.start(context, object : AutomationCallbacks {
+            override fun onApplyUiNightMode(night: Boolean) {
+                darkMode = night
+                prefs.edit().putBoolean("dark_mode", night).apply()
+                autoNaviBridge.sendDayNightMode(night)
+            }
+            override fun onRecoverClusterProjection() {
+                if (casting || selectedDisplayId >= 0) {
+                    val ok = onStartCast(selectedDisplayId, activeSkin, snapshot)
+                    if (ok) casting = true
+                }
+            }
+            override fun onToggleClusterProjection() {
+                if (casting) {
+                    onStopCast()
+                    casting = false
+                    onToast("方控：已停止仪表投射")
+                } else {
+                    val ok = onStartCast(selectedDisplayId, activeSkin, snapshot)
+                    casting = ok
+                    onToast(if (ok) "方控：已开启仪表投射" else "仪表投射开启失败")
+                }
+            }
+            override fun onToggleDayNightTheme() {
+                val next = !darkMode
+                darkMode = next
+                prefs.edit().putBoolean("dark_mode", next).apply()
+                autoNaviBridge.sendDayNightMode(next)
+                onToast(if (next) "已切换至夜间深色" else "已切换至日间浅色")
+            }
+            override fun onGoHome() {
+                runCatching {
+                    val home = Intent(Intent.ACTION_MAIN).apply {
+                        addCategory(Intent.CATEGORY_HOME)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                    context.startActivity(home)
+                }
+            }
+            override fun onBringBinzToFront() {
+                runCatching {
+                    val i = Intent(context, MainActivity::class.java).apply {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                    }
+                    context.startActivity(i)
+                }
+            }
+            override fun onRunConfiguredAutoLaunch() {
+                runAutoStartQueue()
+            }
+            override fun onRunAdbCommand(cmd: String) {
+                if (adbConnected) {
+                    scope.launch { runCatching { adbClient.execShell(cmd) } }
+                }
+            }
+            override fun onShowHint(message: String) {
+                onToast(message)
+            }
+        })
+        onDispose {
+            AutomationEngine.stop()
         }
     }
 
@@ -2242,6 +2310,11 @@ private fun CockpitApp(
                                 },
                                 onTestAutoStart = { runAutoStartQueue() },
                                 onOpenAutoStartOverlay = { showAutoStartOverlay = true },
+                                onRecoverCluster = {
+                                    val ok = onStartCast(selectedDisplayId, activeSkin, snapshot)
+                                    if (ok) casting = true
+                                    onToast(if (ok) "已手动恢复仪表投射" else "仪表投射恢复失败")
+                                },
                                 autoWifiOn = autoWifiOn,
                                 onToggleAutoWifi = {
                                     autoWifiOn = !autoWifiOn
@@ -4803,6 +4876,7 @@ private fun ToolsScreen(
     onScanBt: () -> Unit,
     onConnectObd: (String, String) -> Unit,
     onOpenPermissionCenter: () -> Unit = {},
+    onRecoverCluster: () -> Unit = {},
     simDriving: Boolean = false,
     onToggleSimDriving: () -> Unit = {},
     onCheckUpdate: () -> Unit = {},
@@ -4816,6 +4890,7 @@ private fun ToolsScreen(
     val context = LocalContext.current
     val wheelTick = wheelVersion
     val isCompact = LocalCompactLayout.current
+    var toolsSubTab by remember { mutableStateOf(0) }
 
     val leftColumn: @Composable (Modifier) -> Unit = { mod ->
         Column(modifier = mod, verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -5126,33 +5201,78 @@ private fun ToolsScreen(
         }
     }
 
-    if (isCompact) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            leftColumn(Modifier.fillMaxWidth())
-            rightColumn(Modifier.fillMaxWidth())
-        }
-    } else {
+    Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(
-            modifier = Modifier.fillMaxSize(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            leftColumn(
-                Modifier
+            listOf(0 to "常规设置", 1 to "车机联动（9项）").forEach { (idx, title) ->
+                val active = toolsSubTab == idx
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(if (active) ui.accent else ui.bgPanel)
+                        .border(1.dp, if (active) ui.accent else ui.border, RoundedCornerShape(50))
+                        .bubbleClickable { toolsSubTab = idx }
+                        .padding(horizontal = 14.dp, vertical = 7.dp)
+                ) {
+                    Text(
+                        text = title,
+                        color = if (active) Color.White else ui.textPrimary,
+                        fontSize = 11.5.sp,
+                        fontWeight = if (active) FontWeight.ExtraBold else FontWeight.SemiBold
+                    )
+                }
+            }
+        }
+        if (toolsSubTab == 1) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
                     .weight(1f)
-                    .fillMaxHeight()
-                    .verticalScroll(rememberScrollState())
-            )
-            rightColumn(
-                Modifier
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                AutomationSettingsSection(
+                    bgPanel = ui.bgPanel,
+                    bgCard = ui.bgCard,
+                    border = ui.border,
+                    textPrimary = ui.textPrimary,
+                    textSecondary = ui.textSecondary,
+                    accent = ui.accent,
+                    onManualRecoverCluster = onRecoverCluster
+                )
+            }
+        } else if (isCompact) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
                     .weight(1f)
-                    .fillMaxHeight()
-                    .verticalScroll(rememberScrollState())
-            )
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                leftColumn(Modifier.fillMaxWidth())
+                rightColumn(Modifier.fillMaxWidth())
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth().weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                leftColumn(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .verticalScroll(rememberScrollState())
+                )
+                rightColumn(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .verticalScroll(rememberScrollState())
+                )
+            }
         }
     }
 }
