@@ -17,14 +17,14 @@ enum class CurveMetric(
     val colorHex: Long,
     val defaultEnabled: Boolean
 ) {
-    SPEED("speed", "车速", "km/h", 0f, 120f, 0xFF007AFF, true),
-    THROTTLE("throttle", "油门开合", "%", 0f, 100f, 0xFFFF6B35, true),
-    BRAKE("brake", "刹车强度", "%", 0f, 100f, 0xFFFF3B30, true),
-    RPM("rpm", "发动机转速", "RPM", 0f, 5000f, 0xFFAF52DE, true),
+    SPEED("speed", "车速", "km/h", 0f, 120f, 0xFF1D4ED8, true),
+    THROTTLE("throttle", "油门开合", "%", 0f, 100f, 0xFF059669, true),
+    BRAKE("brake", "刹车强度", "%", 0f, 100f, 0xFFDC2626, true),
+    RPM("rpm", "发动机转速", "RPM", 0f, 5000f, 0xFF7C3AED, true),
     STEERING("steering", "方向盘转角", "°", -180f, 180f, 0xFF00C7BE, false),
     COOLANT("coolant", "平均油耗", "L", 4f, 18f, 0xFFFF9500, false),
-    CABIN_TEMP("cabin", "车内温度", "°C", 0f, 40f, 0xFF34C759, false),
-    OUTDOOR_TEMP("outdoor", "车外温度", "°C", -15f, 45f, 0xFF32ADE6, false),
+    CABIN_TEMP("cabin", "车内温度", "°C", 0f, 40f, 0xFF059669, false),
+    OUTDOOR_TEMP("outdoor", "车外温度", "°C", -15f, 45f, 0xFF0284C7, false),
     TRAFFIC("traffic", "网络流量", "KB/s", 0f, 800f, 0xFF5856D6, false)
 }
 

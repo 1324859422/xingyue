@@ -75,8 +75,9 @@ data class CockpitBannerMessage(
 )
 
 object CockpitBannerBus {
-    private val _current = MutableStateFlow<CockpitBannerMessage?>(null)
-    val current: StateFlow<CockpitBannerMessage?> = _current.asStateFlow()
+    private const val MAX_VISIBLE = 3
+    private val _items = MutableStateFlow<List<CockpitBannerMessage>>(emptyList())
+    val items: StateFlow<List<CockpitBannerMessage>> = _items.asStateFlow()
     private var seq = 0L
 
     fun show(rawText: String, tone: CockpitBannerTone? = null) {
@@ -90,13 +91,13 @@ object CockpitBannerBus {
             else -> CockpitBannerTone.SUCCESS
         }
         seq += 1L
-        _current.value = CockpitBannerMessage(id = seq, text = clean, tone = inferred)
+        val next = listOf(CockpitBannerMessage(id = seq, text = clean, tone = inferred)) +
+            _items.value.take(MAX_VISIBLE - 1)
+        _items.value = next
     }
 
     fun dismiss(id: Long? = null) {
-        if (id == null || _current.value?.id == id) {
-            _current.value = null
-        }
+        _items.value = if (id == null) emptyList() else _items.value.filterNot { it.id == id }
     }
 }
 

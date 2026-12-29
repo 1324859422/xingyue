@@ -148,6 +148,7 @@ import com.xingyuel.cockpit.ui.XiaomiFloatingLevelBar
 import com.xingyuel.cockpit.ui.CabinTempChip
 import com.xingyuel.cockpit.ui.CarZonePopup
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -598,7 +599,6 @@ private data class InteractiveSvcRow(
 private enum class CockpitTab(val title: String) {
     HOME("首页看板"),
     OVERVIEW("实时监控"),
-    THEMES("仪表切换"),
     CLUSTER("仪表投射"),
     CHARTS("数据曲线"),
     CONTROL("车控开关"),
@@ -879,6 +879,7 @@ private fun CockpitApp(
         mutableStateOf(skins.firstOrNull { it.id == savedId } ?: skins.first())
     }
     var previewSkin by remember { mutableStateOf<ClusterSkin?>(null) }
+    var showSkinPickerOverlay by remember { mutableStateOf(false) }
     var pendingImportUri by remember { mutableStateOf<Uri?>(null) }
 
     var simDriving by remember { mutableStateOf(false) }
@@ -1546,22 +1547,52 @@ private fun CockpitApp(
         }
     }
 
-    // 试驾模拟
+    // V15.17.0 试驾模拟：平滑真实加减速→巡航→滑行→柔和制动循环（告别锯齿波）
     LaunchedEffect(simDriving) {
-        var dir = 1
         var tick = 0
+        var speedF = (snapshot.speedKmh ?: 20).toFloat()
+        var accelF = 0f
+        var brakeF = 0f
         while (simDriving) {
             tick++
-            val cur = snapshot.speedKmh ?: 0
-            val nextSpeed = (cur + dir * 5).coerceIn(0, 120)
-            if (nextSpeed >= 120) dir = -1
-            if (nextSpeed <= 12) dir = 1
-            val rpm = (820 + nextSpeed * 27 + (sin(tick * 0.4) * 90).toInt()).coerceIn(780, 5600)
-            val volt = 13.7f + (sin(tick * 0.25) * 0.25).toFloat()
-            val coolant = (85 + nextSpeed / 14).coerceIn(85, 96)
-            val simAccel = if (dir > 0) (18f + nextSpeed * 0.35f).coerceIn(0f, 88f) else 0f
-            val simBrake = if (dir < 0) (22f + (120 - nextSpeed) * 0.2f).coerceIn(0f, 65f) else 0f
-            val simSteer = (sin(tick * 0.35) * 95.0).toFloat()
+            val phase = (tick % 80) // 40秒一个完整驾驶周期
+            val targetAccel: Float
+            val targetBrake: Float
+            when {
+                phase < 22 -> { // 平稳起步加速
+                    targetAccel = (28f + kotlin.math.sin(phase / 22.0 * Math.PI).toFloat() * 38f)
+                    targetBrake = 0f
+                }
+                phase < 42 -> { // 巡航微调
+                    targetAccel = (16f + kotlin.math.sin(tick * 0.25).toFloat() * 6f).coerceAtLeast(8f)
+                    targetBrake = 0f
+                }
+                phase < 52 -> { // 松油滑行
+                    targetAccel = 0f
+                    targetBrake = 0f
+                }
+                phase < 70 -> { // 柔和踩刹车减速
+                    targetAccel = 0f
+                    targetBrake = (18f + kotlin.math.sin((phase - 52) / 18.0 * Math.PI).toFloat() * 34f)
+                }
+                else -> { // 红灯慢停待命
+                    targetAccel = 0f
+                    targetBrake = 10f
+                }
+            }
+            accelF += (targetAccel - accelF) * 0.32f
+            brakeF += (targetBrake - brakeF) * 0.32f
+            val deltaV = (accelF * 0.085f) - (brakeF * 0.12f) - 0.18f
+            speedF = (speedF + deltaV).coerceIn(0f, 118f)
+            val nextSpeed = speedF.toInt()
+            val rpm = (780f + speedF * 25f + accelF * 18f + (sin(tick * 0.22) * 55.0).toFloat())
+                .toInt()
+                .coerceIn(760, 5200)
+            val volt = 13.7f + (sin(tick * 0.2) * 0.2).toFloat()
+            val coolant = (86 + nextSpeed / 16).coerceIn(85, 96)
+            val simAccel = accelF.coerceIn(0f, 100f)
+            val simBrake = brakeF.coerceIn(0f, 100f)
+            val simSteer = (sin(tick * 0.16) * 75.0).toFloat()
             snapshot = snapshot.copy(
                 speedKmh = nextSpeed,
                 rpm = rpm,
@@ -2258,27 +2289,6 @@ private fun CockpitApp(
                                 },
                                 onToast = onToast
                             )
-                            CockpitTab.THEMES -> ThemeGalleryScreen(
-                                skins = skins,
-                                activeSkin = activeSkin,
-                                snapshot = snapshot,
-                                clockText = clock,
-                                ui = ui,
-                                onTapCard = { previewSkin = it },
-                                onImportClick = { imagePicker.launch("image/*") },
-                                onOpenEditor = { showClusterEditor = true },
-                                onDeleteSkin = { target ->
-                                    if (ClusterSkinCatalog.deleteImportedSkin(context, target.id)) {
-                                        val refreshed = ClusterSkinCatalog.loadAllSkins(context)
-                                        skins = refreshed
-                                        if (activeSkin.id == target.id) {
-                                            activeSkin = refreshed.first()
-                                            prefs.edit().putString("active_skin_id", activeSkin.id).apply()
-                                        }
-                                        if (previewSkin?.id == target.id) previewSkin = null
-                                    }
-                                }
-                            )
                             CockpitTab.CHARTS -> TelemetryChartScreen(
                                 samples = chartSamples,
                                 roundSamples = roundSamples.toList(),
@@ -2367,6 +2377,7 @@ private fun CockpitApp(
                                     }
                                 },
                                 onToggleGridRefresh = { ClusterOverlayConfig.refreshActive() },
+                                onOpenSkinPicker = { showSkinPickerOverlay = true },
                                 ui = ui
                             )
                             CockpitTab.CONTROL -> ControlScreen(
@@ -3148,6 +3159,87 @@ private fun CockpitApp(
     SafetyConfirmBus.pending?.let { req -> SafetyConfirmOverlay(req, ui) { SafetyConfirmBus.pending = null } }
     CockpitTopFeedbackBanner(ui = ui)
 
+    if (showSkinPickerOverlay) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.58f))
+                .noRippleClickable { showSkinPickerOverlay = false },
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth(0.92f)
+                    .fillMaxHeight(0.86f)
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(ui.bgMain)
+                    .border(1.2.dp, ui.border, RoundedCornerShape(22.dp))
+                    .noRippleClickable {}
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(ui.accent))
+                        Text(
+                            "选择仪表表盘",
+                            color = ui.textPrimary,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        Text(
+                            "当前：${activeSkin.title}",
+                            color = ui.textSecondary,
+                            fontSize = 11.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(ui.bgCard)
+                            .border(1.dp, ui.border, RoundedCornerShape(999.dp))
+                            .bubbleClickable { showSkinPickerOverlay = false }
+                            .padding(horizontal = 12.dp, vertical = 5.dp)
+                    ) {
+                        Text("关闭", color = ui.textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+                Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
+                    ThemeGalleryScreen(
+                        skins = skins,
+                        activeSkin = activeSkin,
+                        snapshot = snapshot,
+                        clockText = clock,
+                        ui = ui,
+                        onTapCard = { previewSkin = it },
+                        onImportClick = { imagePicker.launch("image/*") },
+                        onOpenEditor = {
+                            showSkinPickerOverlay = false
+                            showClusterEditor = true
+                        },
+                        onDeleteSkin = { target ->
+                            if (ClusterSkinCatalog.deleteImportedSkin(context, target.id)) {
+                                val refreshed = ClusterSkinCatalog.loadAllSkins(context)
+                                skins = refreshed
+                                if (activeSkin.id == target.id) {
+                                    activeSkin = refreshed.first()
+                                    prefs.edit().putString("active_skin_id", activeSkin.id).apply()
+                                }
+                                if (previewSkin?.id == target.id) previewSkin = null
+                            }
+                        }
+                    )
+                }
+            }
+        }
+    }
+
     previewSkin?.let { skin ->
         ThemePreviewDialog(
             skin = skin,
@@ -3160,6 +3252,8 @@ private fun CockpitApp(
                 activeSkin = skin
                 prefs.edit().putString("active_skin_id", skin.id).apply()
                 previewSkin = null
+                showSkinPickerOverlay = false
+                CockpitBannerBus.show("已应用表盘：${skin.title}")
             },
             onDelete = if (skin.isImported) {
                 {
@@ -4199,6 +4293,7 @@ private fun ControlScreen(
                             .bubbleClickable {
                                 CarApiProbe.probeHvacSection(context)
                                 hvacHint = "已完成空调接口扫描并存入接口中心"
+                                CockpitBannerBus.show(hvacHint)
                                 CockpitBannerBus.show("空调接口已扫描入库，可在「接口中心」查看")
                             }
                             .padding(horizontal = 10.dp),
@@ -4232,6 +4327,7 @@ private fun ControlScreen(
                         else -> String.format("%.1f°C", driverTemp)
                     }
                     hvacHint = "主驾已调至 $label"
+                    CockpitBannerBus.show(hvacHint)
                 }
                 LaunchedEffect(drvPulseTick) {
                     if (drvPulseTick > 0) {
@@ -4395,6 +4491,7 @@ private fun ControlScreen(
                     hvacPowerOn = lv > 0
                     onBridge.setHvacFanLevel(lv)
                     hvacHint = if (lv <= 0) "风量已关闭" else "风量已调至 ${lv}挡"
+                    CockpitBannerBus.show(hvacHint)
                 }
                 Row(
                     modifier = mod
@@ -4494,6 +4591,7 @@ private fun ControlScreen(
                         else -> String.format("%.1f°C", passTemp)
                     }
                     hvacHint = "副驾已调至 $label"
+                    CockpitBannerBus.show(hvacHint)
                 }
                 LaunchedEffect(passPulseTick) {
                     if (passPulseTick > 0) {
@@ -4697,6 +4795,7 @@ private fun ControlScreen(
                     }
                     val (_, msg) = onBridge.setHvacPower(next)
                     hvacHint = msg
+                    CockpitBannerBus.show(if (msg.isNotBlank()) msg else if (next) "已开启空调" else "已关闭空调")
                 }
                 TactileIconButton(
                     label = "A/C",
@@ -4714,6 +4813,7 @@ private fun ControlScreen(
                     hvacAcOn = next
                     val (_, msg) = onBridge.setHvacExact(CarProperties.HVAC_FUNC_AC, if (next) 1 else 0)
                     hvacHint = msg
+                    CockpitBannerBus.show(if (msg.isNotBlank()) msg else if (next) "已开启 A/C 制冷" else "已关闭 A/C 制冷")
                 }
                 TactileIconButton(
                     label = "AUTO",
@@ -4731,6 +4831,7 @@ private fun ControlScreen(
                     hvacAutoOn = next
                     val (_, msg) = onBridge.setHvacExact(CarProperties.HVAC_FUNC_AUTO, if (next) 1 else 0)
                     hvacHint = msg
+                    CockpitBannerBus.show(if (msg.isNotBlank()) msg else if (next) "已开启 AUTO 自动空调" else "已关闭 AUTO 自动空调")
                 }
                 TactileIconButton(
                     label = if (hvacSyncOn) "已同步" else "双区同步",
@@ -4747,6 +4848,7 @@ private fun ControlScreen(
                     passTemp = driverTemp
                     val (_, msg) = onBridge.syncHvacZones(driverTemp)
                     hvacHint = msg
+                    CockpitBannerBus.show(if (msg.isNotBlank()) msg else "已开启双区温度同步")
                 }
                 TactileIconButton(
                     label = "前除雾",
@@ -4770,6 +4872,7 @@ private fun ControlScreen(
                     } else {
                         if (ok1 || ok2) "已关闭前风挡除雾" else "前风挡除雾关闭指令已下发"
                     }
+                    CockpitBannerBus.show(hvacHint)
                 }
                 TactileIconButton(
                     label = "后除雾",
@@ -4786,6 +4889,7 @@ private fun ControlScreen(
                     onBridge.setToggle(CarProperties.DEFROST_REAR, 0, if (next) 1 else 0)
                     onUpdate(snapshot.copy(rearDefrostOn = next))
                     hvacHint = if (next) "已开启后风挡除雾" else "已关闭后风挡除雾"
+                    CockpitBannerBus.show(hvacHint)
                 }
                 // 醒目双态「内循环 / 外循环」图标按钮（内循环琥珀色，外循环清爽蓝）
                 val isInner = snapshot.recirculationOn
@@ -4807,6 +4911,7 @@ private fun ControlScreen(
                             onBridge.setAirCirculation(next)
                             onUpdate(snapshot.copy(recirculationOn = next))
                             hvacHint = if (next) "已切换至内循环（车内回流）" else "已切换至外循环（引入新风）"
+                            CockpitBannerBus.show(hvacHint)
                         }
                         .padding(horizontal = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -4860,6 +4965,7 @@ private fun ControlScreen(
                     floatingSeatTarget = null
                     val ok = com.xingyuel.cockpit.automation.AdvancedVhalBridge.launchAvm360(context)
                     hvacHint = if (ok) "已呼出原厂 360 全景影像" else "已发送 360 全景指令"
+                    CockpitBannerBus.show(hvacHint)
                 }
                 TactileIconButton(
                     label = if (quickPassScreenOn) "副驾屏开" else "副驾屏关",
@@ -4876,6 +4982,7 @@ private fun ControlScreen(
                     quickPassScreenOn = next
                     com.xingyuel.cockpit.automation.AdvancedVhalBridge.setPassengerScreen(context, next)
                     hvacHint = if (next) "已点亮副驾娱乐屏" else "已关闭副驾娱乐屏"
+                    CockpitBannerBus.show(hvacHint)
                 }
                 TactileIconButton(
                     label = if (quickNightMode) "黑夜模式" else "白天模式",
@@ -4893,6 +5000,7 @@ private fun ControlScreen(
                     quickNightMode = next
                     com.xingyuel.cockpit.automation.AdvancedVhalBridge.setDayNightMode(context, next)
                     hvacHint = if (next) "已切换中控至黑夜模式" else "已切换中控至白天模式"
+                    CockpitBannerBus.show(hvacHint)
                 }
                 TactileIconButton(
                     label = "陡坡缓降",
@@ -4909,6 +5017,7 @@ private fun ControlScreen(
                     onBridge.setToggle(CarProperties.HDC_SWITCH, 0, if (next) 1 else 0)
                     onUpdate(snapshot.copy(hdcOn = next))
                     hvacHint = if (next) "已开启陡坡缓降" else "已关闭陡坡缓降"
+                    CockpitBannerBus.show(hvacHint)
                 }
                 TactileIconButton(
                     label = if (snapshot.driverSeatHeat > 0) "主热 ${snapshot.driverSeatHeat}档" else "主驾加热",
@@ -4931,6 +5040,7 @@ private fun ControlScreen(
                     floatingSeatTarget = "driver_heat"
                     floatingBarToken++
                     hvacHint = if (next == 0) "已关闭主驾座椅加热" else "主驾座椅加热：${next}档"
+                    CockpitBannerBus.show(hvacHint)
                 }
                 TactileIconButton(
                     label = if (snapshot.driverSeatVent > 0) "主风 ${snapshot.driverSeatVent}档" else "主驾通风",
@@ -4953,6 +5063,7 @@ private fun ControlScreen(
                     floatingSeatTarget = "driver_vent"
                     floatingBarToken++
                     hvacHint = if (next == 0) "已关闭主驾座椅通风" else "主驾座椅通风：${next}档"
+                    CockpitBannerBus.show(hvacHint)
                 }
                 TactileIconButton(
                     label = if (snapshot.passengerSeatHeat > 0) "副热 ${snapshot.passengerSeatHeat}档" else "副驾加热",
@@ -4971,6 +5082,7 @@ private fun ControlScreen(
                     floatingSeatTarget = "pass_heat"
                     floatingBarToken++
                     hvacHint = if (next == 0) "已关闭副驾座椅加热" else "副驾座椅加热：${next}档"
+                    CockpitBannerBus.show(hvacHint)
                 }
             }
 
@@ -5002,6 +5114,7 @@ private fun ControlScreen(
                             onUpdate(snapshot.copy(driverSeatHeat = lv, driverSeatVent = nextVent))
                             floatingBarToken++
                             hvacHint = if (lv == 0) "已关闭主驾座椅加热" else "主驾座椅加热：${lv}档"
+                            CockpitBannerBus.show(hvacHint)
                         },
                         onClose = { floatingSeatTarget = null }
                     )
@@ -5024,6 +5137,7 @@ private fun ControlScreen(
                             onUpdate(snapshot.copy(driverSeatVent = lv, driverSeatHeat = nextHeat))
                             floatingBarToken++
                             hvacHint = if (lv == 0) "已关闭主驾座椅通风" else "主驾座椅通风：${lv}档"
+                            CockpitBannerBus.show(hvacHint)
                         },
                         onClose = { floatingSeatTarget = null }
                     )
@@ -5042,6 +5156,7 @@ private fun ControlScreen(
                             onUpdate(snapshot.copy(passengerSeatHeat = lv))
                             floatingBarToken++
                             hvacHint = if (lv == 0) "已关闭副驾座椅加热" else "副驾座椅加热：${lv}档"
+                            CockpitBannerBus.show(hvacHint)
                         },
                         onClose = { floatingSeatTarget = null }
                     )
@@ -6306,64 +6421,87 @@ private object SafetyConfirmBus {
 
 @Composable
 private fun CockpitTopFeedbackBanner(ui: UiPalette) {
-    val msg by CockpitBannerBus.current.collectAsState()
-    LaunchedEffect(msg?.id) {
-        val currentId = msg?.id ?: return@LaunchedEffect
-        delay(2400L)
-        CockpitBannerBus.dismiss(currentId)
-    }
+    val stack by CockpitBannerBus.items.collectAsState()
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .padding(top = 14.dp, start = 20.dp, end = 20.dp),
+            .padding(top = 12.dp, start = 20.dp, end = 20.dp),
         contentAlignment = Alignment.TopCenter
     ) {
-        AnimatedVisibility(
-            visible = msg != null,
-            enter = fadeIn(tween(180)) + slideInVertically(
-                animationSpec = spring(dampingRatio = 0.78f, stiffness = 480f),
-                initialOffsetY = { -it - 24 }
+        Column(
+            modifier = Modifier.animateContentSize(
+                animationSpec = spring(dampingRatio = 0.80f, stiffness = 460f)
             ),
-            exit = fadeOut(tween(150)) + slideOutVertically(
-                animationSpec = tween(160),
-                targetOffsetY = { -it - 24 }
-            )
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            val active = msg ?: return@AnimatedVisibility
-            val dotColor = when (active.tone) {
-                CockpitBannerTone.SUCCESS -> Color(0xFF22C55E)
-                CockpitBannerTone.INFO -> Color(0xFFF59E0B)
-                CockpitBannerTone.ERROR -> Color(0xFFEF4444)
-            }
-            Row(
-                modifier = Modifier
-                    .widthIn(min = 180.dp, max = 560.dp)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(
-                        Brush.horizontalGradient(
-                            listOf(Color(0xF00B1324), Color(0xF0152238))
-                        )
+            stack.forEachIndexed { idx, active ->
+                key(active.id) {
+                    LaunchedEffect(active.id) {
+                        delay(2400L)
+                        CockpitBannerBus.dismiss(active.id)
+                    }
+                    val targetScale = when (idx) {
+                        0 -> 1.00f
+                        1 -> 0.92f
+                        else -> 0.84f
+                    }
+                    val targetAlpha = when (idx) {
+                        0 -> 1.00f
+                        1 -> 0.80f
+                        else -> 0.58f
+                    }
+                    val animScale by animateFloatAsState(
+                        targetValue = targetScale,
+                        animationSpec = spring(dampingRatio = 0.80f, stiffness = 420f),
+                        label = "banner_scale_${active.id}"
                     )
-                    .border(1.1.dp, dotColor.copy(alpha = 0.55f), RoundedCornerShape(999.dp))
-                    .noRippleClickable { CockpitBannerBus.dismiss(active.id) }
-                    .padding(horizontal = 16.dp, vertical = 9.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(9.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(dotColor)
-                )
-                Text(
-                    text = active.text,
-                    color = Color(0xFFF8FAFC),
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                    val animAlpha by animateFloatAsState(
+                        targetValue = targetAlpha,
+                        animationSpec = tween(220),
+                        label = "banner_alpha_${active.id}"
+                    )
+                    val dotColor = when (active.tone) {
+                        CockpitBannerTone.SUCCESS -> Color(0xFF22C55E)
+                        CockpitBannerTone.INFO -> Color(0xFFF59E0B)
+                        CockpitBannerTone.ERROR -> Color(0xFFEF4444)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .graphicsLayer {
+                                scaleX = animScale
+                                scaleY = animScale
+                                alpha = animAlpha
+                            }
+                            .widthIn(min = 160.dp, max = 540.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(Color(0xF00B1324), Color(0xF0152238))
+                                )
+                            )
+                            .border(1.1.dp, dotColor.copy(alpha = if (idx == 0) 0.65f else 0.35f), RoundedCornerShape(999.dp))
+                            .noRippleClickable { CockpitBannerBus.dismiss(active.id) }
+                            .padding(horizontal = 15.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(if (idx == 0) 8.dp else 7.dp)
+                                .clip(CircleShape)
+                                .background(dotColor)
+                        )
+                        Text(
+                            text = active.text,
+                            color = Color(0xFFF8FAFC),
+                            fontSize = if (idx == 0) 12.5.sp else 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
             }
         }
     }
@@ -6687,6 +6825,7 @@ private fun ClusterCastScreen(
     casting: Boolean,
     onToggleCast: () -> Unit,
     onToggleGridRefresh: () -> Unit = {},
+    onOpenSkinPicker: () -> Unit = {},
     ui: UiPalette
 ) {
     var diagText by remember { mutableStateOf<String?>(null) }
@@ -6781,6 +6920,15 @@ private fun ClusterCastScreen(
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(ui.accent)
+                            .bubbleClickable { onOpenSkinPicker() }
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text("更换表盘", color = Color.White, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                    }
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
@@ -6931,25 +7079,68 @@ private fun ClusterCastScreen(
             }
             Column(
                 modifier = if (isCompact) Modifier.fillMaxWidth() else Modifier.weight(1f).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                displays.forEach { d ->
-                    val sel = d.displayId == selectedDisplayId
-                    val roleTag = when (d.displayId) {
-                        0 -> "中控主屏"
-                        1 -> "中控主屏 (副层)"
-                        2 -> "主驾仪表屏 (放歌卡片 · 推荐)"
-                        3 -> "副驾娱乐屏 (带触控)"
-                        else -> d.name
-                    }
+                displays.chunked(2).forEach { pair ->
                     Row(
-                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(if (sel) ui.accentSoft else ui.bgCard)
-                            .border(1.dp, if (sel) ui.accent else ui.border, RoundedCornerShape(10.dp))
-                            .bubbleClickable { onSelectDisplay(d.displayId) }.padding(10.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text("#${d.displayId} $roleTag", color = ui.textPrimary, fontSize = 12.sp, fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal)
-                        Text("${d.mode.physicalWidth}×${d.mode.physicalHeight}", color = ui.accent, fontSize = 11.sp)
+                        pair.forEach { d ->
+                            val sel = d.displayId == selectedDisplayId
+                            val shortRole = when (d.displayId) {
+                                0 -> "中控"
+                                1 -> "副层"
+                                2 -> "仪表 · 推荐"
+                                3 -> "副驾"
+                                else -> d.name.take(6)
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 52.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (sel) ui.accentSoft else ui.bgCard)
+                                    .border(if (sel) 1.5.dp else 1.dp, if (sel) ui.accent else ui.border, RoundedCornerShape(12.dp))
+                                    .bubbleClickable { onSelectDisplay(d.displayId) }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        "#${d.displayId} $shortRole",
+                                        color = if (sel) ui.accent else ui.textPrimary,
+                                        fontSize = 12.sp,
+                                        fontWeight = if (sel) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (sel) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(7.dp)
+                                                .clip(CircleShape)
+                                                .background(ui.accent)
+                                        )
+                                    }
+                                }
+                                Text(
+                                    "${d.mode.physicalWidth}×${d.mode.physicalHeight}",
+                                    color = ui.textSecondary,
+                                    fontSize = 10.sp,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                        if (pair.size == 1) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
                     }
                 }
             }
