@@ -134,7 +134,6 @@ import com.xingyuel.cockpit.ui.QnxBackupToolsSection
 import com.xingyuel.cockpit.ui.TactileIconButton
 import com.xingyuel.cockpit.ui.CabinTempChip
 import com.xingyuel.cockpit.ui.CarZonePopup
-import com.xingyuel.cockpit.ui.TopDownInteractiveCarCard
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
@@ -2066,6 +2065,45 @@ private fun CockpitApp(
                                 textSecondary = ui.textSecondary,
                                 accent = ui.accent,
                                 onSelectDetail = { activeMonitorDetail = it },
+                                onToggleFrontDefrost = {
+                                    val (_, msg) = onBridge.setHvacExact(CarProperties.HVAC_FUNC_DEFROST_FRONT, 1)
+                                    onToast("前风挡除雾：$msg")
+                                },
+                                onToggleRearDefrost = {
+                                    val next = !snapshot.rearDefrostOn
+                                    onBridge.setToggle(CarProperties.DEFROST_REAR, 0, if (next) 1 else 0)
+                                    snapshot = snapshot.copy(rearDefrostOn = next)
+                                    onToast(if (next) "已开启后风挡除雾" else "已关闭后风挡除雾")
+                                },
+                                onSetDriverSeatHeat = { lv ->
+                                    onBridge.setSeatLevel(CarProperties.SEAT_HEATING, CarProperties.AREA_SEAT_DRIVER, lv)
+                                    snapshot = snapshot.copy(driverSeatHeat = lv)
+                                },
+                                onSetDriverSeatVent = { lv ->
+                                    onBridge.setSeatLevel(CarProperties.SEAT_VENTILATION, CarProperties.AREA_SEAT_DRIVER, lv)
+                                    snapshot = snapshot.copy(driverSeatVent = lv)
+                                },
+                                onSetPassSeatHeat = { lv ->
+                                    onBridge.setSeatLevel(CarProperties.SEAT_HEATING, CarProperties.AREA_SEAT_PASSENGER, lv)
+                                    snapshot = snapshot.copy(passengerSeatHeat = lv)
+                                },
+                                onTrunkAction = { label ->
+                                    val cmd = when (label) {
+                                        "打开" -> CarProperties.TRUNK_OPEN
+                                        "急停" -> CarProperties.TRUNK_PAUSE
+                                        else -> CarProperties.TRUNK_CLOSE
+                                    }
+                                    val runTrunk = {
+                                        val ok = onBridge.setTrunkDirect(cmd)
+                                        onToast(if (ok) "电动后备箱：已发送「$label」指令" else "电动后备箱：「$label」未响应（请确认P挡/ECARX）")
+                                    }
+                                    if (cmd == CarProperties.TRUNK_PAUSE) runTrunk() else SafetyConfirmBus.ask(
+                                        title = "确认${label}电动后备箱？",
+                                        message = if (cmd == CarProperties.TRUNK_OPEN) "请确认车尾周围无障碍物且车辆处于安全停放状态。" else "请确认后备箱周围无人，避免夹手。",
+                                        confirmLabel = "确认$label",
+                                        onConfirm = runTrunk
+                                    )
+                                },
                                 onToast = onToast
                             )
                             CockpitTab.THEMES -> ThemeGalleryScreen(
@@ -3971,6 +4009,16 @@ private fun ControlScreen(
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
+                        .background(ui.accent.copy(alpha = 0.16f))
+                        .border(1.dp, ui.accent.copy(alpha = 0.5f), RoundedCornerShape(50))
+                        .bubbleClickable { activeZonePopup = CarZonePopup.AUTOMATION }
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Text("快捷联动", color = ui.accent, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
                         .background(ui.accentSoft)
                         .bubbleClickable {
                             val res = CarApiProbe.probeHvacSection(context)
@@ -4460,37 +4508,6 @@ private fun ControlScreen(
                 }
             }
         }
-
-        // V14.9.0 交互式俯视透视车模：点击前/后挡直接除雾，点击座椅/尾门渐显弹出复用控制窗口
-        TopDownInteractiveCarCard(
-            snapshot = snapshot,
-            frontDefrostOn = hvacFrontDefrost,
-            hvacPowerOn = hvacPowerOn,
-            bgPanel = ui.bgPanel,
-            bgCard = ui.bgCard,
-            border = ui.border,
-            textPrimary = ui.textPrimary,
-            textSecondary = ui.textSecondary,
-            accent = ui.accent,
-            onToggleFrontDefrost = {
-                lastLocalHvacOpMs = System.currentTimeMillis()
-                val next = !hvacFrontDefrost
-                if (next) hvacPowerOn = true
-                hvacFrontDefrost = next
-                val (_, msg) = onBridge.setHvacExact(CarProperties.HVAC_FUNC_DEFROST_FRONT, if (next) 1 else 0)
-                hvacHint = msg
-            },
-            onToggleRearDefrost = {
-                lastLocalHvacOpMs = System.currentTimeMillis()
-                val next = !snapshot.rearDefrostOn
-                onBridge.setToggle(CarProperties.DEFROST_REAR, 0, if (next) 1 else 0)
-                onUpdate(snapshot.copy(rearDefrostOn = next))
-                hvacHint = if (next) "已开启后风挡除雾" else "已关闭后风挡除雾"
-            },
-            onOpenSeatPanel = { activeZonePopup = CarZonePopup.SEAT },
-            onOpenTrunkPanel = { activeZonePopup = CarZonePopup.TRUNK },
-            onOpenAutomationPanel = { activeZonePopup = CarZonePopup.AUTOMATION }
-        )
 
         // 10 张精简实车控制卡片，每行 2 张，全部支持长按自由拖动互换顺序
         cardOrder.chunked(2).forEachIndexed { rowIdx, pair ->

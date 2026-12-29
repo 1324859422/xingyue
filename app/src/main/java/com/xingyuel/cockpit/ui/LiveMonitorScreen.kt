@@ -7,6 +7,11 @@ import android.os.Build
 import android.os.Environment
 import android.os.StatFs
 import android.os.SystemClock
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -61,6 +66,12 @@ fun LiveMonitorScreen(
     textSecondary: Color,
     accent: Color,
     onSelectDetail: (MonitorDetailKind) -> Unit = {},
+    onToggleFrontDefrost: () -> Unit = {},
+    onToggleRearDefrost: () -> Unit = {},
+    onSetDriverSeatHeat: (Int) -> Unit = {},
+    onSetDriverSeatVent: (Int) -> Unit = {},
+    onSetPassSeatHeat: (Int) -> Unit = {},
+    onTrunkAction: (String) -> Unit = {},
     onToast: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -89,7 +100,6 @@ fun LiveMonitorScreen(
                 .clip(RoundedCornerShape(18.dp))
                 .background(bgPanel)
                 .border(1.dp, border, RoundedCornerShape(18.dp))
-                .then(if (isCompact) Modifier else Modifier.verticalScroll(rememberScrollState()))
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -253,7 +263,6 @@ fun LiveMonitorScreen(
                 .clip(RoundedCornerShape(18.dp))
                 .background(bgPanel)
                 .border(1.dp, border, RoundedCornerShape(18.dp))
-                .then(if (isCompact) Modifier else Modifier.verticalScroll(rememberScrollState()))
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -359,45 +368,122 @@ fun LiveMonitorScreen(
     }
 
     val autoStatus by AutomationEngine.status.collectAsState()
-    if (isCompact) {
+    var livePopup by remember { mutableStateOf(CarZonePopup.NONE) }
+    var liveFrontDefrost by remember { mutableStateOf(false) }
+
+    Box(modifier = Modifier.fillMaxSize()) {
         Column(
-            modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            LiveCarDynamicsStage(
+            LiveCar3DStudioStage(
                 snapshot = snapshot,
                 vhal = autoStatus.latestVhal,
+                frontDefrostOn = liveFrontDefrost,
                 bgPanel = bgPanel,
                 bgCard = bgCard,
                 border = border,
                 textPrimary = textPrimary,
                 textSecondary = textSecondary,
-                accent = accent
+                accent = accent,
+                onToggleFrontDefrost = {
+                    liveFrontDefrost = !liveFrontDefrost
+                    onToggleFrontDefrost()
+                },
+                onToggleRearDefrost = onToggleRearDefrost,
+                onOpenSeatPanel = { livePopup = CarZonePopup.SEAT },
+                onOpenTrunkPanel = { livePopup = CarZonePopup.TRUNK }
             )
-            leftPanel(Modifier.fillMaxWidth())
-            rightPanel(Modifier.fillMaxWidth())
+            if (isCompact) {
+                leftPanel(Modifier.fillMaxWidth())
+                rightPanel(Modifier.fillMaxWidth())
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    leftPanel(Modifier.weight(1.08f))
+                    rightPanel(Modifier.weight(0.95f))
+                }
+            }
         }
-    } else {
-        Column(
-            modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+
+        // 车内3D透视点击渐显控制浮层（纯应用内 Compose 浮层，无 Dialog）
+        AnimatedVisibility(
+            visible = livePopup != CarZonePopup.NONE,
+            enter = fadeIn() + scaleIn(initialScale = 0.94f),
+            exit = fadeOut() + scaleOut(targetScale = 0.95f),
+            modifier = Modifier.fillMaxSize()
         ) {
-            LiveCarDynamicsStage(
-                snapshot = snapshot,
-                vhal = autoStatus.latestVhal,
-                bgPanel = bgPanel,
-                bgCard = bgCard,
-                border = border,
-                textPrimary = textPrimary,
-                textSecondary = textSecondary,
-                accent = accent
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth().weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.56f))
+                    .noRippleClickable { livePopup = CarZonePopup.NONE },
+                contentAlignment = Alignment.Center
             ) {
-                leftPanel(Modifier.weight(1.08f).fillMaxHeight())
-                rightPanel(Modifier.weight(0.95f).fillMaxHeight())
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth(0.68f)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(bgPanel)
+                        .border(1.2.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(18.dp))
+                        .noRippleClickable {}
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (livePopup == CarZonePopup.SEAT) "棕白真皮座椅 · 快捷控制" else "电动后备箱 · 快捷控制",
+                            color = textPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(bgCard)
+                                .border(1.dp, border, RoundedCornerShape(50))
+                                .bubbleClickable { livePopup = CarZonePopup.NONE }
+                                .padding(horizontal = 12.dp, vertical = 4.dp)
+                        ) {
+                            Text("收起", color = textSecondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    if (livePopup == CarZonePopup.SEAT) {
+                        LiveSeatLevelRow("主驾座椅加热", snapshot.driverSeatHeat, Color(0xFFEF4444), accent, bgCard, border, textPrimary, textSecondary, onSetDriverSeatHeat)
+                        LiveSeatLevelRow("主驾座椅通风", snapshot.driverSeatVent, Color(0xFF0EA5E9), accent, bgCard, border, textPrimary, textSecondary, onSetDriverSeatVent)
+                        LiveSeatLevelRow("副驾座椅加热", snapshot.passengerSeatHeat, Color(0xFFEF4444), accent, bgCard, border, textPrimary, textSecondary, onSetPassSeatHeat)
+                    } else if (livePopup == CarZonePopup.TRUNK) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            listOf("打开" to accent, "急停" to Color(0xFFEF4444), "关闭" to textSecondary).forEach { (lbl, col) ->
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(40.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(col.copy(alpha = 0.16f))
+                                        .border(1.dp, col.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
+                                        .bubbleClickable {
+                                            livePopup = CarZonePopup.NONE
+                                            onTrunkAction(lbl)
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(lbl, color = col, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -533,4 +619,39 @@ private fun cleanHeadUnitMemory(context: Context): Long {
     System.gc()
     val after = ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }.availMem
     return ((after - before) / (1024L * 1024L)).coerceAtLeast(0L)
+}
+
+@Composable
+private fun LiveSeatLevelRow(
+    title: String,
+    selected: Int,
+    activeCol: Color,
+    accent: Color,
+    bgCard: Color,
+    border: Color,
+    textPrimary: Color,
+    textSecondary: Color,
+    onPick: (Int) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(title, color = textSecondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf("关", "1档", "2档", "3档").forEachIndexed { idx, lbl ->
+                val sel = selected == idx
+                val col = if (idx == 0) accent else activeCol
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(34.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(if (sel) col else bgCard)
+                        .border(1.dp, if (sel) col else border, RoundedCornerShape(9.dp))
+                        .bubbleClickable { onPick(idx) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(lbl, color = if (sel) Color.White else textPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
 }
