@@ -379,10 +379,10 @@ fun LiveCarDynamicsStage(
 ) {
     val speed = (snapshot.speedKmh ?: 0).coerceIn(0, 240)
     val rpm = (snapshot.rpm ?: vhal.vhalRpm ?: 0).coerceIn(0, 8000)
-    val steer = snapshot.steeringAngle.coerceIn(-450f, 450f)
+    val steer = (snapshot.steeringAngleRaw ?: 0f).coerceIn(-450f, 450f)
     val fuelPct = (vhal.fuelPercentVhal ?: snapshot.fuelPercent).coerceIn(0f, 100f)
-    val accelPct = (vhal.accelPedalPct ?: 0f).coerceIn(0f, 100f)
-    val brakeOn = vhal.brakePedalOn == true
+    val accelPct = (vhal.accelPedalPct ?: snapshot.accelPercent ?: 0f).coerceIn(0f, 100f)
+    val brakeOn = vhal.brakePedalOn == true || (snapshot.brakePercent ?: 0f) > 5f
 
     var roadPhase by remember { mutableStateOf(0f) }
     var wheelAngle by remember { mutableStateOf(0f) }

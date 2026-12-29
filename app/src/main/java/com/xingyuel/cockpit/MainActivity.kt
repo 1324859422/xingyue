@@ -139,6 +139,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectDragGestures
 import com.xingyuel.cockpit.ui.ClusterEditorOverlay
 import com.xingyuel.cockpit.ui.CompactTopMenuOverlay
 import com.xingyuel.cockpit.ui.SettingsActionRow
