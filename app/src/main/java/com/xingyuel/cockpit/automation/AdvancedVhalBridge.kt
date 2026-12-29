@@ -227,7 +227,7 @@ object AdvancedVhalBridge {
             }
             if (!f.isFinite()) return null
             if (sensorId == SENSOR_FUEL_LEVEL && f > 0f && f < 1e-20f) {
-                Float.floatToRawIntBits(f) / 1000f
+                f.toRawBits() / 1000f
             } else f
         }.getOrNull()
     }
