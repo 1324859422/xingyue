@@ -2372,8 +2372,13 @@ private fun CockpitApp(
                                     if (casting) {
                                         onStopCast()
                                         casting = false
+                                        CockpitBannerBus.show("已关闭仪表投射，正在恢复原厂仪表")
                                     } else {
-                                        casting = onStartCast(selectedDisplayId, activeSkin, snapshot)
+                                        val ok = onStartCast(selectedDisplayId, activeSkin, snapshot)
+                                        casting = ok
+                                        if (ok) {
+                                            CockpitBannerBus.show("已向 #${selectedDisplayId} 屏幕开启「${activeSkin.title}」投射")
+                                        }
                                     }
                                 },
                                 onToggleGridRefresh = { ClusterOverlayConfig.refreshActive() },
@@ -6869,14 +6874,6 @@ private fun ClusterCastScreen(
         }
     }
     Box(modifier = Modifier.fillMaxSize()) {
-    var castFeedbackMsg by remember { mutableStateOf<String?>(null) }
-    var castFeedbackPositive by remember { mutableStateOf(true) }
-    LaunchedEffect(castFeedbackMsg) {
-        if (castFeedbackMsg != null) {
-            delay(2800L)
-            castFeedbackMsg = null
-        }
-    }
     val castGlowBorder by animateColorAsState(
         targetValue = if (casting) Color(0xFF22C55E) else ui.border,
         label = "cast_glow_border"
@@ -7239,10 +7236,15 @@ private fun ClusterCastScreen(
                                     .border(1.dp, if (sel) ui.accent else ui.border, RoundedCornerShape(9.dp))
                                     .bubbleClickable {
                                         dimMode = m
-                                        GeelyDimProjection.setProjection(true, dimCtx, m)
-                                        liveNaviMode = GeelyDimProjection.getStatusInt()
+                                        GeelyDimProjection.currentMode = m
+                                        if (casting) {
+                                            GeelyDimProjection.setProjection(true, dimCtx, m)
+                                            liveNaviMode = GeelyDimProjection.getStatusInt()
+                                            CockpitBannerBus.show("已切换至 DIM 模式 $m")
+                                        } else {
+                                            CockpitBannerBus.show("已预设 DIM 模式 $m（开启投射时生效）", CockpitBannerTone.INFO)
+                                        }
                                         expandedCastMenu = null
-                                        CockpitBannerBus.show("已切换至 DIM 模式 $m")
                                     },
                                 contentAlignment = Alignment.Center
                             ) {
@@ -7274,34 +7276,6 @@ private fun ClusterCastScreen(
                     }
                 }
             }
-            // V15.2.0 投射实时状态反馈胶囊（点击开启/关闭立即弹出清晰动态确认）
-            AnimatedVisibility(
-                visible = castFeedbackMsg != null,
-                enter = fadeIn() + expandVertically(),
-                exit = fadeOut() + shrinkVertically()
-            ) {
-                val fbCol = if (castFeedbackPositive) Color(0xFF22C55E) else Color(0xFFF97316)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(fbCol.copy(alpha = 0.16f))
-                        .border(1.dp, fbCol.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(fbCol))
-                    Text(
-                        text = castFeedbackMsg.orEmpty(),
-                        color = fbCol,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
             // V15.2.0 旗舰级仪表盘投射主控按钮（渐变高光 + 清晰开启/关闭视觉反馈）
             Row(
                 modifier = Modifier
@@ -7317,14 +7291,7 @@ private fun ClusterCastScreen(
                         shape = RoundedCornerShape(16.dp)
                     )
                     .bubbleClickable {
-                        val willStart = !casting
                         onToggleCast()
-                        castFeedbackPositive = willStart
-                        castFeedbackMsg = if (willStart) {
-                            "已向 #${selectedDisplayId} 屏幕发起「${activeSkin.title}」仪表投射"
-                        } else {
-                            "已关闭仪表投射，正在恢复原厂仪表"
-                        }
                     }
                     .padding(horizontal = 13.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,

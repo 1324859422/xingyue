@@ -2288,6 +2288,16 @@ fun PermissionCheckCenterDialog(
     onRefresh: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    var autoCloseTick by remember { mutableIntStateOf(0) }
+    var remainSec by remember(autoCloseTick) { mutableIntStateOf(5) }
+    LaunchedEffect(autoCloseTick) {
+        remainSec = 5
+        while (remainSec > 0) {
+            kotlinx.coroutines.delay(1000L)
+            remainSec -= 1
+        }
+        onDismiss()
+    }
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -2329,7 +2339,7 @@ fun PermissionCheckCenterDialog(
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
                             .background(palette.modalItemBg)
-                            .bubbleClickable { onRefresh() }
+                            .bubbleClickable { autoCloseTick++; onRefresh() }
                             .padding(horizontal = 12.dp, vertical = 6.dp)
                     ) {
                         Text("重新检测", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = palette.modalTextPrimary)
@@ -2341,7 +2351,7 @@ fun PermissionCheckCenterDialog(
                             .bubbleClickable { onDismiss() }
                             .padding(horizontal = 14.dp, vertical = 6.dp)
                     ) {
-                        Text("关闭 ✕", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                        Text("关闭 (${remainSec}s) ✕", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White)
                     }
                 }
             }

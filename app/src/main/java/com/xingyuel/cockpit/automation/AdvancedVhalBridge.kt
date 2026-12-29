@@ -421,8 +421,8 @@ object AdvancedVhalBridge {
 
     fun setPassengerScreen(context: Context, on: Boolean): Boolean {
         ensureInit(context)
-        // V15.6.0 实车验证反转修复（2021款星越L：1 = 常亮开启，0 = 常闭关闭）
-        val v = if (on) 1 else 0
+        // V15.23.0 实车视频 35826.mp4 验证修正（2021款星越L kx11_high：0 = 点亮开启，1 = 息屏关闭）
+        val v = if (on) 0 else 1
         return setFunctionValue(FUNC_PASSENGER_SCREEN, v, ZONE_GLOBAL) ||
             setFunctionValue(FUNC_PASSENGER_SCREEN, v, 0)
     }

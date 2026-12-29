@@ -652,7 +652,7 @@ fun TelemetryChartScreen(
                             textPrimary = textPrimary,
                             textSecondary = textSecondary,
                             accent = accent,
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = if (("speed" !in collapsedKeys) && ("rpm" !in collapsedKeys)) Modifier.fillMaxSize() else Modifier.fillMaxWidth()
                         )
                     }
                     val rpmCard: @Composable () -> Unit = {
@@ -685,22 +685,33 @@ fun TelemetryChartScreen(
                         }
                     } else {
                         pedalCard()
+                        val bothPowerExpanded = ("speed" !in collapsedKeys) && ("rpm" !in collapsedKeys)
+                        val srRowMod = if (bothPowerExpanded) {
+                            Modifier.fillMaxWidth().height(IntrinsicSize.Max)
+                        } else {
+                            Modifier.fillMaxWidth()
+                        }
+                        val srBoxMod = if (bothPowerExpanded) {
+                            Modifier.weight(1f).fillMaxHeight()
+                        } else {
+                            Modifier.weight(1f)
+                        }
                         Row(
-                            modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max),
+                            modifier = srRowMod,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.Top
                         ) {
-                            Box(modifier = Modifier.weight(1f).fillMaxHeight()) { speedCard() }
-                            Box(modifier = Modifier.weight(1f).fillMaxHeight()) { rpmCard() }
+                            Box(modifier = srBoxMod) { speedCard() }
+                            Box(modifier = srBoxMod) { rpmCard() }
                         }
                     }
                 }
             }
 
             // ===== 2. 辅助卡片区（车内外温度双线合一 + 方向盘 / 油耗 / 流量） =====
-            val auxCards = mutableListOf<@Composable () -> Unit>()
+            val auxCards = mutableListOf<Pair<String, @Composable (Boolean) -> Unit>>()
             if (showTempGroup) {
-                auxCards += {
+                auxCards += "temp_dual" to { stretch: Boolean ->
                     val (mode, cardSamples) = resolveCardSamples("temp_dual")
                     val deltaText = cardSamples.lastOrNull()?.let {
                         val diff = abs(it.cabinTempC - it.outdoorTempC)
@@ -734,12 +745,12 @@ fun TelemetryChartScreen(
                         textPrimary = textPrimary,
                         textSecondary = textSecondary,
                         accent = accent,
-                        modifier = Modifier.fillMaxSize()
+                        modifier = if (stretch) Modifier.fillMaxSize() else Modifier.fillMaxWidth()
                     )
                 }
             }
             if (showSteeringGroup) {
-                auxCards += {
+                auxCards += "steering" to { stretch: Boolean ->
                     val (mode, cardSamples) = resolveCardSamples("steering")
                     SingleMetricSparkCard(
                         metric = CurveMetric.STEERING,
@@ -755,12 +766,12 @@ fun TelemetryChartScreen(
                         textPrimary = textPrimary,
                         textSecondary = textSecondary,
                         accent = accent,
-                        modifier = Modifier.fillMaxSize()
+                        modifier = if (stretch) Modifier.fillMaxSize() else Modifier.fillMaxWidth()
                     )
                 }
             }
             if (showCoolantGroup) {
-                auxCards += {
+                auxCards += "coolant" to { stretch: Boolean ->
                     val (mode, cardSamples) = resolveCardSamples("coolant")
                     SingleMetricSparkCard(
                         metric = CurveMetric.COOLANT,
@@ -776,12 +787,12 @@ fun TelemetryChartScreen(
                         textPrimary = textPrimary,
                         textSecondary = textSecondary,
                         accent = accent,
-                        modifier = Modifier.fillMaxSize()
+                        modifier = if (stretch) Modifier.fillMaxSize() else Modifier.fillMaxWidth()
                     )
                 }
             }
             if (showTrafficGroup) {
-                auxCards += {
+                auxCards += "traffic" to { stretch: Boolean ->
                     val (mode, cardSamples) = resolveCardSamples("traffic")
                     SingleMetricSparkCard(
                         metric = CurveMetric.TRAFFIC,
@@ -797,7 +808,7 @@ fun TelemetryChartScreen(
                         textPrimary = textPrimary,
                         textSecondary = textSecondary,
                         accent = accent,
-                        modifier = Modifier.fillMaxSize()
+                        modifier = if (stretch) Modifier.fillMaxSize() else Modifier.fillMaxWidth()
                     )
                 }
             }
@@ -805,7 +816,7 @@ fun TelemetryChartScreen(
             if (auxCards.isNotEmpty()) {
                 if (isCompact) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        auxCards.forEach { it() }
+                        auxCards.forEach { (_, card) -> card(false) }
                     }
                 } else {
                     Column(
@@ -813,14 +824,21 @@ fun TelemetryChartScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         auxCards.chunked(2).forEach { pair ->
+                            val bothExpanded = pair.size == 2 &&
+                                (pair[0].first !in collapsedKeys) &&
+                                (pair[1].first !in collapsedKeys)
                             Row(
-                                modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max),
+                                modifier = if (bothExpanded) Modifier.fillMaxWidth().height(IntrinsicSize.Max) else Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.Top
                             ) {
-                                Box(modifier = Modifier.weight(1f).fillMaxHeight()) { pair[0]() }
+                                Box(modifier = if (bothExpanded) Modifier.weight(1f).fillMaxHeight() else Modifier.weight(1f)) {
+                                    pair[0].second(bothExpanded)
+                                }
                                 if (pair.size > 1) {
-                                    Box(modifier = Modifier.weight(1f).fillMaxHeight()) { pair[1]() }
+                                    Box(modifier = if (bothExpanded) Modifier.weight(1f).fillMaxHeight() else Modifier.weight(1f)) {
+                                        pair[1].second(bothExpanded)
+                                    }
                                 } else {
                                     Spacer(modifier = Modifier.weight(1f))
                                 }

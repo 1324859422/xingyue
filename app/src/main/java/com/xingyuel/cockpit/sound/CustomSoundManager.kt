@@ -8,7 +8,6 @@ import android.media.ToneGenerator
 import android.os.Build
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
-import com.xingyuel.cockpit.R
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -144,46 +143,16 @@ class CustomSoundManager(context: Context) {
                     _ttsStatusLabel.value = if (ok) "车机中文语音已就绪" else "车机语音已就绪（默认音色）"
                 } else {
                     _ttsReady.value = false
-                    _ttsStatusLabel.value = "车机无 TTS，使用内置高清语音"
+                    _ttsStatusLabel.value = "车机无 TTS，请使用自定义音频或提示音"
                 }
             }
         }.onFailure {
             _ttsReady.value = false
-            _ttsStatusLabel.value = "使用内置高清语音包"
+            _ttsStatusLabel.value = "可使用自定义音频或系统提示音"
         }
     }
 
-    fun hasBuiltinRaw(event: SoundEvent): Boolean = builtinRawRes(event) != null
-
-    private fun builtinRawRes(event: SoundEvent): Int? = when (event) {
-        SoundEvent.GEAR_D -> R.raw.snd_gear_d
-        SoundEvent.GEAR_N -> R.raw.snd_gear_n
-        SoundEvent.GEAR_R -> R.raw.snd_gear_r
-        SoundEvent.GEAR_P -> R.raw.snd_gear_p
-        SoundEvent.GEAR_M -> R.raw.snd_gear_m
-        SoundEvent.STARTUP -> R.raw.snd_startup
-        SoundEvent.DOOR_OPEN -> R.raw.snd_door_open
-        SoundEvent.DOOR_FR_OPEN_OCC -> R.raw.snd_door_fr_open_occ
-        SoundEvent.DOOR_FR_OPEN_EMPTY -> R.raw.snd_door_fr_open_empty
-        SoundEvent.DOOR_RL_OPEN -> R.raw.snd_door_rl_open
-        SoundEvent.DOOR_RR_OPEN -> R.raw.snd_door_rr_open
-        SoundEvent.TRUNK_OPEN -> R.raw.snd_trunk_open
-        SoundEvent.HOOD_OPEN -> R.raw.snd_hood_open
-        SoundEvent.DOOR_CLOSE -> R.raw.snd_door_close
-        SoundEvent.DOOR_FR_CLOSE_OCC -> R.raw.snd_door_fr_close_occ
-        SoundEvent.DOOR_FR_CLOSE_EMPTY -> R.raw.snd_door_fr_close_empty
-        SoundEvent.DOOR_RL_CLOSE -> R.raw.snd_door_rl_close
-        SoundEvent.DOOR_RR_CLOSE -> R.raw.snd_door_rr_close
-        SoundEvent.TRUNK_CLOSE -> R.raw.snd_trunk_close
-        SoundEvent.HOOD_CLOSE -> R.raw.snd_hood_close
-        SoundEvent.DOOR_ALERT -> R.raw.snd_door_alert
-        SoundEvent.ALERT_FR -> R.raw.snd_alert_fr
-        SoundEvent.ALERT_RL -> R.raw.snd_alert_rl
-        SoundEvent.ALERT_RR -> R.raw.snd_alert_rr
-        SoundEvent.ALERT_TRUNK -> R.raw.snd_alert_trunk
-        SoundEvent.ALERT_HOOD -> R.raw.snd_alert_hood
-        else -> null
-    }
+    fun hasBuiltinRaw(@Suppress("UNUSED_PARAMETER") event: SoundEvent): Boolean = false
 
     private val fileCache = ConcurrentHashMap<SoundEvent, String>()
     @Volatile
@@ -291,7 +260,7 @@ class CustomSoundManager(context: Context) {
     fun testCurrentChannelVolume() {
         val ch = audioChannel
         if (!speakText("当前为${ch.label}播报通道，音量测试正常")) {
-            playRawRes(R.raw.snd_startup) || run { playBuiltInTone(ToneGenerator.TONE_PROP_ACK); true }
+            playBuiltInTone(ToneGenerator.TONE_PROP_ACK)
         }
     }
 
@@ -299,7 +268,6 @@ class CustomSoundManager(context: Context) {
         if (!forcePreview && (!masterEnabled || !isEventEnabled(event))) return
         val mode = getSourceMode(event)
         val customFile = findCustomFile(event)
-        val rawRes = builtinRawRes(event)
 
         when (mode) {
             SoundSourceMode.CUSTOM_FILE -> {
@@ -307,13 +275,11 @@ class CustomSoundManager(context: Context) {
                     playFile(customFile)
                     return
                 }
-                if (rawRes != null && playRawRes(rawRes)) return
                 if (speakText(getCustomText(event))) return
                 playBuiltInTone(event.defaultTone)
             }
             SoundSourceMode.TTS -> {
                 if (speakText(getCustomText(event))) return
-                if (rawRes != null && playRawRes(rawRes)) return
                 playBuiltInTone(event.defaultTone)
             }
             SoundSourceMode.BUILTIN -> {
@@ -321,7 +287,6 @@ class CustomSoundManager(context: Context) {
                     playFile(customFile)
                     return
                 }
-                if (rawRes != null && playRawRes(rawRes)) return
                 if (speakText(getCustomText(event))) return
                 playBuiltInTone(event.defaultTone)
             }
@@ -370,25 +335,6 @@ class CustomSoundManager(context: Context) {
         }
     }
 
-    private fun playRawRes(resId: Int): Boolean {
-        return runCatching {
-            mediaPlayer?.release()
-            val afd = appCtx.resources.openRawResourceFd(resId) ?: return false
-            val mp = MediaPlayer()
-            mp.setAudioAttributes(buildAudioAttributes())
-            afd.use {
-                mp.setDataSource(it.fileDescriptor, it.startOffset, it.length)
-            }
-            mp.setOnCompletionListener { player ->
-                runCatching { player.release() }
-                if (mediaPlayer === player) mediaPlayer = null
-            }
-            mp.prepare()
-            mp.start()
-            mediaPlayer = mp
-            true
-        }.getOrDefault(false)
-    }
 
     private fun playBuiltInTone(tone: Int) {
         runCatching {
