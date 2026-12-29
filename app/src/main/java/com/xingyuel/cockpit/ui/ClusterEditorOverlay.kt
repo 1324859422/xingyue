@@ -15,6 +15,8 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Slider
@@ -322,10 +324,13 @@ fun ClusterEditorOverlay(
             .noRippleClickable { requestDismiss() },
         contentAlignment = Alignment.Center
     ) {
+        val screenHdp = LocalConfiguration.current.screenHeightDp
+        val maxCanvasH = (screenHdp * 0.44f).dp.coerceIn(132.dp, 260.dp)
         Column(
             modifier = Modifier
                 .fillMaxWidth(if (isCompact) 0.97f else 0.93f)
                 .widthIn(max = 1080.dp)
+                .heightIn(max = (screenHdp * 0.94f).dp)
                 .graphicsLayer {
                     scaleX = panelScale
                     scaleY = panelScale
@@ -335,8 +340,9 @@ fun ClusterEditorOverlay(
                 .background(modalBg)
                 .border(1.dp, border, RoundedCornerShape(22.dp))
                 .clickable(enabled = false) {}
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(9.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             // 顶部标题栏
             Row(
@@ -402,10 +408,14 @@ fun ClusterEditorOverlay(
                 }
             }
 
-            // 1920×720 (8:3) 实景主题交互画布
+            // 1920×720 (8:3) 实景主题交互画布（横屏手机自动限高，确保底部方向微调与缩放栏完整露出）
+            Box(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.Center
+            ) {
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
+                    .heightIn(max = maxCanvasH)
                     .aspectRatio(1920f / 720f)
                     .clip(RoundedCornerShape(14.dp))
                     .background(
@@ -624,6 +634,8 @@ fun ClusterEditorOverlay(
                         }
                     }
                 }
+            }
+
             }
 
             // 模块开关与选中切换条

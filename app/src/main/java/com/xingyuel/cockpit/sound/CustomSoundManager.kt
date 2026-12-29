@@ -130,7 +130,18 @@ class CustomSoundManager(context: Context) {
     private val _ttsReady = MutableStateFlow(false)
     val ttsReady: StateFlow<Boolean> = _ttsReady.asStateFlow()
 
-    private val _ttsStatusLabel = MutableStateFlow("车机语音初始化中...")
+    /** V15.31.0 自动区分手机端 vs 星越L车机端：手机端优先调用系统内置 TTS + 媒体通道 */
+    val isCarHeadUnit: Boolean = run {
+        val pmAuto = runCatching {
+            appCtx.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_AUTOMOTIVE)
+        }.getOrDefault(false)
+        val hw = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} ${android.os.Build.BOARD} ${android.os.Build.DEVICE}".lowercase(Locale.US)
+        val isGeelyHw = hw.contains("geely") || hw.contains("ecarx") || hw.contains("kx11") || hw.contains("sa8155")
+        val hasEcarxClass = runCatching { Class.forName("com.ecarx.xui.adaptapi.car.Car"); true }.getOrDefault(false)
+        pmAuto || isGeelyHw || hasEcarxClass
+    }
+
+    private val _ttsStatusLabel = MutableStateFlow(if (isCarHeadUnit) "车机语音初始化中..." else "手机系统 TTS 初始化中...")
     val ttsStatusLabel: StateFlow<String> = _ttsStatusLabel.asStateFlow()
 
     init {
@@ -141,13 +152,22 @@ class CustomSoundManager(context: Context) {
         runCatching {
             tts = TextToSpeech(appCtx) { status ->
                 if (status == TextToSpeech.SUCCESS) {
-                    val langRes = runCatching { tts?.setLanguage(Locale.CHINA) }.getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
+                    val langRes = runCatching {
+                        val r1 = tts?.setLanguage(Locale.CHINA) ?: TextToSpeech.LANG_NOT_SUPPORTED
+                        if (r1 == TextToSpeech.LANG_MISSING_DATA || r1 == TextToSpeech.LANG_NOT_SUPPORTED) {
+                            tts?.setLanguage(Locale.SIMPLIFIED_CHINESE) ?: r1
+                        } else r1
+                    }.getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
                     val ok = langRes != TextToSpeech.LANG_MISSING_DATA && langRes != TextToSpeech.LANG_NOT_SUPPORTED
                     _ttsReady.value = true
-                    _ttsStatusLabel.value = if (ok) "车机中文语音已就绪" else "车机语音已就绪（默认音色）"
+                    _ttsStatusLabel.value = if (isCarHeadUnit) {
+                        if (ok) "车机中文语音已就绪" else "车机语音已就绪（默认音色）"
+                    } else {
+                        if (ok) "手机系统中文 TTS 已就绪（媒体通道）" else "手机系统 TTS 已就绪（默认音色）"
+                    }
                 } else {
                     _ttsReady.value = false
-                    _ttsStatusLabel.value = "车机无 TTS，请使用自定义音频或提示音"
+                    _ttsStatusLabel.value = if (isCarHeadUnit) "车机无 TTS，请使用自定义音频或提示音" else "手机未启用系统 TTS 引擎"
                 }
             }
         }.onFailure {
@@ -170,6 +190,7 @@ class CustomSoundManager(context: Context) {
         get() {
             val saved = prefs.getString("audio_channel", null)
             if (saved != null) return SoundAudioChannel.fromId(saved)
+            if (!isCarHeadUnit) return SoundAudioChannel.MEDIA
             return if (prefs.getBoolean("use_nav_channel", true)) SoundAudioChannel.NAVIGATION else SoundAudioChannel.MEDIA
         }
         set(v) {
@@ -385,11 +406,20 @@ class CustomSoundManager(context: Context) {
         }
     }
 
+    fun stopSpeaking() {
+        runCatching { tts?.stop() }
+    }
+
     fun speakText(text: String): Boolean {
         val engine = tts ?: return false
         if (!_ttsReady.value || text.isBlank()) return false
         return runCatching {
-            val ch = audioChannel
+            // 手机端确定走系统媒体通道，避免导航/辅助通道在部分手机上被静音或路由异常
+            val ch = if (!isCarHeadUnit && prefs.getString("audio_channel", null) == null) {
+                SoundAudioChannel.MEDIA
+            } else {
+                audioChannel
+            }
             val attrs = AudioAttributes.Builder()
                 .setUsage(ch.usage)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)

@@ -102,7 +102,8 @@ enum class SteeringWheelAction(val id: String, val label: String) {
     OPEN_BINZ("open_binz", "回到 Binz小助手"),
     TOGGLE_SEAT_HEAT("toggle_seat_heat", "切换主驾座椅加热"),
     MUTE_TOGGLE("mute_toggle", "静音 / 取消静音"),
-    TOGGLE_CLUSTER_CAST("toggle_cluster_cast", "开关仪表盘投射（投射/回原厂）");
+    TOGGLE_CLUSTER_CAST("toggle_cluster_cast", "开关仪表盘投射（投射/回原厂）"),
+    OPEN_AI_ASSISTANT("open_ai_assistant", "唤醒 AI 语音助手（语音对话）");
 
     companion object {
         fun fromId(id: String?): SteeringWheelAction =
