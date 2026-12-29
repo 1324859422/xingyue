@@ -25,9 +25,14 @@ class BootReceiver : BroadcastReceiver() {
         if (prefs.getBoolean("auto_wake_enabled", false) || AutomationPrefs.hasAnyActiveAutomation()) {
             AutoWakeService.start(context)
         }
-        if (prefs.getBoolean("auto_start", false)) {
+        val isPackageUpdated = action == Intent.ACTION_MY_PACKAGE_REPLACED
+        if (isPackageUpdated || prefs.getBoolean("auto_start", false)) {
             val launch = Intent(context, MainActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP
+                )
             }
             runCatching { context.startActivity(launch) }
         }

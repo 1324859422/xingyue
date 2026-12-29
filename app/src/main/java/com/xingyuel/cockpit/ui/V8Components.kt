@@ -19,6 +19,9 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -519,6 +522,7 @@ fun RedesignedMediaCard(
     onVolumeSet: (targetPercent: Int) -> Unit,
     onPickerOpenChange: (Boolean) -> Unit = {},
     onExpandDetail: () -> Unit = {},
+    onSeekTo: (positionMs: Long) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     // 纯卡内切换面板（彻底弃用 DropdownMenu，避免车机 Android 9 弹窗无响应）
@@ -530,8 +534,27 @@ fun RedesignedMediaCard(
         ?: musicApps.firstOrNull { it.packageName.isNotBlank() && it.packageName == nowPlaying.packageName }
         ?: musicApps.firstOrNull()
     val hasLiveLyric = nowPlaying.lastLyricAtMs > 0L
+    var cardProgressWidthPx by remember { mutableIntStateOf(240) }
+    var cardSeeking by remember { mutableStateOf(false) }
+    var cardSeekMs by remember { mutableLongStateOf(0L) }
+    var cardSeekHoldUntil by remember { mutableLongStateOf(0L) }
+    var cardLivePosMs by remember { mutableLongStateOf(nowPlaying.positionMs) }
+    LaunchedEffect(nowPlaying.positionMs, nowPlaying.updatedAtMs, nowPlaying.title) {
+        if (!cardSeeking && System.currentTimeMillis() >= cardSeekHoldUntil) {
+            cardLivePosMs = nowPlaying.positionMs
+        }
+    }
+    LaunchedEffect(isPlaying, nowPlaying.durationMs, cardSeeking) {
+        while (isPlaying && !cardSeeking && nowPlaying.durationMs > 0L) {
+            kotlinx.coroutines.delay(500L)
+            if (!cardSeeking && cardLivePosMs < nowPlaying.durationMs) {
+                cardLivePosMs = (cardLivePosMs + 500L).coerceAtMost(nowPlaying.durationMs)
+            }
+        }
+    }
+    val cardDisplayPosMs = if (cardSeeking) cardSeekMs else cardLivePosMs
     val progressFrac = if (nowPlaying.durationMs > 0L) {
-        (nowPlaying.positionMs.toFloat() / nowPlaying.durationMs.toFloat()).coerceIn(0f, 1f)
+        (cardDisplayPosMs.toFloat() / nowPlaying.durationMs.toFloat()).coerceIn(0f, 1f)
     } else if (isPlaying) 0.35f else 0f
     // 针对深色/彩色音乐卡片（白字模式）统一采用深色半透明磨砂底，彻底杜绝白字配浅白底冲突
     val isLightMediaText = palette.mediaTextPrimary == Color.White
@@ -787,65 +810,123 @@ fun RedesignedMediaCard(
                         }
                     }
 
-                    // 纤细进度条
+                    // V15.2.0 可拖动跟手进度条（22dp 触控热区 + 发光圆珠）
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(3.dp)
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(mediaTrackBg)
+                            .height(22.dp)
+                            .onSizeChanged { if (it.width > 0) cardProgressWidthPx = it.width }
+                            .pointerInput(nowPlaying.durationMs) {
+                                detectTapGestures { offset ->
+                                    if (nowPlaying.durationMs > 0L) {
+                                        val ratio = (offset.x / cardProgressWidthPx.toFloat()).coerceIn(0f, 1f)
+                                        val target = (nowPlaying.durationMs * ratio).toLong()
+                                        cardLivePosMs = target
+                                        cardSeekHoldUntil = System.currentTimeMillis() + 950L
+                                        onSeekTo(target)
+                                    }
+                                }
+                            }
+                            .pointerInput(nowPlaying.durationMs) {
+                                detectHorizontalDragGestures(
+                                    onDragStart = { offset ->
+                                        if (nowPlaying.durationMs > 0L) {
+                                            val ratio = (offset.x / cardProgressWidthPx.toFloat()).coerceIn(0f, 1f)
+                                            cardSeekMs = (nowPlaying.durationMs * ratio).toLong()
+                                            cardSeeking = true
+                                        }
+                                    },
+                                    onDragEnd = {
+                                        if (cardSeeking) {
+                                            cardLivePosMs = cardSeekMs
+                                            cardSeekHoldUntil = System.currentTimeMillis() + 950L
+                                            cardSeeking = false
+                                            onSeekTo(cardSeekMs)
+                                        }
+                                    },
+                                    onDragCancel = { cardSeeking = false },
+                                    onHorizontalDrag = { change, _ ->
+                                        if (nowPlaying.durationMs > 0L) {
+                                            change.consume()
+                                            val ratio = (change.position.x / cardProgressWidthPx.toFloat()).coerceIn(0f, 1f)
+                                            cardSeekMs = (nowPlaying.durationMs * ratio).toLong()
+                                        }
+                                    }
+                                )
+                            },
+                        contentAlignment = Alignment.Center
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(progressFrac.coerceIn(0.03f, 1f))
-                                .fillMaxHeight()
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(palette.mediaLyricActive)
-                        )
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val cy = size.height / 2f
+                            val pad = 5.dp.toPx()
+                            val tw = (size.width - pad * 2f).coerceAtLeast(1f)
+                            val th = if (cardSeeking) 6.dp.toPx() else 4.dp.toPx()
+                            val tx = pad + tw * progressFrac
+                            drawRoundRect(
+                                color = mediaTrackBg,
+                                topLeft = Offset(pad, cy - th / 2f),
+                                size = Size(tw, th),
+                                cornerRadius = CornerRadius(th / 2f, th / 2f)
+                            )
+                            drawRoundRect(
+                                brush = Brush.horizontalGradient(listOf(palette.accent, palette.mediaLyricActive)),
+                                topLeft = Offset(pad, cy - th / 2f),
+                                size = Size((tw * progressFrac).coerceAtLeast(th), th),
+                                cornerRadius = CornerRadius(th / 2f, th / 2f)
+                            )
+                            val r = if (cardSeeking) 6.5.dp.toPx() else 4.5.dp.toPx()
+                            drawCircle(palette.mediaLyricActive.copy(alpha = if (cardSeeking) 0.32f else 0.16f), r * 1.65f, Offset(tx, cy))
+                            drawCircle(Color.White, r, Offset(tx, cy))
+                        }
                     }
                 }
 
-                // ===== 现代感矢量播控栏（纯 Canvas 矢量图标，精致圆角磨砂按钮） =====
+                // ===== V15.2.0 旗舰级圆润磨砂播控栏（精致圆形按钮 + 渐变发光播放键） =====
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(18.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // 上一首 |◀◀
                     Box(
                         modifier = Modifier
-                            .weight(1f)
-                            .height(36.dp)
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(mediaBtnSurface)
-                            .border(1.dp, mediaOutline, RoundedCornerShape(999.dp))
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(
+                                Brush.verticalGradient(listOf(mediaBtnSurface.copy(alpha = 0.92f), mediaBtnSurface.copy(alpha = 0.62f)))
+                            )
+                            .border(1.dp, mediaOutline, CircleShape)
                             .bubbleClickable { onPrev() },
                         contentAlignment = Alignment.Center
                     ) {
                         MediaSkipIcon(isNext = false, color = palette.mediaTextPrimary)
                     }
 
-                    // 播放 / 暂停（主高光胶囊按钮）
                     Box(
                         modifier = Modifier
-                            .weight(1.35f)
-                            .height(38.dp)
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(palette.mediaPrimaryBtnBg)
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(
+                                Brush.linearGradient(listOf(palette.mediaPrimaryBtnBg, palette.accent))
+                            )
+                            .border(
+                                width = if (isPlaying) 1.6.dp else 1.dp,
+                                color = Color.White.copy(alpha = if (isPlaying) 0.5f else 0.24f),
+                                shape = CircleShape
+                            )
                             .bubbleClickable { onPlayPause() },
                         contentAlignment = Alignment.Center
                     ) {
                         MediaPlayPauseIcon(isPlaying = isPlaying, color = palette.mediaPrimaryBtnText)
                     }
 
-                    // 下一首 ▶▶|
                     Box(
                         modifier = Modifier
-                            .weight(1f)
-                            .height(36.dp)
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(mediaBtnSurface)
-                            .border(1.dp, mediaOutline, RoundedCornerShape(999.dp))
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(
+                                Brush.verticalGradient(listOf(mediaBtnSurface.copy(alpha = 0.92f), mediaBtnSurface.copy(alpha = 0.62f)))
+                            )
+                            .border(1.dp, mediaOutline, CircleShape)
                             .bubbleClickable { onNext() },
                         contentAlignment = Alignment.Center
                     ) {
@@ -962,65 +1043,55 @@ fun RedesignedMediaCard(
 
 @Composable
 private fun MediaPlayPauseIcon(isPlaying: Boolean, color: Color) {
-    Canvas(modifier = Modifier.size(18.dp)) {
+    Canvas(modifier = Modifier.size(19.dp)) {
         val w = size.width
         val h = size.height
         if (isPlaying) {
-            val barW = w * 0.24f
-            val r = CornerRadius(barW * 0.45f, barW * 0.45f)
-            drawRoundRect(color = color, topLeft = Offset(w * 0.18f, h * 0.12f), size = Size(barW, h * 0.76f), cornerRadius = r)
-            drawRoundRect(color = color, topLeft = Offset(w * 0.58f, h * 0.12f), size = Size(barW, h * 0.76f), cornerRadius = r)
+            val barW = w * 0.23f
+            val r = CornerRadius(barW * 0.5f, barW * 0.5f)
+            drawRoundRect(color = color, topLeft = Offset(w * 0.20f, h * 0.14f), size = Size(barW, h * 0.72f), cornerRadius = r)
+            drawRoundRect(color = color, topLeft = Offset(w * 0.57f, h * 0.14f), size = Size(barW, h * 0.72f), cornerRadius = r)
         } else {
             val path = Path().apply {
-                moveTo(w * 0.24f, h * 0.12f)
-                lineTo(w * 0.86f, h * 0.50f)
-                lineTo(w * 0.24f, h * 0.88f)
+                moveTo(w * 0.28f, h * 0.18f)
+                lineTo(w * 0.82f, h * 0.50f)
+                lineTo(w * 0.28f, h * 0.82f)
                 close()
             }
             drawPath(path = path, color = color)
+            drawPath(path = path, color = color, style = Stroke(width = w * 0.12f, cap = StrokeCap.Round, join = StrokeJoin.Round))
         }
     }
 }
 
 @Composable
 private fun MediaSkipIcon(isNext: Boolean, color: Color) {
-    Canvas(modifier = Modifier.size(18.dp)) {
+    Canvas(modifier = Modifier.size(17.dp)) {
         val w = size.width
         val h = size.height
-        val barW = w * 0.13f
+        val barW = w * 0.14f
         val r = CornerRadius(barW * 0.5f, barW * 0.5f)
+        val roundStroke = Stroke(width = w * 0.11f, cap = StrokeCap.Round, join = StrokeJoin.Round)
         if (isNext) {
-            val p1 = Path().apply {
-                moveTo(w * 0.14f, h * 0.20f)
-                lineTo(w * 0.52f, h * 0.50f)
-                lineTo(w * 0.14f, h * 0.80f)
+            val tri = Path().apply {
+                moveTo(w * 0.20f, h * 0.22f)
+                lineTo(w * 0.64f, h * 0.50f)
+                lineTo(w * 0.20f, h * 0.78f)
                 close()
             }
-            val p2 = Path().apply {
-                moveTo(w * 0.44f, h * 0.20f)
-                lineTo(w * 0.78f, h * 0.50f)
-                lineTo(w * 0.44f, h * 0.80f)
-                close()
-            }
-            drawPath(p1, color = color)
-            drawPath(p2, color = color)
-            drawRoundRect(color = color, topLeft = Offset(w * 0.78f, h * 0.20f), size = Size(barW, h * 0.60f), cornerRadius = r)
+            drawPath(tri, color = color)
+            drawPath(tri, color = color, style = roundStroke)
+            drawRoundRect(color = color, topLeft = Offset(w * 0.72f, h * 0.19f), size = Size(barW, h * 0.62f), cornerRadius = r)
         } else {
-            drawRoundRect(color = color, topLeft = Offset(w * 0.09f, h * 0.20f), size = Size(barW, h * 0.60f), cornerRadius = r)
-            val p1 = Path().apply {
-                moveTo(w * 0.56f, h * 0.20f)
-                lineTo(w * 0.22f, h * 0.50f)
-                lineTo(w * 0.56f, h * 0.80f)
+            drawRoundRect(color = color, topLeft = Offset(w * 0.14f, h * 0.19f), size = Size(barW, h * 0.62f), cornerRadius = r)
+            val tri = Path().apply {
+                moveTo(w * 0.80f, h * 0.22f)
+                lineTo(w * 0.36f, h * 0.50f)
+                lineTo(w * 0.80f, h * 0.78f)
                 close()
             }
-            val p2 = Path().apply {
-                moveTo(w * 0.86f, h * 0.20f)
-                lineTo(w * 0.48f, h * 0.50f)
-                lineTo(w * 0.86f, h * 0.80f)
-                close()
-            }
-            drawPath(p1, color = color)
-            drawPath(p2, color = color)
+            drawPath(tri, color = color)
+            drawPath(tri, color = color, style = roundStroke)
         }
     }
 }

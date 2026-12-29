@@ -66,7 +66,7 @@ fun LiveMonitorScreen(
     textSecondary: Color,
     accent: Color,
     onSelectDetail: (MonitorDetailKind) -> Unit = {},
-    onToggleFrontDefrost: () -> Unit = {},
+    onToggleFrontDefrost: (Boolean) -> Unit = {},
     onToggleRearDefrost: () -> Unit = {},
     onSetDriverSeatHeat: (Int) -> Unit = {},
     onSetDriverSeatVent: (Int) -> Unit = {},
@@ -389,8 +389,9 @@ fun LiveMonitorScreen(
                 textSecondary = textSecondary,
                 accent = accent,
                 onToggleFrontDefrost = {
-                    liveFrontDefrost = !liveFrontDefrost
-                    onToggleFrontDefrost()
+                    val next = !liveFrontDefrost
+                    liveFrontDefrost = next
+                    onToggleFrontDefrost(next)
                 },
                 onToggleRearDefrost = onToggleRearDefrost,
                 onOpenSeatPanel = { livePopup = CarZonePopup.SEAT },
@@ -459,9 +460,9 @@ fun LiveMonitorScreen(
                     }
 
                     if (livePopup == CarZonePopup.SEAT) {
-                        LiveSeatLevelRow("主驾座椅加热", snapshot.driverSeatHeat, Color(0xFFEF4444), accent, bgCard, border, textPrimary, textSecondary, onSetDriverSeatHeat)
-                        LiveSeatLevelRow("主驾座椅通风", snapshot.driverSeatVent, Color(0xFF0EA5E9), accent, bgCard, border, textPrimary, textSecondary, onSetDriverSeatVent)
-                        LiveSeatLevelRow("副驾座椅加热", snapshot.passengerSeatHeat, Color(0xFFEF4444), accent, bgCard, border, textPrimary, textSecondary, onSetPassSeatHeat)
+                        LiveSeatLevelRow("主驾座椅加热", snapshot.driverSeatHeat, ::heatLevelColor, accent, bgCard, border, textPrimary, textSecondary, onSetDriverSeatHeat)
+                        LiveSeatLevelRow("主驾座椅通风", snapshot.driverSeatVent, ::ventLevelColor, accent, bgCard, border, textPrimary, textSecondary, onSetDriverSeatVent)
+                        LiveSeatLevelRow("副驾座椅加热", snapshot.passengerSeatHeat, ::heatLevelColor, accent, bgCard, border, textPrimary, textSecondary, onSetPassSeatHeat)
                     } else if (livePopup == CarZonePopup.TRUNK) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             listOf("打开" to accent, "急停" to Color(0xFFEF4444), "关闭" to textSecondary).forEach { (lbl, col) ->
@@ -625,7 +626,7 @@ private fun cleanHeadUnitMemory(context: Context): Long {
 private fun LiveSeatLevelRow(
     title: String,
     selected: Int,
-    activeCol: Color,
+    levelColorProvider: (Int) -> Color,
     accent: Color,
     bgCard: Color,
     border: Color,
@@ -638,7 +639,7 @@ private fun LiveSeatLevelRow(
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             listOf("关", "1档", "2档", "3档").forEachIndexed { idx, lbl ->
                 val sel = selected == idx
-                val col = if (idx == 0) accent else activeCol
+                val col = if (idx == 0) accent else levelColorProvider(idx)
                 Box(
                     modifier = Modifier
                         .weight(1f)

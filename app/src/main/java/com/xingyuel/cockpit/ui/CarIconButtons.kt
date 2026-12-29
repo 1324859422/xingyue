@@ -4,6 +4,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -58,6 +59,7 @@ fun TactileIconButton(
     badge: String? = null,
     isAltIconState: Boolean = false,
     isActionPulse: Boolean = false,
+    levelDots: Int = 0,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
@@ -108,6 +110,24 @@ fun TactileIconButton(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
+        if (levelDots in 1..3) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(2.5.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                for (dot in 1..3) {
+                    Box(
+                        modifier = Modifier
+                            .size(4.5.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (dot <= levelDots) Color.White
+                                else Color.White.copy(alpha = 0.30f)
+                            )
+                    )
+                }
+            }
+        }
         if (!badge.isNullOrBlank()) {
             Box(
                 modifier = Modifier
@@ -334,6 +354,103 @@ fun CarQuickVectorIcon(
                 drawLine(tint, Offset(w * 0.46f, h * 0.32f), Offset(w * 0.78f, h * 0.32f), strokeWidth = sw, cap = StrokeCap.Round)
                 drawLine(tint, Offset(w * 0.50f, h * 0.48f), Offset(w * 0.82f, h * 0.48f), strokeWidth = sw, cap = StrokeCap.Round)
             }
+        }
+    }
+}
+
+/**
+ * 小米 SU7 风格自动收起挡位浮条（V15.1.0）：
+ * - 点击顶部加热/通风图标后在下方平滑展开，与顶部按钮双向实时同步
+ * - 支持直接点选 关 / 1档 / 2档 / 3档，每一档自带渐进高光色，无操作约 3 秒后自动优雅收起
+ */
+@Composable
+fun XiaomiFloatingLevelBar(
+    title: String,
+    selectedLevel: Int,
+    levelColorProvider: (Int) -> Color,
+    bgPanel: Color,
+    bgCard: Color,
+    border: Color,
+    textPrimary: Color,
+    textSecondary: Color,
+    onSelectLevel: (Int) -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val activeAccent = if (selectedLevel > 0) levelColorProvider(selectedLevel) else border
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(13.dp))
+            .background(bgPanel)
+            .border(1.2.dp, activeAccent.copy(alpha = 0.72f), RoundedCornerShape(13.dp))
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.widthIn(min = 82.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(if (selectedLevel > 0) activeAccent else textSecondary.copy(alpha = 0.5f))
+            )
+            Text(
+                text = title,
+                color = textPrimary,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 1
+            )
+        }
+        Row(
+            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            listOf("关", "1档", "2档", "3档").forEachIndexed { lv, lbl ->
+                val isSel = selectedLevel == lv
+                val chipCol = if (lv == 0) textSecondary else levelColorProvider(lv)
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(32.dp)
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(
+                            if (isSel) {
+                                if (lv == 0) chipCol.copy(alpha = 0.28f) else chipCol
+                            } else bgCard
+                        )
+                        .border(
+                            width = if (isSel) 1.3.dp else 1.dp,
+                            color = if (isSel) chipCol else border,
+                            shape = RoundedCornerShape(9.dp)
+                        )
+                        .bubbleClickable { onSelectLevel(lv) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = lbl,
+                        color = if (isSel && lv > 0) Color.White else if (isSel) textPrimary else textSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = if (isSel) FontWeight.ExtraBold else FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(50))
+                .background(bgCard)
+                .border(1.dp, border, RoundedCornerShape(50))
+                .bubbleClickable { onClose() }
+                .padding(horizontal = 9.dp, vertical = 4.dp)
+        ) {
+            Text("收起", color = textSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
         }
     }
 }

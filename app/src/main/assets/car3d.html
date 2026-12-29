@@ -1,0 +1,894 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+<title>Xingyue L 3D Studio</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; user-select: none; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: #070D19; touch-action: none; }
+  #stage { width: 100%; height: 100%; display: block; }
+</style>
+</head>
+<body>
+<canvas id="stage"></canvas>
+<script src="three_bundle.min.js"></script>
+<script>
+(function () {
+  if (!window.THREE) {
+    if (window.AndroidCar3D && window.AndroidCar3D.onWebGLError) window.AndroidCar3D.onWebGLError('NO_THREE');
+    return;
+  }
+  var THREE = window.THREE;
+  var canvas = document.getElementById('stage');
+
+  var renderer;
+  try {
+    renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true, alpha: false, powerPreference: 'high-performance' });
+  } catch (e) {
+    if (window.AndroidCar3D && window.AndroidCar3D.onWebGLError) window.AndroidCar3D.onWebGLError('NO_WEBGL');
+    return;
+  }
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setSize(window.innerWidth || 960, window.innerHeight || 420);
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.18;
+
+  var scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x070D19);
+  scene.fog = new THREE.FogExp2(0x070D19, 0.042);
+
+  var camera = new THREE.PerspectiveCamera(36, (window.innerWidth || 960) / Math.max(1, window.innerHeight || 420), 0.1, 80);
+
+  // ===== Showroom Studio Lighting =====
+  var hemiLight = new THREE.HemisphereLight(0xDCEAFF, 0x1A2233, 0.95);
+  scene.add(hemiLight);
+
+  var keyLight = new THREE.DirectionalLight(0xFFFDF8, 1.85);
+  keyLight.position.set(5.5, 8.5, 6.0);
+  scene.add(keyLight);
+
+  var rimLight = new THREE.DirectionalLight(0x7CC8FF, 1.15);
+  rimLight.position.set(-6.0, 4.5, -5.5);
+  scene.add(rimLight);
+
+  var fillLight = new THREE.DirectionalLight(0xFFE4C4, 0.55);
+  fillLight.position.set(-4.5, 2.5, 4.5);
+  scene.add(fillLight);
+
+  var cabinLight = new THREE.PointLight(0xFFF1DC, 0.9, 4.5);
+  cabinLight.position.set(0, 1.38, 0.1);
+  scene.add(cabinLight);
+
+  // ===== Studio Floor + Luminous Turntable Ring + Speed Grid =====
+  var floorGroup = new THREE.Group();
+  scene.add(floorGroup);
+
+  var floorGeo = new THREE.CircleGeometry(14, 64);
+  var floorMat = new THREE.MeshStandardMaterial({ color: 0x091120, roughness: 0.34, metalness: 0.42 });
+  var floorMesh = new THREE.Mesh(floorGeo, floorMat);
+  floorMesh.rotation.x = -Math.PI / 2;
+  floorMesh.position.y = 0;
+  floorGroup.add(floorMesh);
+
+  // Soft radial shadow under car
+  var shadowCanvas = document.createElement('canvas');
+  shadowCanvas.width = 256; shadowCanvas.height = 256;
+  var sctx = shadowCanvas.getContext('2d');
+  var sgrad = sctx.createRadialGradient(128, 128, 18, 128, 128, 124);
+  sgrad.addColorStop(0, 'rgba(0,0,0,0.88)');
+  sgrad.addColorStop(0.55, 'rgba(0,0,0,0.45)');
+  sgrad.addColorStop(1, 'rgba(0,0,0,0)');
+  sctx.fillStyle = sgrad;
+  sctx.fillRect(0, 0, 256, 256);
+  var shadowTex = new THREE.CanvasTexture(shadowCanvas);
+  var shadowPlane = new THREE.Mesh(
+    new THREE.PlaneGeometry(5.6, 2.9),
+    new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, depthWrite: false })
+  );
+  shadowPlane.rotation.x = -Math.PI / 2;
+  shadowPlane.position.y = 0.008;
+  floorGroup.add(shadowPlane);
+
+  // Luminous turntable rings (mood-reactive)
+  var ringMat = new THREE.MeshBasicMaterial({ color: 0x38BDF8, transparent: true, opacity: 0.42, side: THREE.DoubleSide });
+  var outerRing = new THREE.Mesh(new THREE.RingGeometry(2.92, 2.98, 72), ringMat);
+  outerRing.rotation.x = -Math.PI / 2;
+  outerRing.position.y = 0.012;
+  floorGroup.add(outerRing);
+
+  var innerRingMat = new THREE.MeshBasicMaterial({ color: 0x38BDF8, transparent: true, opacity: 0.16, side: THREE.DoubleSide });
+  var innerRing = new THREE.Mesh(new THREE.RingGeometry(2.55, 2.57, 72), innerRingMat);
+  innerRing.rotation.x = -Math.PI / 2;
+  innerRing.position.y = 0.011;
+  floorGroup.add(innerRing);
+
+  // Subtle floor road dashes (scroll backward when speed > 0)
+  var roadLines = [];
+  var roadLineMat = new THREE.MeshBasicMaterial({ color: 0x60A5FA, transparent: true, opacity: 0.22 });
+  for (var i = 0; i < 12; i++) {
+    var lineM = new THREE.Mesh(new THREE.PlaneGeometry(0.95, 0.045), roadLineMat);
+    lineM.rotation.x = -Math.PI / 2;
+    lineM.position.set(-7.5 + i * 1.5, 0.014, (i % 2 === 0 ? -1.45 : 1.45));
+    floorGroup.add(lineM);
+    roadLines.push(lineM);
+  }
+
+  // ===== Dynamic Airflow / Wind Ribbons (visible when driving) =====
+  var windGroup = new THREE.Group();
+  scene.add(windGroup);
+  var windStreaks = [];
+  var windMat = new THREE.MeshBasicMaterial({ color: 0x7DD3FC, transparent: true, opacity: 0.0 });
+  for (var w = 0; w < 14; w++) {
+    var streak = new THREE.Mesh(new THREE.BoxGeometry(0.75 + (w % 3) * 0.35, 0.014, 0.014), windMat);
+    var side = (w % 2 === 0) ? 1 : -1;
+    streak.position.set(
+      -2.6 + (w * 0.42),
+      0.55 + (w % 4) * 0.28,
+      side * (1.05 + (w % 3) * 0.24)
+    );
+    windGroup.add(streak);
+    windStreaks.push(streak);
+  }
+
+  // ===== Materials: 2021 Geely Xingyue L (极光白 Pearl White + 棕白双拼 Interior) =====
+  var pearlWhiteMat = new THREE.MeshStandardMaterial({
+    color: 0xF5F7FA,
+    roughness: 0.18,
+    metalness: 0.24
+  });
+  var glossBlackMat = new THREE.MeshStandardMaterial({
+    color: 0x111722,
+    roughness: 0.16,
+    metalness: 0.55
+  });
+  var chromeMat = new THREE.MeshStandardMaterial({
+    color: 0xE2E8F0,
+    roughness: 0.12,
+    metalness: 0.92
+  });
+  var darkTrimMat = new THREE.MeshStandardMaterial({
+    color: 0x1C222D,
+    roughness: 0.62,
+    metalness: 0.18
+  });
+  var tintedGlassMat = new THREE.MeshStandardMaterial({
+    color: 0x162436,
+    roughness: 0.08,
+    metalness: 0.72,
+    transparent: true,
+    opacity: 0.46
+  });
+  var frontGlassMat = new THREE.MeshStandardMaterial({
+    color: 0x1A2C42,
+    emissive: 0xFF9500,
+    emissiveIntensity: 0.0,
+    roughness: 0.08,
+    metalness: 0.65,
+    transparent: true,
+    opacity: 0.48
+  });
+  var rearGlassMat = new THREE.MeshStandardMaterial({
+    color: 0x1A2C42,
+    emissive: 0xFF9500,
+    emissiveIntensity: 0.0,
+    roughness: 0.08,
+    metalness: 0.65,
+    transparent: true,
+    opacity: 0.52
+  });
+  var cognacLeatherMat = new THREE.MeshStandardMaterial({
+    color: 0x8F532E,
+    roughness: 0.55,
+    metalness: 0.08
+  });
+  var ivoryLeatherMat = new THREE.MeshStandardMaterial({
+    color: 0xEFECE4,
+    roughness: 0.52,
+    metalness: 0.06
+  });
+  var driverSeatMat = new THREE.MeshStandardMaterial({
+    color: 0x995B34,
+    emissive: 0x000000,
+    emissiveIntensity: 0.0,
+    roughness: 0.52,
+    metalness: 0.08
+  });
+  var passSeatMat = new THREE.MeshStandardMaterial({
+    color: 0x995B34,
+    emissive: 0x000000,
+    emissiveIntensity: 0.0,
+    roughness: 0.52,
+    metalness: 0.08
+  });
+  var drlMat = new THREE.MeshBasicMaterial({ color: 0xF0F9FF });
+  var headlightMat = new THREE.MeshStandardMaterial({ color: 0xFFFFFF, emissive: 0xE0F2FE, emissiveIntensity: 1.4, roughness: 0.1 });
+  var tailBarMat = new THREE.MeshStandardMaterial({ color: 0xDC2626, emissive: 0xEF4444, emissiveIntensity: 1.15, roughness: 0.15 });
+  var turnLeftMat = new THREE.MeshStandardMaterial({ color: 0xF59E0B, emissive: 0xFF9500, emissiveIntensity: 0.0, roughness: 0.2 });
+  var turnRightMat = new THREE.MeshStandardMaterial({ color: 0xF59E0B, emissive: 0xFF9500, emissiveIntensity: 0.0, roughness: 0.2 });
+  var ambientStripMat = new THREE.MeshBasicMaterial({ color: 0x38BDF8 });
+
+  // ===== Car Root & Chassis Pivot (Front = +X, Rear = -X, Up = +Y, Left/Driver = -Z) =====
+  var carRoot = new THREE.Group();
+  scene.add(carRoot);
+  var bodyPivot = new THREE.Group();
+  carRoot.add(bodyPivot);
+
+  var clickableMeshes = [];
+  function tagClickable(mesh, zone) {
+    mesh.userData.hitZone = zone;
+    clickableMeshes.push(mesh);
+    return mesh;
+  }
+
+  // 1) Sculpted Lower SUV Body (Extruded 2021 Xingyue L side silhouette with smooth bevels)
+  var lowerShape = new THREE.Shape();
+  lowerShape.moveTo(-2.12, 0.36);
+  lowerShape.lineTo(2.14, 0.36);
+  lowerShape.quadraticCurveTo(2.26, 0.42, 2.26, 0.62);
+  lowerShape.quadraticCurveTo(2.26, 0.92, 2.12, 1.00);
+  lowerShape.lineTo(1.22, 1.06); // hood beltline
+  lowerShape.lineTo(-1.92, 1.08); // shoulder line
+  lowerShape.quadraticCurveTo(-2.16, 1.06, -2.20, 0.86);
+  lowerShape.lineTo(-2.22, 0.46);
+  lowerShape.quadraticCurveTo(-2.20, 0.36, -2.12, 0.36);
+
+  var lowerGeo = new THREE.ExtrudeGeometry(lowerShape, {
+    depth: 1.58,
+    bevelEnabled: true,
+    bevelThickness: 0.14,
+    bevelSize: 0.08,
+    bevelSegments: 5,
+    curveSegments: 16
+  });
+  lowerGeo.translate(0, 0, -0.79);
+  var lowerBody = new THREE.Mesh(lowerGeo, pearlWhiteMat);
+  bodyPivot.add(lowerBody);
+
+  // Dark lower rocker cladding & wheel arch trim
+  var rockerGeo = new THREE.BoxGeometry(4.36, 0.14, 1.84);
+  var rocker = new THREE.Mesh(rockerGeo, darkTrimMat);
+  rocker.position.set(0.02, 0.34, 0);
+  bodyPivot.add(rocker);
+
+  // Sculpted Hood Power-Dome
+  var hoodMesh = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.08, 1.44), pearlWhiteMat);
+  hoodMesh.position.set(1.56, 1.06, 0);
+  hoodMesh.rotation.z = -0.055;
+  bodyPivot.add(hoodMesh);
+
+  // 2) Roofline & Pillars (Floating SUV Greenhouse)
+  var roofGeo = new THREE.BoxGeometry(2.18, 0.08, 1.40);
+  var roofMesh = new THREE.Mesh(roofGeo, pearlWhiteMat);
+  roofMesh.position.set(-0.34, 1.62, 0);
+  bodyPivot.add(roofMesh);
+
+  // Panoramic Glass Sunroof (semi-transparent dark glass!)
+  var sunroofMesh = new THREE.Mesh(new THREE.BoxGeometry(1.55, 0.04, 1.08), tintedGlassMat);
+  sunroofMesh.position.set(-0.28, 1.655, 0);
+  bodyPivot.add(sunroofMesh);
+
+  // Silver Roof Rails
+  for (var rz of [-0.62, 0.62]) {
+    var rail = new THREE.Mesh(new THREE.BoxGeometry(1.96, 0.045, 0.045), chromeMat);
+    rail.position.set(-0.34, 1.67, rz);
+    bodyPivot.add(rail);
+  }
+
+  // Pillars (A / B / C / D) on both sides
+  for (var pz of [-0.69, 0.69]) {
+    // A-pillar
+    var aPil = new THREE.Mesh(new THREE.BoxGeometry(0.085, 0.68, 0.07), glossBlackMat);
+    aPil.position.set(0.92, 1.33, pz);
+    aPil.rotation.z = 0.56;
+    bodyPivot.add(aPil);
+    // B-pillar
+    var bPil = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.56, 0.055), glossBlackMat);
+    bPil.position.set(0.02, 1.34, pz);
+    bodyPivot.add(bPil);
+    // C-pillar
+    var cPil = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.56, 0.055), glossBlackMat);
+    cPil.position.set(-0.92, 1.34, pz);
+    bodyPivot.add(cPil);
+    // D-pillar (Pearl White sculpted)
+    var dPil = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.58, 0.08), pearlWhiteMat);
+    dPil.position.set(-1.58, 1.33, pz);
+    dPil.rotation.z = -0.36;
+    bodyPivot.add(dPil);
+    // Chrome Beltline Window Trim
+    var belt = new THREE.Mesh(new THREE.BoxGeometry(2.58, 0.028, 0.03), chromeMat);
+    belt.position.set(-0.28, 1.08, pz * 1.15);
+    bodyPivot.add(belt);
+    // Side Windows (semi-transparent so Cognac/Ivory cabin shines through!)
+    var sideWin = new THREE.Mesh(new THREE.PlaneGeometry(2.26, 0.48), tintedGlassMat);
+    sideWin.position.set(-0.25, 1.35, pz * 1.04);
+    sideWin.rotation.y = pz > 0 ? 0 : Math.PI;
+    bodyPivot.add(sideWin);
+    // Side Mirrors (Pearl White + Turn Signal)
+    var mir = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.11, 0.20), pearlWhiteMat);
+    mir.position.set(0.76, 1.12, pz * 1.32);
+    bodyPivot.add(mir);
+    var mirLed = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.02, 0.14), pz < 0 ? turnLeftMat : turnRightMat);
+    mirLed.position.set(0.81, 1.12, pz * 1.37);
+    bodyPivot.add(mirLed);
+  }
+
+  // 3) FRONT WINDSHIELD (Exact Raked Glass — Clickable for Front Defrost!)
+  var frontWindshield = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.72, 1.36), frontGlassMat);
+  frontWindshield.position.set(0.94, 1.34, 0);
+  frontWindshield.rotation.z = 0.58;
+  tagClickable(frontWindshield, 'front_windshield');
+  bodyPivot.add(frontWindshield);
+
+  // Rising warm heat-wave ribbons on front windshield (visible ONLY when frontDefrostOn)
+  var frontDefrostWaves = new THREE.Group();
+  var waveMat = new THREE.MeshBasicMaterial({ color: 0xFBBF24, transparent: true, opacity: 0.0 });
+  for (var fw = -2; fw <= 2; fw++) {
+    var wBar = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.34, 0.045), waveMat);
+    wBar.position.set(0.97, 1.32, fw * 0.22);
+    wBar.rotation.z = 0.58;
+    frontDefrostWaves.add(wBar);
+  }
+  bodyPivot.add(frontDefrostWaves);
+
+  // 4) Geely Xingyue L Front Grille (能量音弦直瀑格栅) + LED Headlights
+  var grilleFrame = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.36, 1.06), chromeMat);
+  grilleFrame.position.set(2.26, 0.78, 0);
+  bodyPivot.add(grilleFrame);
+  var grilleBack = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.31, 0.98), glossBlackMat);
+  grilleBack.position.set(2.265, 0.78, 0);
+  bodyPivot.add(grilleBack);
+  // Vertical Chrome Waterfall Bars
+  for (var gb = -6; gb <= 6; gb++) {
+    var bar = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.29, 0.022), chromeMat);
+    bar.position.set(2.31, 0.78, gb * 0.072);
+    bodyPivot.add(bar);
+  }
+  // Headlights + DRL + Front Turn Signals
+  for (var hz of [-0.68, 0.68]) {
+    var hl = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.12, 0.36), headlightMat);
+    hl.position.set(2.20, 0.88, hz);
+    bodyPivot.add(hl);
+    var drl = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.03, 0.38), drlMat);
+    drl.position.set(2.21, 0.94, hz);
+    bodyPivot.add(drl);
+    var fTurn = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.035, 0.22), hz < 0 ? turnLeftMat : turnRightMat);
+    fTurn.position.set(2.22, 0.81, hz * 1.04);
+    bodyPivot.add(fTurn);
+  }
+  // Lower Front Silver Skid Plate
+  var frontSkid = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.11, 1.32), chromeMat);
+  frontSkid.position.set(2.22, 0.39, 0);
+  bodyPivot.add(frontSkid);
+
+  // 5) HINGED ELECTRIC TAILGATE + FULL-WIDTH THROUGH-TYPE LED TAILLIGHT (贯穿式尾灯)
+  var trunkPivot = new THREE.Group();
+  trunkPivot.position.set(-1.46, 1.60, 0); // top roof hinge!
+  bodyPivot.add(trunkPivot);
+
+  // Rear Spoiler
+  var spoiler = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.07, 1.36), pearlWhiteMat);
+  spoiler.position.set(-0.08, 0.03, 0);
+  trunkPivot.add(spoiler);
+
+  // Rear Windshield Glass (Clickable for Rear Defrost!)
+  var rearWindshield = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.56, 1.28), rearGlassMat);
+  rearWindshield.position.set(-0.28, -0.25, 0);
+  rearWindshield.rotation.z = -0.44;
+  tagClickable(rearWindshield, 'rear_windshield');
+  trunkPivot.add(rearWindshield);
+
+  // Tailgate Lower Pearl White Panel (Clickable for Trunk!)
+  var tailgatePanel = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.54, 1.54), pearlWhiteMat);
+  tailgatePanel.position.set(-0.62, -0.78, 0);
+  tagClickable(tailgatePanel, 'trunk');
+  trunkPivot.add(tailgatePanel);
+
+  // Full-Width Through-Type LED Taillight Bar (贯穿式尾灯)
+  var tailBar = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.085, 1.56), tailBarMat);
+  tailBar.position.set(-0.68, -0.62, 0);
+  tagClickable(tailBar, 'trunk');
+  trunkPivot.add(tailBar);
+
+  // Rear Turn Signals
+  for (var rtz of [-0.66, 0.66]) {
+    var rTurn = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.045, 0.24), rtz < 0 ? turnLeftMat : turnRightMat);
+    rTurn.position.set(-0.69, -0.69, rtz);
+    trunkPivot.add(rTurn);
+  }
+
+  // Rear Lower Bumper Diffuser + Dual Chrome Exhausts
+  var rearDiff = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.14, 1.48), darkTrimMat);
+  rearDiff.position.set(-2.22, 0.39, 0);
+  bodyPivot.add(rearDiff);
+  for (var ez of [-0.52, 0.52]) {
+    var ex = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.07, 0.22), chromeMat);
+    ex.position.set(-2.26, 0.38, ez);
+    bodyPivot.add(ex);
+  }
+
+  // 6) COGNAC BROWN & IVORY WHITE TWO-TONE INTERIOR (棕白双拼内饰 + 米级三联屏)
+  var cabinGroup = new THREE.Group();
+  bodyPivot.add(cabinGroup);
+
+  // Cabin Floor + Ivory Center Tunnel
+  var cabinFloor = new THREE.Mesh(new THREE.BoxGeometry(2.35, 0.06, 1.38), darkTrimMat);
+  cabinFloor.position.set(-0.18, 0.56, 0);
+  cabinGroup.add(cabinFloor);
+
+  var consoleBody = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.34, 0.28), ivoryLeatherMat);
+  consoleBody.position.set(0.24, 0.74, 0);
+  cabinGroup.add(consoleBody);
+
+  var armrest = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.08, 0.26), cognacLeatherMat);
+  armrest.position.set(-0.08, 0.94, 0);
+  cabinGroup.add(armrest);
+
+  // Dashboard (Cognac upper + Ivory lower)
+  var dashUpper = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.12, 1.38), cognacLeatherMat);
+  dashUpper.position.set(0.84, 1.04, 0);
+  cabinGroup.add(dashUpper);
+  var dashLower = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.22, 1.36), ivoryLeatherMat);
+  dashLower.position.set(0.86, 0.88, 0);
+  cabinGroup.add(dashLower);
+
+  // Iconic Xingyue L 米级三联屏 (Triple Screen)
+  var screenBezel = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.16, 1.24), glossBlackMat);
+  screenBezel.position.set(0.68, 1.12, 0);
+  cabinGroup.add(screenBezel);
+  var screenGlowMat = new THREE.MeshBasicMaterial({ color: 0x38BDF8 });
+  for (var sc = -1; sc <= 1; sc++) {
+    var scPane = new THREE.Mesh(new THREE.PlaneGeometry(0.35, 0.12), screenGlowMat);
+    scPane.position.set(0.652, 1.12, sc * 0.40);
+    scPane.rotation.y = -Math.PI / 2;
+    cabinGroup.add(scPane);
+  }
+
+  // Ambient Lighting Strip across Dashboard
+  var ambStrip = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.018, 1.32), ambientStripMat);
+  ambStrip.position.set(0.63, 0.98, 0);
+  cabinGroup.add(ambStrip);
+
+  // Steering Wheel (Rotates with steeringAngleRaw!)
+  var steerWheelGroup = new THREE.Group();
+  steerWheelGroup.position.set(0.48, 1.06, -0.36);
+  steerWheelGroup.rotation.z = -0.35;
+  cabinGroup.add(steerWheelGroup);
+
+  var swRim = new THREE.Mesh(new THREE.TorusGeometry(0.155, 0.022, 12, 28), cognacLeatherMat);
+  swRim.rotation.y = Math.PI / 2;
+  steerWheelGroup.add(swRim);
+  var swHub = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.04, 16), glossBlackMat);
+  swHub.rotation.z = Math.PI / 2;
+  steerWheelGroup.add(swHub);
+  var swSpoke = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.035, 0.28), chromeMat);
+  steerWheelGroup.add(swSpoke);
+
+  // Sculpted Front Seats (Cognac Brown + Ivory Center Inserts, Clickable!)
+  function buildSeat(zPos, mainMat, zoneName) {
+    var sg = new THREE.Group();
+    sg.position.set(0.02, 0.62, zPos);
+    var cushion = new THREE.Mesh(new THREE.BoxGeometry(0.50, 0.12, 0.44), mainMat);
+    cushion.position.set(0.04, 0.08, 0);
+    tagClickable(cushion, zoneName);
+    sg.add(cushion);
+
+    var cushionInsert = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.04, 0.26), ivoryLeatherMat);
+    cushionInsert.position.set(0.05, 0.135, 0);
+    tagClickable(cushionInsert, zoneName);
+    sg.add(cushionInsert);
+
+    var backrest = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.56, 0.42), mainMat);
+    backrest.position.set(-0.20, 0.38, 0);
+    backrest.rotation.z = 0.20;
+    tagClickable(backrest, zoneName);
+    sg.add(backrest);
+
+    var backInsert = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.40, 0.24), ivoryLeatherMat);
+    backInsert.position.set(-0.15, 0.39, 0);
+    backInsert.rotation.z = 0.20;
+    tagClickable(backInsert, zoneName);
+    sg.add(backInsert);
+
+    var headrest = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.17, 0.22), cognacLeatherMat);
+    headrest.position.set(-0.26, 0.72, 0);
+    headrest.rotation.z = 0.14;
+    tagClickable(headrest, zoneName);
+    sg.add(headrest);
+
+    return sg;
+  }
+  cabinGroup.add(buildSeat(-0.36, driverSeatMat, 'seat_driver'));
+  cabinGroup.add(buildSeat(0.36, passSeatMat, 'seat_pass'));
+
+  // Rear Cognac + Ivory Bench Seat
+  var rearBench = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.14, 1.24), cognacLeatherMat);
+  rearBench.position.set(-0.88, 0.68, 0);
+  cabinGroup.add(rearBench);
+  var rearBack = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.52, 1.24), cognacLeatherMat);
+  rearBack.position.set(-1.14, 0.98, 0);
+  rearBack.rotation.z = 0.22;
+  cabinGroup.add(rearBack);
+  var rearInsert = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.36, 0.96), ivoryLeatherMat);
+  rearInsert.position.set(-1.08, 0.98, 0);
+  rearInsert.rotation.z = 0.22;
+  cabinGroup.add(rearInsert);
+
+  // 7) 4 Multi-Spoke Alloy Wheels + Brake Discs + Red Calipers
+  var tireMat = new THREE.MeshStandardMaterial({ color: 0x16191F, roughness: 0.82, metalness: 0.08 });
+  var rimMat = new THREE.MeshStandardMaterial({ color: 0xCBD5E1, roughness: 0.22, metalness: 0.88 });
+  var caliperMat = new THREE.MeshStandardMaterial({ color: 0xDC2626, roughness: 0.3, metalness: 0.4 });
+
+  var wheelSpinGroups = [];
+  var frontSteerGroups = [];
+  var wheelCoords = [
+    { x: 1.34, z: -0.92, front: true },
+    { x: 1.34, z: 0.92, front: true },
+    { x: -1.32, z: -0.92, front: false },
+    { x: -1.32, z: 0.92, front: false }
+  ];
+  wheelCoords.forEach(function (wc) {
+    var steerG = new THREE.Group();
+    steerG.position.set(wc.x, 0.37, wc.z);
+    carRoot.add(steerG);
+    if (wc.front) frontSteerGroups.push(steerG);
+
+    // Red brake caliper (does not spin)
+    var cal = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.18, 0.08), caliperMat);
+    cal.position.set(wc.front ? -0.14 : 0.14, 0.04, wc.z > 0 ? -0.04 : 0.04);
+    steerG.add(cal);
+
+    var spinG = new THREE.Group();
+    steerG.add(spinG);
+    wheelSpinGroups.push(spinG);
+
+    var tire = new THREE.Mesh(new THREE.CylinderGeometry(0.37, 0.37, 0.24, 28), tireMat);
+    tire.rotation.x = Math.PI / 2;
+    spinG.add(tire);
+
+    var rim = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.24, 0.25, 20), rimMat);
+    rim.rotation.x = Math.PI / 2;
+    spinG.add(rim);
+
+    // 5 metallic spokes
+    for (var sp = 0; sp < 5; sp++) {
+      var spoke = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.045, 0.265), glossBlackMat);
+      spoke.rotation.z = (sp * Math.PI) / 5;
+      spinG.add(spoke);
+    }
+    var hubCap = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.065, 0.27, 14), chromeMat);
+    hubCap.rotation.x = Math.PI / 2;
+    spinG.add(hubCap);
+  });
+
+  // ===== Optional Custom GLB Hot-Swap Support =====
+  var customGlbLoaded = false;
+  window.loadCustomGlb = function (fileUrl) {
+    if (!window.GLTFLoader || !fileUrl || customGlbLoaded) return;
+    try {
+      var loader = new window.GLTFLoader();
+      loader.load(fileUrl, function (gltf) {
+        var model = gltf.scene;
+        var box = new THREE.Box3().setFromObject(model);
+        var size = new THREE.Vector3();
+        box.getSize(size);
+        var maxDim = Math.max(size.x, size.y, size.z, 0.01);
+        var scale = 4.4 / maxDim;
+        model.scale.setScalar(scale);
+        box.setFromObject(model);
+        var center = new THREE.Vector3();
+        box.getCenter(center);
+        model.position.set(-center.x, -box.min.y, -center.z);
+        carRoot.visible = false;
+        scene.add(model);
+        customGlbLoaded = true;
+      }, undefined, function () {});
+    } catch (e) {}
+  };
+
+  // ===== Camera Orbit State & Smooth Presets =====
+  var camYaw = 0.68, targetYaw = 0.68;
+  var camPitch = 0.30, targetPitch = 0.30;
+  var camDist = 6.2, targetDist = 6.2;
+  var lookTarget = new THREE.Vector3(0, 0.82, 0);
+  var desiredLook = new THREE.Vector3(0, 0.82, 0);
+  var isInteriorMode = false;
+
+  window.setCameraPreset = function (preset) {
+    isInteriorMode = (preset === 'interior');
+    if (preset === 'exterior') {
+      targetYaw = 0.68; targetPitch = 0.30; targetDist = 6.2;
+      desiredLook.set(0, 0.82, 0);
+    } else if (preset === 'interior') {
+      // Smoothly fly inside the Cognac/Ivory cabin!
+      targetYaw = -1.52; targetPitch = 0.14; targetDist = 1.05;
+      desiredLook.set(0.45, 1.05, 0.0);
+    } else if (preset === 'top') {
+      targetYaw = 0.02; targetPitch = 1.32; targetDist = 6.6;
+      desiredLook.set(0, 0.72, 0);
+    } else if (preset === 'rear') {
+      targetYaw = -2.62; targetPitch = 0.28; targetDist = 5.6;
+      desiredLook.set(-0.35, 0.86, 0);
+    }
+  };
+
+  // ===== Live Vehicle State (Pushed from Kotlin) =====
+  var vState = {
+    speed: 0,
+    rpm: 0,
+    steer: 0,
+    accel: 0,
+    brake: 0,
+    frontDefrost: false,
+    rearDefrost: false,
+    driverHeat: 0,
+    driverVent: 0,
+    passHeat: 0,
+    trunkOpen: false,
+    turnLeft: false,
+    turnRight: false,
+    nightStudio: true
+  };
+
+  window.updateCarState = function (jsonStr) {
+    try {
+      var d = (typeof jsonStr === 'string') ? JSON.parse(jsonStr) : jsonStr;
+      for (var k in d) { if (d.hasOwnProperty(k)) vState[k] = d[k]; }
+    } catch (e) {}
+  };
+
+  // ===== Touch / Pointer 360 Orbit + Pinch Zoom + Raycast Tap =====
+  var raycaster = new THREE.Raycaster();
+  var pointerNdc = new THREE.Vector2();
+  var activeTouches = {};
+  var dragActive = false;
+  var startX = 0, startY = 0, lastX = 0, lastY = 0;
+  var movedDist = 0;
+  var lastPinchDist = 0;
+
+  function onTapAt(clientX, clientY) {
+    var rect = canvas.getBoundingClientRect();
+    pointerNdc.x = ((clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
+    pointerNdc.y = -((clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1;
+    raycaster.setFromCamera(pointerNdc, camera);
+    var hits = raycaster.intersectObjects(clickableMeshes, false);
+    if (hits.length > 0) {
+      var zone = hits[0].object.userData.hitZone;
+      if (zone && window.AndroidCar3D && window.AndroidCar3D.onZoneClick) {
+        window.AndroidCar3D.onZoneClick(zone);
+      }
+    }
+  }
+
+  canvas.addEventListener('touchstart', function (e) {
+    if (e.touches.length === 1) {
+      dragActive = true;
+      startX = lastX = e.touches[0].clientX;
+      startY = lastY = e.touches[0].clientY;
+      movedDist = 0;
+      lastPinchDist = 0;
+    } else if (e.touches.length === 2) {
+      dragActive = false;
+      var dx = e.touches[0].clientX - e.touches[1].clientX;
+      var dy = e.touches[0].clientY - e.touches[1].clientY;
+      lastPinchDist = Math.sqrt(dx * dx + dy * dy);
+    }
+  }, { passive: true });
+
+  canvas.addEventListener('touchmove', function (e) {
+    if (e.touches.length === 1 && dragActive) {
+      var cx = e.touches[0].clientX;
+      var cy = e.touches[0].clientY;
+      var dx = cx - lastX;
+      var dy = cy - lastY;
+      lastX = cx; lastY = cy;
+      movedDist += Math.abs(dx) + Math.abs(dy);
+      targetYaw -= dx * 0.0095;
+      targetPitch = Math.max(-0.08, Math.min(1.42, targetPitch + dy * 0.0075));
+    } else if (e.touches.length === 2) {
+      var pdx = e.touches[0].clientX - e.touches[1].clientX;
+      var pdy = e.touches[0].clientY - e.touches[1].clientY;
+      var pd = Math.sqrt(pdx * pdx + pdy * pdy);
+      if (lastPinchDist > 0) {
+        var delta = (lastPinchDist - pd) * 0.015;
+        targetDist = Math.max(0.85, Math.min(9.5, targetDist + delta));
+      }
+      lastPinchDist = pd;
+    }
+  }, { passive: true });
+
+  canvas.addEventListener('touchend', function (e) {
+    if (e.touches.length === 0) {
+      if (dragActive && movedDist < 14) {
+        onTapAt(startX, startY);
+      }
+      dragActive = false;
+      lastPinchDist = 0;
+    }
+  }, { passive: true });
+
+  // Mouse fallback for desktop/emulator
+  canvas.addEventListener('mousedown', function (e) {
+    dragActive = true;
+    startX = lastX = e.clientX;
+    startY = lastY = e.clientY;
+    movedDist = 0;
+  });
+  window.addEventListener('mousemove', function (e) {
+    if (!dragActive) return;
+    var dx = e.clientX - lastX;
+    var dy = e.clientY - lastY;
+    lastX = e.clientX; lastY = e.clientY;
+    movedDist += Math.abs(dx) + Math.abs(dy);
+    targetYaw -= dx * 0.009;
+    targetPitch = Math.max(-0.08, Math.min(1.42, targetPitch + dy * 0.007));
+  });
+  window.addEventListener('mouseup', function () {
+    if (dragActive && movedDist < 10) onTapAt(startX, startY);
+    dragActive = false;
+  });
+
+  window.addEventListener('resize', function () {
+    var w = window.innerWidth || 960;
+    var h = Math.max(1, window.innerHeight || 420);
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+    renderer.setSize(w, h);
+  });
+
+  // ===== Render Loop (Zero-Burn Pause/Resume Controlled by Kotlin) =====
+  var running = true;
+  var rafId = 0;
+  var lastTime = performance.now();
+  var wheelAngle = 0;
+  var trunkAngle = 0;
+
+  window.pause3D = function () {
+    running = false;
+    if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+  };
+  window.resume3D = function () {
+    if (!running) {
+      running = true;
+      lastTime = performance.now();
+      rafId = requestAnimationFrame(animate);
+    }
+  };
+
+  function seatHeatColor(lv) {
+    if (lv >= 3) return 0xFF2D20;
+    if (lv === 2) return 0xFF6B2B;
+    return 0xFF9F1C;
+  }
+  function seatVentColor(lv) {
+    if (lv >= 3) return 0x0284C7;
+    if (lv === 2) return 0x0EA5E9;
+    return 0x38BDF8;
+  }
+
+  function animate(now) {
+    if (!running) return;
+    rafId = requestAnimationFrame(animate);
+    var dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+    lastTime = now;
+    var t = now * 0.001;
+
+    // 1) Smooth Camera Damping
+    camYaw += (targetYaw - camYaw) * Math.min(1, dt * 8.5);
+    camPitch += (targetPitch - camPitch) * Math.min(1, dt * 8.5);
+    camDist += (targetDist - camDist) * Math.min(1, dt * 7.0);
+    lookTarget.lerp(desiredLook, Math.min(1, dt * 7.0));
+
+    var cosP = Math.cos(camPitch);
+    camera.position.set(
+      lookTarget.x + camDist * cosP * Math.cos(camYaw),
+      Math.max(0.28, lookTarget.y + camDist * Math.sin(camPitch)),
+      lookTarget.z + camDist * cosP * Math.sin(camYaw)
+    );
+    camera.lookAt(lookTarget);
+
+    // 2) Studio Day/Night Backdrop
+    var bgHex = vState.nightStudio ? 0x070D19 : 0x162438;
+    scene.background.setHex(bgHex);
+    scene.fog.color.setHex(bgHex);
+    hemiLight.intensity = vState.nightStudio ? 0.95 : 1.35;
+
+    // 3) Driving Physics: Wheel Spin, Steering, Chassis Pitch/Roll, Road & Wind
+    var spd = Math.max(0, Number(vState.speed) || 0);
+    var wheelRadPerSec = (spd / 3.6) / 0.37;
+    wheelAngle -= wheelRadPerSec * dt;
+    for (var wi = 0; wi < wheelSpinGroups.length; wi++) {
+      wheelSpinGroups[wi].rotation.z = wheelAngle;
+    }
+
+    var steerDeg = Number(vState.steer) || 0;
+    var wheelSteerRad = Math.max(-0.46, Math.min(0.46, (steerDeg / 450) * 0.45));
+    for (var si = 0; si < frontSteerGroups.length; si++) {
+      frontSteerGroups[si].rotation.y = wheelSteerRad;
+    }
+    steerWheelGroup.rotation.x = (steerDeg * Math.PI) / 180;
+
+    var accel = Math.max(0, Math.min(100, Number(vState.accel) || 0));
+    var brake = Math.max(0, Math.min(100, Number(vState.brake) || 0));
+    var targetPitchBody = ((accel * 0.00035) - (brake * 0.00055));
+    var targetRollBody = -wheelSteerRad * Math.min(1, spd / 80) * 0.06;
+    bodyPivot.rotation.z += (targetPitchBody - bodyPivot.rotation.z) * Math.min(1, dt * 6);
+    bodyPivot.rotation.x += (targetRollBody - bodyPivot.rotation.x) * Math.min(1, dt * 6);
+
+    // Road dashes & wind ribbons
+    if (spd > 1) {
+      var roadStep = (spd / 3.6) * dt * 0.45;
+      for (var r = 0; r < roadLines.length; r++) {
+        roadLines[r].position.x -= roadStep;
+        if (roadLines[r].position.x < -8.5) roadLines[r].position.x += 18.0;
+      }
+      roadLineMat.opacity = Math.min(0.48, 0.14 + (spd / 160) * 0.34);
+      windMat.opacity = Math.min(0.55, (spd / 140) * 0.52);
+      for (var ws = 0; ws < windStreaks.length; ws++) {
+        windStreaks[ws].position.x -= roadStep * 1.45;
+        if (windStreaks[ws].position.x < -3.2) windStreaks[ws].position.x = 3.2;
+      }
+    } else {
+      roadLineMat.opacity = 0.14;
+      windMat.opacity = 0.0;
+    }
+
+    // 4) Hinged Electric Tailgate Animation
+    var desiredTrunk = vState.trunkOpen ? -0.96 : 0.0;
+    trunkAngle += (desiredTrunk - trunkAngle) * Math.min(1, dt * 4.5);
+    trunkPivot.rotation.z = trunkAngle;
+
+    // 5) Lights: Brake flare, Turn signal blink, Front & Rear Defrost glow
+    tailBarMat.emissiveIntensity = (brake > 5) ? 3.2 : (vState.nightStudio ? 1.25 : 0.75);
+    var blink = (Math.floor(t * 2.6) % 2 === 0) ? 2.6 : 0.0;
+    turnLeftMat.emissiveIntensity = vState.turnLeft ? blink : 0.0;
+    turnRightMat.emissiveIntensity = vState.turnRight ? blink : 0.0;
+
+    if (vState.frontDefrost) {
+      frontGlassMat.emissiveIntensity = 0.55 + Math.sin(t * 4.2) * 0.22;
+      waveMat.opacity = 0.48 + Math.sin(t * 5.0) * 0.24;
+      frontDefrostWaves.position.y = Math.sin(t * 3.5) * 0.035;
+    } else {
+      frontGlassMat.emissiveIntensity = 0.0;
+      waveMat.opacity = 0.0;
+    }
+    rearGlassMat.emissiveIntensity = vState.rearDefrost ? (0.55 + Math.sin(t * 4.0) * 0.20) : 0.0;
+
+    // 6) Seat Thermal / Ventilation Glow + Showroom Mood Ring
+    var pulse = 0.78 + Math.sin(t * 3.6) * 0.22;
+    if (vState.driverHeat > 0) {
+      driverSeatMat.emissive.setHex(seatHeatColor(vState.driverHeat));
+      driverSeatMat.emissiveIntensity = (0.28 + vState.driverHeat * 0.22) * pulse;
+    } else if (vState.driverVent > 0) {
+      driverSeatMat.emissive.setHex(seatVentColor(vState.driverVent));
+      driverSeatMat.emissiveIntensity = (0.26 + vState.driverVent * 0.20) * pulse;
+    } else {
+      driverSeatMat.emissiveIntensity = 0.0;
+    }
+
+    if (vState.passHeat > 0) {
+      passSeatMat.emissive.setHex(seatHeatColor(vState.passHeat));
+      passSeatMat.emissiveIntensity = (0.28 + vState.passHeat * 0.22) * pulse;
+    } else {
+      passSeatMat.emissiveIntensity = 0.0;
+    }
+
+    // Mood Ring & Cabin Ambient Strip Color
+    var moodHex = 0x38BDF8;
+    if (vState.driverHeat > 0 || vState.passHeat > 0 || vState.frontDefrost) {
+      moodHex = 0xFB923C;
+    } else if (vState.driverVent > 0) {
+      moodHex = 0x0EA5E9;
+    }
+    ringMat.color.setHex(moodHex);
+    innerRingMat.color.setHex(moodHex);
+    ambientStripMat.color.setHex(moodHex);
+
+    renderer.render(scene, camera);
+  }
+
+  rafId = requestAnimationFrame(animate);
+})();
+</script>
+</body>
+</html>
