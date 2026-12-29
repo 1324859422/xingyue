@@ -88,6 +88,108 @@ object AiModelPresets {
     }
 }
 
+
+data class AiSavedProfile(
+    val id: String,
+    val name: String,
+    val providerId: String,
+    val apiKey: String,
+    val endpointUrl: String,
+    val model: String
+) {
+    val provider: AiProvider get() = AiProvider.fromId(providerId)
+}
+
+object AiProfileStore {
+    private const val PREFS = "xyl_ai_prefs"
+    private const val KEY_PROFILES = "saved_ai_profiles_v1"
+    private const val KEY_ACTIVE_ID = "active_ai_profile_id"
+
+    fun loadAll(context: Context): List<AiSavedProfile> {
+        val raw = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_PROFILES, null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            val list = mutableListOf<AiSavedProfile>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                val id = obj.optString("id").trim()
+                val key = obj.optString("key").trim()
+                if (id.isNotBlank() && key.isNotBlank()) {
+                    val pid = obj.optString("provider", AiProvider.DOUBAO.id)
+                    val p = AiProvider.fromId(pid)
+                    list.add(
+                        AiSavedProfile(
+                            id = id,
+                            name = obj.optString("name").trim().ifBlank { "${p.label} · ${obj.optString("model", p.defaultModel).take(14)}" },
+                            providerId = p.id,
+                            apiKey = key,
+                            endpointUrl = obj.optString("url", p.defaultEndpoint).ifBlank { p.defaultEndpoint },
+                            model = obj.optString("model", p.defaultModel).ifBlank { p.defaultModel }
+                        )
+                    )
+                }
+            }
+            list
+        }.getOrDefault(emptyList())
+    }
+
+    fun getActiveId(context: Context): String? =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_ACTIVE_ID, null)
+
+    fun setActiveId(context: Context, id: String?) {
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putString(KEY_ACTIVE_ID, id).apply()
+    }
+
+    fun saveProfile(context: Context, name: String, config: AiConfig): Pair<AiSavedProfile, List<AiSavedProfile>> {
+        val p = config.provider
+        val cleanName = name.trim().ifBlank { "${p.label} · ${config.model.take(12)}" }
+        val existing = loadAll(context).toMutableList()
+        val matchIdx = existing.indexOfFirst { it.name == cleanName }
+        val item = AiSavedProfile(
+            id = if (matchIdx >= 0) existing[matchIdx].id else "prof_${System.currentTimeMillis()}",
+            name = cleanName,
+            providerId = config.providerId,
+            apiKey = config.apiKey.trim(),
+            endpointUrl = config.endpointUrl.trim().ifBlank { p.defaultEndpoint },
+            model = config.model.trim().ifBlank { p.defaultModel }
+        )
+        if (matchIdx >= 0) {
+            existing[matchIdx] = item
+        } else {
+            existing.add(item)
+        }
+        persist(context, existing)
+        setActiveId(context, item.id)
+        return item to existing
+    }
+
+    fun removeProfile(context: Context, id: String): List<AiSavedProfile> {
+        val next = loadAll(context).filterNot { it.id == id }
+        persist(context, next)
+        if (getActiveId(context) == id) setActiveId(context, next.firstOrNull()?.id)
+        return next
+    }
+
+    private fun persist(context: Context, list: List<AiSavedProfile>) {
+        val arr = JSONArray()
+        list.forEach { it ->
+            arr.put(JSONObject().apply {
+                put("id", it.id)
+                put("name", it.name)
+                put("provider", it.providerId)
+                put("key", it.apiKey)
+                put("url", it.endpointUrl)
+                put("model", it.model)
+            })
+        }
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putString(KEY_PROFILES, arr.toString()).apply()
+    }
+}
+
 data class AiConfig(
     val providerId: String = AiProvider.DEEPSEEK.id,
     val apiKey: String = "",

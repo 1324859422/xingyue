@@ -44,6 +44,8 @@ import com.xingyuel.cockpit.ai.AiChatMessage
 import com.xingyuel.cockpit.ai.AiConfigStore
 import android.net.Uri
 import com.xingyuel.cockpit.ai.AiModelPresets
+import com.xingyuel.cockpit.ai.AiProfileStore
+import com.xingyuel.cockpit.ai.AiSavedProfile
 import com.xingyuel.cockpit.ai.AiUsageStore
 import com.xingyuel.cockpit.ai.AiProvider
 import com.xingyuel.cockpit.ai.VoiceAecEngine
@@ -95,6 +97,24 @@ fun AiAssistantScreen(
     }
     var balanceLoading by remember { mutableStateOf(false) }
     var showQuotaEditor by remember { mutableStateOf(false) }
+    var savedProfiles by remember { mutableStateOf(AiProfileStore.loadAll(context)) }
+    var activeProfileId by remember { mutableStateOf(AiProfileStore.getActiveId(context)) }
+    var profileNameInput by remember { mutableStateOf("") }
+
+    fun applySavedProfile(p: AiSavedProfile) {
+        val nextCfg = config.copy(
+            providerId = p.providerId,
+            apiKey = p.apiKey,
+            endpointUrl = p.endpointUrl,
+            model = p.model
+        )
+        config = nextCfg
+        AiConfigStore.save(context, nextCfg)
+        AiProfileStore.setActiveId(context, p.id)
+        activeProfileId = p.id
+        usageStats = AiUsageStore.load(context, p.providerId)
+        CockpitBannerBus.show("已切换配置：${p.name}（${p.provider.label}）")
+    }
 
     var inputText by remember { mutableStateOf("") }
     var isSending by remember { mutableStateOf(false) }
@@ -748,6 +768,61 @@ fun AiAssistantScreen(
                         )
                     }
                 }
+                // 保存当前秘钥+模型为独立预设（可存多组，在聊天框上方一键切换）
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(bgPanel)
+                            .border(1.dp, border, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 10.dp, vertical = 7.dp)
+                    ) {
+                        BasicTextField(
+                            value = profileNameInput,
+                            onValueChange = { profileNameInput = it },
+                            singleLine = true,
+                            textStyle = TextStyle(color = textPrimary, fontSize = 11.sp),
+                            cursorBrush = SolidColor(accent),
+                            modifier = Modifier.fillMaxWidth(),
+                            decorationBox = { inner ->
+                                if (profileNameInput.isEmpty()) {
+                                    Text(
+                                        "给这套配置起个名（如：豆包主力 / DeepSeek）",
+                                        color = textSecondary.copy(alpha = 0.7f),
+                                        fontSize = 10.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                inner()
+                            }
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(if (config.apiKey.isNotBlank()) Color(0xFF22C55E) else border)
+                            .bubbleClickable {
+                                if (config.apiKey.isBlank()) {
+                                    CockpitBannerBus.show("请先填入 API Key 再保存配置")
+                                } else {
+                                    val (savedItem, all) = AiProfileStore.saveProfile(context, profileNameInput, config)
+                                    savedProfiles = all
+                                    activeProfileId = savedItem.id
+                                    profileNameInput = ""
+                                    CockpitBannerBus.show("已保存配置「${savedItem.name}」，可在聊天框上方一键切换")
+                                }
+                            }
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                    ) {
+                        Text("保存配置", color = Color.White, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                    }
+                }
             }
 
             // Token 用量与剩余额度看板
@@ -1110,6 +1185,50 @@ fun AiAssistantScreen(
                             .padding(horizontal = 9.dp, vertical = 4.dp)
                     ) {
                         Text("清空", color = textSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+
+            // 已保存配置快捷切换栏（聊天框上方一键切换不同秘钥/模型）
+            if (savedProfiles.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("配置:", color = textSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    savedProfiles.forEach { prof ->
+                        val isActive = prof.id == activeProfileId && config.apiKey.trim() == prof.apiKey.trim() && config.model.trim() == prof.model.trim()
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(if (isActive) accent else bgCard)
+                                .border(1.dp, if (isActive) accent else border, RoundedCornerShape(999.dp))
+                                .bubbleClickable { applySavedProfile(prof) }
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Text(
+                                text = prof.name,
+                                color = if (isActive) Color.White else textPrimary,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                            Text(
+                                text = "×",
+                                color = if (isActive) Color.White.copy(alpha = 0.8f) else textSecondary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.clickable {
+                                    savedProfiles = AiProfileStore.removeProfile(context, prof.id)
+                                    activeProfileId = AiProfileStore.getActiveId(context)
+                                    CockpitBannerBus.show("已删除配置「${prof.name}」")
+                                }
+                            )
+                        }
                     }
                 }
             }
