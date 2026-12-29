@@ -2451,3 +2451,42 @@ private fun TpmsCornerBadge(
         Text(temp, color = palette.accent, fontSize = 9.5.sp, fontWeight = FontWeight.Medium)
     }
 }
+
+/** 车内/车外温度胶囊（用于空调温控总控台顶栏） */
+@Composable
+fun CabinTempChip(
+    isOutdoor: Boolean,
+    tempC: Float?,
+    bgCard: Color,
+    border: Color,
+    textSecondary: Color
+) {
+    val label = if (isOutdoor) "车外" else "车内"
+    val valueText = tempC?.let { String.format(java.util.Locale.US, "%.1f°C", it) } ?: "--"
+    val dotCol = if (isOutdoor) Color(0xFF38BDF8) else Color(0xFF22C55E)
+    Row(
+        modifier = Modifier
+            .height(26.dp)
+            .clip(RoundedCornerShape(50))
+            .background(bgCard)
+            .border(1.dp, border, RoundedCornerShape(50))
+            .padding(horizontal = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(dotCol)
+        )
+        Text(
+            text = "$label $valueText",
+            color = textSecondary,
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            softWrap = false
+        )
+    }
+}
