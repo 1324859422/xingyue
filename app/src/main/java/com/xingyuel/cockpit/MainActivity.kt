@@ -129,6 +129,9 @@ import com.xingyuel.cockpit.automation.AutomationCallbacks
 import com.xingyuel.cockpit.automation.AutomationEngine
 import com.xingyuel.cockpit.ui.AutoStartAppsOverlay
 import com.xingyuel.cockpit.ui.AutomationSettingsSection
+import com.xingyuel.cockpit.ui.CarQuickIconType
+import com.xingyuel.cockpit.ui.QnxBackupToolsSection
+import com.xingyuel.cockpit.ui.TactileIconButton
 import com.xingyuel.cockpit.ui.ClusterEditorOverlay
 import com.xingyuel.cockpit.ui.CompactTopMenuOverlay
 import com.xingyuel.cockpit.ui.SettingsActionRow
@@ -4135,7 +4138,10 @@ private fun ControlScreen(
                 }
             }
 
-            // V14.7.3 逻辑化空调快捷按钮排：总开关 / A/C(蓝) / AUTO(绿) / 双区同步 / 前除雾(琥珀) / 后除雾(琥珀) / 独立图标「内/外循环」
+            // V14.8.4 全图标化空调快捷按键排（统一汽车矢量图标 + 暗影未激活 / 亮色激活高对比样式）
+            var quickPassScreenOn by remember { mutableStateOf(true) }
+            var quickNightMode by remember { mutableStateOf(false) }
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -4143,83 +4149,124 @@ private fun ControlScreen(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                val quickBtns = listOf(
-                    HvacQuickBtn(if (hvacPowerOn) "空调：开" else "空调：关", hvacPowerOn, Color(0xFF28A745)) {
-                        lastLocalHvacOpMs = System.currentTimeMillis()
-                        val next = !hvacPowerOn
-                        hvacPowerOn = next
-                        if (!next) {
-                            hvacAcOn = false
-                            hvacAutoOn = false
-                        }
-                        val (_, msg) = onBridge.setHvacPower(next)
-                        hvacHint = msg
-                    },
-                    HvacQuickBtn("A/C 制冷", hvacPowerOn && hvacAcOn, Color(0xFF0EA5E9)) {
-                        lastLocalHvacOpMs = System.currentTimeMillis()
-                        val next = !(hvacPowerOn && hvacAcOn)
-                        if (next) hvacPowerOn = true
-                        hvacAcOn = next
-                        val (_, msg) = onBridge.setHvacExact(CarProperties.HVAC_FUNC_AC, if (next) 1 else 0)
-                        hvacHint = msg
-                    },
-                    HvacQuickBtn("AUTO", hvacPowerOn && hvacAutoOn, Color(0xFF28A745)) {
-                        lastLocalHvacOpMs = System.currentTimeMillis()
-                        val next = !(hvacPowerOn && hvacAutoOn)
-                        if (next) hvacPowerOn = true
-                        hvacAutoOn = next
-                        val (_, msg) = onBridge.setHvacExact(CarProperties.HVAC_FUNC_AUTO, if (next) 1 else 0)
-                        hvacHint = msg
-                    },
-                    HvacQuickBtn(if (hvacSyncOn) "已同步" else "双区同步", hvacSyncOn, ui.accent) {
-                        hvacSyncOn = true
-                        lastLocalHvacOpMs = System.currentTimeMillis()
-                        passTemp = driverTemp
-                        val (_, msg) = onBridge.syncHvacZones(driverTemp)
-                        hvacHint = msg
-                    },
-                    HvacQuickBtn("前除雾", hvacFrontDefrost, Color(0xFFF59E0B)) {
-                        lastLocalHvacOpMs = System.currentTimeMillis()
-                        val next = !hvacFrontDefrost
-                        if (next) hvacPowerOn = true
-                        hvacFrontDefrost = next
-                        val (_, msg) = onBridge.setHvacExact(CarProperties.HVAC_FUNC_DEFROST_FRONT, if (next) 1 else 0)
-                        hvacHint = msg
-                    },
-                    HvacQuickBtn("后除雾", snapshot.rearDefrostOn, Color(0xFFF59E0B)) {
-                        lastLocalHvacOpMs = System.currentTimeMillis()
-                        val next = !snapshot.rearDefrostOn
-                        onBridge.setToggle(CarProperties.DEFROST_REAR, 0, if (next) 1 else 0)
-                        onUpdate(snapshot.copy(rearDefrostOn = next))
-                        hvacHint = if (next) "已开启后风挡除雾 (0x10040300)" else "已关闭后风挡除雾"
+                val btnMod = if (isCompact) Modifier else Modifier.weight(1f)
+                TactileIconButton(
+                    label = if (hvacPowerOn) "空调开" else "空调关",
+                    iconType = CarQuickIconType.POWER,
+                    active = hvacPowerOn,
+                    activeColor = Color(0xFF28A745),
+                    bgInactive = ui.bgPanel,
+                    borderInactive = ui.border,
+                    textInactive = ui.textPrimary,
+                    modifier = btnMod
+                ) {
+                    lastLocalHvacOpMs = System.currentTimeMillis()
+                    val next = !hvacPowerOn
+                    hvacPowerOn = next
+                    if (!next) {
+                        hvacAcOn = false
+                        hvacAutoOn = false
                     }
-                )
-                quickBtns.forEach { btn ->
-                    val onBg = btn.activeColor ?: ui.accent
-                    Box(
-                        modifier = Modifier
-                            .then(if (isCompact) Modifier else Modifier.weight(1f))
-                            .height(36.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (btn.active) onBg else ui.bgPanel)
-                            .border(1.dp, if (btn.active) onBg else ui.border, RoundedCornerShape(10.dp))
-                            .bubbleClickable { btn.onClick() }
-                            .then(if (isCompact) Modifier.padding(horizontal = 12.dp) else Modifier),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(btn.label, color = if (btn.active) Color.White else ui.textPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                    }
+                    val (_, msg) = onBridge.setHvacPower(next)
+                    hvacHint = msg
                 }
-                // 醒目双态「内循环 / 外循环」图标按钮（始终高对比区分，内循环琥珀色，外循环清爽蓝）
+                TactileIconButton(
+                    label = "A/C",
+                    iconType = CarQuickIconType.SNOWFLAKE,
+                    active = hvacPowerOn && hvacAcOn,
+                    activeColor = Color(0xFF0EA5E9),
+                    bgInactive = ui.bgPanel,
+                    borderInactive = ui.border,
+                    textInactive = ui.textPrimary,
+                    modifier = btnMod
+                ) {
+                    lastLocalHvacOpMs = System.currentTimeMillis()
+                    val next = !(hvacPowerOn && hvacAcOn)
+                    if (next) hvacPowerOn = true
+                    hvacAcOn = next
+                    val (_, msg) = onBridge.setHvacExact(CarProperties.HVAC_FUNC_AC, if (next) 1 else 0)
+                    hvacHint = msg
+                }
+                TactileIconButton(
+                    label = "AUTO",
+                    iconType = CarQuickIconType.AUTO_FAN,
+                    active = hvacPowerOn && hvacAutoOn,
+                    activeColor = Color(0xFF10B981),
+                    bgInactive = ui.bgPanel,
+                    borderInactive = ui.border,
+                    textInactive = ui.textPrimary,
+                    modifier = btnMod
+                ) {
+                    lastLocalHvacOpMs = System.currentTimeMillis()
+                    val next = !(hvacPowerOn && hvacAutoOn)
+                    if (next) hvacPowerOn = true
+                    hvacAutoOn = next
+                    val (_, msg) = onBridge.setHvacExact(CarProperties.HVAC_FUNC_AUTO, if (next) 1 else 0)
+                    hvacHint = msg
+                }
+                TactileIconButton(
+                    label = if (hvacSyncOn) "已同步" else "双区同步",
+                    iconType = CarQuickIconType.SYNC,
+                    active = hvacSyncOn,
+                    activeColor = ui.accent,
+                    bgInactive = ui.bgPanel,
+                    borderInactive = ui.border,
+                    textInactive = ui.textPrimary,
+                    modifier = btnMod
+                ) {
+                    hvacSyncOn = true
+                    lastLocalHvacOpMs = System.currentTimeMillis()
+                    passTemp = driverTemp
+                    val (_, msg) = onBridge.syncHvacZones(driverTemp)
+                    hvacHint = msg
+                }
+                TactileIconButton(
+                    label = "前除雾",
+                    iconType = CarQuickIconType.FRONT_DEFROST,
+                    active = hvacFrontDefrost,
+                    activeColor = Color(0xFFF59E0B),
+                    bgInactive = ui.bgPanel,
+                    borderInactive = ui.border,
+                    textInactive = ui.textPrimary,
+                    modifier = btnMod
+                ) {
+                    lastLocalHvacOpMs = System.currentTimeMillis()
+                    val next = !hvacFrontDefrost
+                    if (next) hvacPowerOn = true
+                    hvacFrontDefrost = next
+                    val (_, msg) = onBridge.setHvacExact(CarProperties.HVAC_FUNC_DEFROST_FRONT, if (next) 1 else 0)
+                    hvacHint = msg
+                }
+                TactileIconButton(
+                    label = "后除雾",
+                    iconType = CarQuickIconType.REAR_DEFROST,
+                    active = snapshot.rearDefrostOn,
+                    activeColor = Color(0xFFF59E0B),
+                    bgInactive = ui.bgPanel,
+                    borderInactive = ui.border,
+                    textInactive = ui.textPrimary,
+                    modifier = btnMod
+                ) {
+                    lastLocalHvacOpMs = System.currentTimeMillis()
+                    val next = !snapshot.rearDefrostOn
+                    onBridge.setToggle(CarProperties.DEFROST_REAR, 0, if (next) 1 else 0)
+                    onUpdate(snapshot.copy(rearDefrostOn = next))
+                    hvacHint = if (next) "已开启后风挡除雾" else "已关闭后风挡除雾"
+                }
+                // 醒目双态「内循环 / 外循环」图标按钮（内循环琥珀色，外循环清爽蓝）
                 val isInner = snapshot.recirculationOn
                 val circColor = if (isInner) Color(0xFFF59E0B) else Color(0xFF0284C7)
                 Row(
                     modifier = Modifier
-                        .then(if (isCompact) Modifier else Modifier.weight(1.25f))
-                        .height(36.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(circColor)
-                        .border(1.dp, circColor, RoundedCornerShape(10.dp))
+                        .then(if (isCompact) Modifier else Modifier.weight(1.22f))
+                        .height(42.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(
+                            androidx.compose.ui.graphics.Brush.verticalGradient(
+                                listOf(circColor.copy(alpha = 0.96f), circColor.copy(alpha = 0.78f))
+                            )
+                        )
+                        .border(1.3.dp, circColor, RoundedCornerShape(11.dp))
                         .bubbleClickable {
                             lastLocalHvacOpMs = System.currentTimeMillis()
                             val next = !isInner
@@ -4243,6 +4290,110 @@ private fun ControlScreen(
                         fontWeight = FontWeight.ExtraBold,
                         maxLines = 1
                     )
+                }
+            }
+
+            // V14.8.4 第二排：常用车控图标快捷栏（区分点按触发型、双态开关型、多档循环型）
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (isCompact) Modifier.horizontalScroll(rememberScrollState()) else Modifier),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val btnMod2 = if (isCompact) Modifier else Modifier.weight(1f)
+                TactileIconButton(
+                    label = "360全景",
+                    iconType = CarQuickIconType.CAMERA_360,
+                    active = false,
+                    activeColor = Color(0xFF06B6D4),
+                    bgInactive = ui.bgPanel,
+                    borderInactive = ui.border,
+                    textInactive = ui.textPrimary,
+                    badge = "点按",
+                    isActionPulse = true,
+                    modifier = btnMod2
+                ) {
+                    val ok = com.xingyuel.cockpit.automation.AdvancedVhalBridge.launchAvm360(context)
+                    hvacHint = if (ok) "已呼出原厂 360 全景影像" else "360 全景指令已发送（请确认实车环境）"
+                }
+                TactileIconButton(
+                    label = if (quickPassScreenOn) "副驾屏开" else "副驾屏关",
+                    iconType = CarQuickIconType.PASSENGER_SCREEN,
+                    active = quickPassScreenOn,
+                    activeColor = Color(0xFFF97316),
+                    bgInactive = ui.bgPanel,
+                    borderInactive = ui.border,
+                    textInactive = ui.textPrimary,
+                    modifier = btnMod2
+                ) {
+                    val next = !quickPassScreenOn
+                    quickPassScreenOn = next
+                    com.xingyuel.cockpit.automation.AdvancedVhalBridge.setPassengerScreen(context, next)
+                    hvacHint = if (next) "已点亮副驾娱乐屏" else "已关闭副驾娱乐屏"
+                }
+                TactileIconButton(
+                    label = if (quickNightMode) "黑夜模式" else "白天模式",
+                    iconType = CarQuickIconType.DAY_NIGHT,
+                    active = true,
+                    activeColor = if (quickNightMode) Color(0xFF6366F1) else Color(0xFFF59E0B),
+                    bgInactive = ui.bgPanel,
+                    borderInactive = ui.border,
+                    textInactive = ui.textPrimary,
+                    isAltIconState = quickNightMode,
+                    modifier = btnMod2
+                ) {
+                    val next = !quickNightMode
+                    quickNightMode = next
+                    com.xingyuel.cockpit.automation.AdvancedVhalBridge.setDayNightMode(context, next)
+                    hvacHint = if (next) "已切换中控至黑夜模式" else "已切换中控至白天模式"
+                }
+                TactileIconButton(
+                    label = "陡坡缓降",
+                    iconType = CarQuickIconType.HDC,
+                    active = snapshot.hdcOn,
+                    activeColor = Color(0xFF10B981),
+                    bgInactive = ui.bgPanel,
+                    borderInactive = ui.border,
+                    textInactive = ui.textPrimary,
+                    modifier = btnMod2
+                ) {
+                    val next = !snapshot.hdcOn
+                    onBridge.setToggle(CarProperties.HDC_SWITCH, 0, if (next) 1 else 0)
+                    onUpdate(snapshot.copy(hdcOn = next))
+                    hvacHint = if (next) "已开启陡坡缓降" else "已关闭陡坡缓降"
+                }
+                TactileIconButton(
+                    label = "主驾加热",
+                    iconType = CarQuickIconType.SEAT_HEAT,
+                    active = snapshot.driverSeatHeat > 0,
+                    activeColor = Color(0xFFEF4444),
+                    bgInactive = ui.bgPanel,
+                    borderInactive = ui.border,
+                    textInactive = ui.textPrimary,
+                    badge = if (snapshot.driverSeatHeat > 0) "${snapshot.driverSeatHeat}档" else null,
+                    modifier = btnMod2
+                ) {
+                    val next = (snapshot.driverSeatHeat + 1) % 4
+                    onBridge.setSeatLevel(CarProperties.SEAT_HEATING, CarProperties.AREA_SEAT_DRIVER, next)
+                    onUpdate(snapshot.copy(driverSeatHeat = next))
+                    hvacHint = if (next == 0) "已关闭主驾座椅加热" else "主驾座椅加热：${next}档"
+                }
+                TactileIconButton(
+                    label = "主驾通风",
+                    iconType = CarQuickIconType.SEAT_VENT,
+                    active = snapshot.driverSeatVent > 0,
+                    activeColor = Color(0xFF0EA5E9),
+                    bgInactive = ui.bgPanel,
+                    borderInactive = ui.border,
+                    textInactive = ui.textPrimary,
+                    badge = if (snapshot.driverSeatVent > 0) "${snapshot.driverSeatVent}档" else null,
+                    modifier = btnMod2
+                ) {
+                    val next = (snapshot.driverSeatVent + 1) % 4
+                    onBridge.setSeatLevel(CarProperties.SEAT_VENTILATION, CarProperties.AREA_SEAT_DRIVER, next)
+                    onUpdate(snapshot.copy(driverSeatVent = next))
+                    hvacHint = if (next == 0) "已关闭主驾座椅通风" else "主驾座椅通风：${next}档"
                 }
             }
         }
@@ -5207,7 +5358,7 @@ private fun ToolsScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            listOf(0 to "常规设置", 1 to "车机联动（9项）").forEach { (idx, title) ->
+            listOf(0 to "常规设置", 1 to "智能联动", 2 to "QNX 只读备份").forEach { (idx, title) ->
                 val active = toolsSubTab == idx
                 Box(
                     modifier = Modifier
@@ -5215,7 +5366,7 @@ private fun ToolsScreen(
                         .background(if (active) ui.accent else ui.bgPanel)
                         .border(1.dp, if (active) ui.accent else ui.border, RoundedCornerShape(50))
                         .bubbleClickable { toolsSubTab = idx }
-                        .padding(horizontal = 14.dp, vertical = 7.dp)
+                        .padding(horizontal = 16.dp, vertical = 7.dp)
                 ) {
                     Text(
                         text = title,
@@ -5241,7 +5392,26 @@ private fun ToolsScreen(
                     textPrimary = ui.textPrimary,
                     textSecondary = ui.textSecondary,
                     accent = ui.accent,
+                    isCompact = isCompact,
                     onManualRecoverCluster = onRecoverCluster
+                )
+            }
+        } else if (toolsSubTab == 2) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                QnxBackupToolsSection(
+                    bgPanel = ui.bgPanel,
+                    bgCard = ui.bgCard,
+                    border = ui.border,
+                    textPrimary = ui.textPrimary,
+                    textSecondary = ui.textSecondary,
+                    accent = ui.accent,
+                    isCompact = isCompact
                 )
             }
         } else if (isCompact) {

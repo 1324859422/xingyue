@@ -87,7 +87,10 @@ data class AutomationConfig(
     val advancedVhalEnabled: Boolean = true,
 
     // 9. 原车吉利高德导航联动
-    val geelyNaviEnabled: Boolean = false
+    val geelyNaviEnabled: Boolean = false,
+
+    // 10. 2021款仪表防遮挡排版（避开底部黑边与右侧档位栏）
+    val clusterAntiOcclusion2021: Boolean = true
 )
 
 object AutomationPrefs {
@@ -100,6 +103,21 @@ object AutomationPrefs {
     private var initialized = false
 
     fun current(): AutomationConfig = _config.value
+
+    fun hasAnyActiveAutomation(): Boolean {
+        val c = _config.value
+        return c.dayNightEnabled ||
+            c.pdAuto360Enabled ||
+            c.turnClose360Mode != TurnClose360Mode.OFF ||
+            c.autoRecoverClusterEnabled ||
+            c.passengerScreenMode != PassengerScreenMode.DEFAULT ||
+            c.oneOsWheelEnabled ||
+            c.autoLaunchOnIgnEnabled ||
+            c.autoPlayMusicEnabled ||
+            c.autoEnableBluetooth ||
+            c.immersiveHideStatusBar ||
+            c.geelyNaviEnabled
+    }
 
     fun init(context: Context) {
         if (initialized) return
@@ -141,7 +159,8 @@ object AutomationPrefs {
                 immersiveHideStatusBar = sp.getBoolean("immersive_hide_status", false),
 
                 advancedVhalEnabled = sp.getBoolean("advanced_vhal_enabled", true),
-                geelyNaviEnabled = sp.getBoolean("geely_navi_enabled", false)
+                geelyNaviEnabled = sp.getBoolean("geely_navi_enabled", false),
+                clusterAntiOcclusion2021 = sp.getBoolean("cluster_anti_occlusion_2021", true)
             )
             initialized = true
         }
@@ -181,6 +200,7 @@ object AutomationPrefs {
             .putBoolean("immersive_hide_status", next.immersiveHideStatusBar)
             .putBoolean("advanced_vhal_enabled", next.advancedVhalEnabled)
             .putBoolean("geely_navi_enabled", next.geelyNaviEnabled)
+            .putBoolean("cluster_anti_occlusion_2021", next.clusterAntiOcclusion2021)
             .apply()
     }
 

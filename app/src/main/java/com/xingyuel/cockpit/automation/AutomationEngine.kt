@@ -53,7 +53,8 @@ object AutomationEngine {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var appContext: Context? = null
     private var callbacks: AutomationCallbacks? = null
-    private var running = false
+    @Volatile private var running = false
+    fun isRunning(): Boolean = running
 
     private val _status = MutableStateFlow(AutomationRuntimeStatus())
     val status: StateFlow<AutomationRuntimeStatus> = _status.asStateFlow()

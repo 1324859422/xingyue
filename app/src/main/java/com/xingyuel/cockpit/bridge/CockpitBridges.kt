@@ -799,8 +799,18 @@ object MediaNotificationStore {
             val pkg = ctrl.packageName.orEmpty()
             val label = musicPackages[pkg] ?: "车载音乐"
             val now = System.currentTimeMillis()
-            if (title.isNotBlank() || artist.isNotBlank() || subtitle.isNotBlank()) {
+            val msCombined = "$title $artist $subtitle"
+            val isSystemSpam = msCombined.contains("正在运行") ||
+                msCombined.contains("点按即可了解详情") ||
+                msCombined.contains("停止应用")
+            if (!isSystemSpam && (title.isNotBlank() || artist.isNotBlank() || subtitle.isNotBlank())) {
                 val prev = nowPlaying
+                val kuwoTriple = parseKuwoAudioLyric(ctrl.extras?.getString("AUDIO_LYRIC"), positionMs)
+                val metaLyric = listOf(
+                    meta?.getString("android.media.metadata.LYRIC"),
+                    meta?.getString("lyric"),
+                    meta?.getString("lrc")
+                ).firstOrNull { !it.isNullOrBlank() }?.trim().orEmpty()
                 val songChanged = title.isNotBlank() && title != prev.title
                 val keepLiveLyric = !songChanged && prev.lastLyricAtMs > 0L && (now - prev.lastLyricAtMs) < 12_000L
                 val effTitle = title.ifBlank { prev.title }
@@ -826,16 +836,20 @@ object MediaNotificationStore {
                     artist = effArtist,
                     lyricPrev = when {
                         keepLiveLyric -> prev.lyricPrev
+                        kuwoTriple != null -> kuwoTriple.first
                         lrcSynced != null -> lrcSynced.first
                         else -> ""
                     },
                     lyricCurrent = when {
                         keepLiveLyric -> prev.lyricCurrent
+                        kuwoTriple != null -> "♪ ${kuwoTriple.second}"
                         lrcSynced != null -> "♪ ${lrcSynced.second}"
+                        metaLyric.isNotBlank() -> "♪ $metaLyric"
                         else -> fallbackLine
                     },
                     lyricNext = when {
                         keepLiveLyric -> prev.lyricNext
+                        kuwoTriple != null -> kuwoTriple.third.ifBlank { if (playing) "正在播放 · $label" else "已暂停 · $label" }
                         lrcSynced != null -> lrcSynced.third.ifBlank { if (playing) "正在播放 · $label" else "已暂停 · $label" }
                         else -> if (playing) "正在播放 · $label" else "已暂停 · $label"
                     },
@@ -847,6 +861,31 @@ object MediaNotificationStore {
                 )
             }
             playing
+        }.getOrNull()
+    }
+    /** 解析酷我车机版（cn.kuwo.kwmusiccar）MediaController.extras["AUDIO_LYRIC"] JSON 数组 */
+    private fun parseKuwoAudioLyric(rawJson: String?, positionMs: Long): Triple<String, String, String>? {
+        if (rawJson.isNullOrBlank()) return null
+        return runCatching {
+            val arr = org.json.JSONArray(rawJson)
+            if (arr.length() == 0) return null
+            val lines = ArrayList<Pair<Long, String>>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val txt = obj.optString("text", "").trim()
+                val start = obj.optLong("startTime", -1L)
+                if (txt.isNotBlank() && start >= 0L) lines.add(start to txt)
+            }
+            if (lines.isEmpty()) return null
+            lines.sortBy { it.first }
+            var idx = 0
+            for (i in lines.indices) {
+                if (lines[i].first <= positionMs + 300L) idx = i else break
+            }
+            val prevLine = if (idx > 0) lines[idx - 1].second else ""
+            val curLine = lines[idx].second
+            val nextLine = if (idx + 1 < lines.size) lines[idx + 1].second else ""
+            Triple(prevLine, curLine, nextLine)
         }.getOrNull()
     }
 }

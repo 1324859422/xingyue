@@ -1,5 +1,7 @@
 package com.xingyuel.cockpit.cluster
 
+import com.xingyuel.cockpit.automation.AutomationPrefs
+
 import android.animation.ValueAnimator
 import android.app.Presentation
 import android.content.Context
@@ -407,11 +409,12 @@ class ClusterNativeView(context: Context) : View(context) {
             drawPopArtEdgeDecor(canvas, w, h, accent, accent2)
         }
 
-        // 双圆表盘放在 y = 50%（上下留足原厂顶栏 0~13% 与底部 85~100% 安全区）
-        val radius = min(w * 0.145f, h * 0.31f)
-        val cy = h * 0.50f
+        // V14.8.3 2021款仪表防遮挡排版开关：开启时适当缩小并上移/右表盘左移，避开 QNX 底部黑边与右侧 R/N/D/P 栏
+        val antiOcc = AutomationPrefs.current().clusterAntiOcclusion2021
+        val radius = if (antiOcc) min(w * 0.128f, h * 0.268f) else min(w * 0.145f, h * 0.31f)
+        val cy = if (antiOcc) h * 0.44f else h * 0.50f
         val leftCx = w * 0.195f
-        val rightCx = w * 0.805f
+        val rightCx = if (antiOcc) w * 0.765f else w * 0.805f
 
         drawAnalogTickDial(
             canvas = canvas,
@@ -574,14 +577,15 @@ class ClusterNativeView(context: Context) : View(context) {
         val primary = skin.textPrimary.toArgb()
         val secondary = skin.textSecondary.toArgb()
 
-        val radius = min(w * 0.135f, h * 0.29f)
-        val cy = h * 0.50f
+        val antiOcc = AutomationPrefs.current().clusterAntiOcclusion2021
+        val radius = if (antiOcc) min(w * 0.122f, h * 0.255f) else min(w * 0.135f, h * 0.29f)
+        val cy = if (antiOcc) h * 0.44f else h * 0.50f
         drawSimpleArcRing(
             canvas, w * 0.19f, cy, radius, rpmFrac, accent, primary, secondary,
             snapshot.rpm?.let { String.format("%.1f", it / 1000f) } ?: "--", "×1000 RPM"
         )
         drawSimpleArcRing(
-            canvas, w * 0.81f, cy, radius, spdFrac, accent2, primary, secondary,
+            canvas, if (antiOcc) w * 0.765f else w * 0.81f, cy, radius, spdFrac, accent2, primary, secondary,
             snapshot.speedKmh?.toString() ?: "--", "KM/H"
         )
         drawCenterLyricsStage(
