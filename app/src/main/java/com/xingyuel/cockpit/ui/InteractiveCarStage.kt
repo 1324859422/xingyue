@@ -149,8 +149,9 @@ fun LiveCar3DStudioStage(
     LaunchedEffect(snapshot.speedKmh, frontDefrostOn, snapshot.rearDefrostOn, vhal.turnLeftOn, vhal.turnRightOn) {
         while (true) {
             delay(33L)
-            if (snapshot.speedKmh > 0.4f) {
-                wheelSpin = (wheelSpin + snapshot.speedKmh * 0.011f) % (2f * PI.toFloat())
+            val spdVal = (snapshot.speedKmh ?: 0).toFloat()
+            if (spdVal > 0.4f) {
+                wheelSpin = (wheelSpin + spdVal * 0.011f) % (2f * PI.toFloat())
             }
             pulsePhase = (pulsePhase + 0.08f) % (2f * PI.toFloat())
         }
@@ -168,8 +169,8 @@ fun LiveCar3DStudioStage(
     }
 
     val isInterior = preset == StageCameraPreset.INTERIOR || animDist < 3.1f
-    val brakeOn = vhal.brakePedalOn || snapshot.brakePercent > 5f
-    val displayRpm = if (vhal.vhalRpm > 0f) vhal.vhalRpm.toInt() else snapshot.rpm
+    val brakeOn = (vhal.brakePedalOn == true) || ((snapshot.brakePercent ?: 0f) > 5f)
+    val displayRpm = if ((vhal.vhalRpm ?: 0) > 0) (vhal.vhalRpm ?: 0) else (snapshot.rpm ?: 0)
     val seatActive = snapshot.driverSeatHeat > 0 || snapshot.driverSeatVent > 0 || snapshot.passengerSeatHeat > 0
     val stageHeight = if (isCompact) 216.dp else 236.dp
 
@@ -308,14 +309,14 @@ fun LiveCar3DStudioStage(
             // 构建雕塑级 2021 款吉利星越L 3D 网格
             val faces = buildSculptedXingyueL3DMesh(
                 isInterior = isInterior,
-                steerRad = (snapshot.steeringAngleRaw * 0.012f).coerceIn(-0.45f, 0.45f),
+                steerRad = ((snapshot.steeringAngleRaw ?: 0f) * 0.012f).coerceIn(-0.45f, 0.45f),
                 wheelSpin = wheelSpin,
                 trunkOpenFrac = animTrunk,
                 frontDefrostOn = frontDefrostOn,
                 rearDefrostOn = snapshot.rearDefrostOn,
                 brakeOn = brakeOn,
-                turnLeft = vhal.turnLeftOn && sin(pulsePhase * 2.6f) > 0f,
-                turnRight = vhal.turnRightOn && sin(pulsePhase * 2.6f) > 0f,
+                turnLeft = (vhal.turnLeftOn == true) && sin(pulsePhase * 2.6f) > 0f,
+                turnRight = (vhal.turnRightOn == true) && sin(pulsePhase * 2.6f) > 0f,
                 driverHeat = snapshot.driverSeatHeat,
                 driverVent = snapshot.driverSeatVent,
                 passHeat = snapshot.passengerSeatHeat,
@@ -441,7 +442,7 @@ fun LiveCar3DStudioStage(
                     fontWeight = FontWeight.ExtraBold
                 )
                 Text(
-                    text = "${snapshot.gear}挡 · ${snapshot.speedKmh.toInt()} km/h · $displayRpm RPM",
+                    text = "${snapshot.gear}挡 · ${snapshot.speedKmh ?: 0} km/h · $displayRpm RPM",
                     color = Color(0xFFB4C5E4),
                     fontSize = 9.5.sp
                 )

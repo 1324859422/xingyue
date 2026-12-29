@@ -982,13 +982,6 @@ class VehicleBridge(private val context: Context) {
             }
         }
 
-        if (eventHits.isNotEmpty()) {
-            sb.appendLine()
-            sb.appendLine("【已扫到 ${eventHits.size} 个有效实车事件传感器 (getSensorEvent)】")
-            eventHits.chunked(2).forEach { pair ->
-                sb.appendLine(pair.joinToString("   |   "))
-            }
-        }
         val aaosSpd = readAaosFloat(AAOS_PERF_VEHICLE_SPEED)
         val aaosRpm = readAaosFloat(AAOS_ENGINE_RPM)
         val aaosCool = readAaosFloat(AAOS_COOLANT_TEMP)
@@ -1040,6 +1033,13 @@ class VehicleBridge(private val context: Context) {
             sb.appendLine("暂未扫到非零值（请确认已通电/挂P挡怠速后再点重新扫描）")
         } else {
             hits.chunked(2).forEach { pair ->
+                sb.appendLine(pair.joinToString("   |   "))
+            }
+        }
+        if (eventHits.isNotEmpty()) {
+            sb.appendLine()
+            sb.appendLine("【已扫到 ${eventHits.size} 个有效实车事件传感器 (getSensorEvent)】")
+            eventHits.chunked(2).forEach { pair ->
                 sb.appendLine(pair.joinToString("   |   "))
             }
         }
