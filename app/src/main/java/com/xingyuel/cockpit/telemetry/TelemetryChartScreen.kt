@@ -1009,17 +1009,15 @@ private fun PowertrainMergedCard(
                     if (w <= 4f || h <= 4f || samples.size < 2) return@Canvas
                     val padV = 8f
                     val plotH = (h - padV * 2).coerceAtLeast(8f)
-                    val dash = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f)
-                    for (i in 0..2) {
-                        val y = padV + plotH * (i / 2f)
-                        drawLine(border.copy(alpha = 0.55f), Offset(0f, y), Offset(w, y), 1f, pathEffect = dash)
-                    }
-                    val stepX = w / (samples.size - 1)
+                    drawDashedSquareGrid(w, padV, plotH, border.copy(alpha = 0.36f), rows = 4, cols = 8)
+                    val slotCount = maxOf(samples.size, 30)
+                    val stepX = w / (slotCount - 1)
+                    val offsetIdx = (slotCount - samples.size).coerceAtLeast(0)
                     val drawBandLine: (List<Float>, Float, Float, Color, Boolean) -> Unit = { vals, dMin, dMax, col, fill ->
                         val span = (dMax - dMin).coerceAtLeast(1f)
                         val pts = smoothValues(vals).mapIndexed { idx, v ->
                             val norm = ((v - dMin) / span).coerceIn(0f, 1f)
-                            Offset(idx * stepX, padV + plotH * (1f - norm))
+                            Offset((offsetIdx + idx) * stepX, padV + plotH * (1f - norm))
                         }
                         if (pts.size >= 2) {
                             val linePath = buildSafePolylinePath(pts)
@@ -1094,16 +1092,14 @@ private fun PowertrainMergedCard(
                     if (w <= 4f || h <= 4f || samples.size < 2) return@Canvas
                     val padV = 6f
                     val plotH = (h - padV * 2).coerceAtLeast(8f)
-                    val dash = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f)
-                    for (i in 0..2) {
-                        val y = padV + plotH * (i / 2f)
-                        drawLine(border.copy(alpha = 0.45f), Offset(0f, y), Offset(w, y), 1f, pathEffect = dash)
-                    }
-                    val stepX = w / (samples.size - 1)
+                    drawDashedSquareGrid(w, padV, plotH, border.copy(alpha = 0.32f), rows = 3, cols = 8)
+                    val slotCount = maxOf(samples.size, 30)
+                    val stepX = w / (slotCount - 1)
+                    val offsetIdx = (slotCount - samples.size).coerceAtLeast(0)
                     val drawPedalArea: (List<Float>, Color) -> Unit = { vals, col ->
                         val pts = smoothValues(vals).mapIndexed { idx, v ->
                             val norm = (v / 100f).coerceIn(0f, 1f)
-                            Offset(idx * stepX, padV + plotH * (1f - norm))
+                            Offset((offsetIdx + idx) * stepX, padV + plotH * (1f - norm))
                         }
                         if (pts.size >= 2) {
                             val linePath = buildSafePolylinePath(pts)
@@ -1308,17 +1304,16 @@ private fun DualMetricCard(
                         if (w <= 4f || h <= 4f || samples.size < 2) return@Canvas
                         val padV = 7f
                         val plotH = (h - padV * 2).coerceAtLeast(8f)
-                        val dash = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f)
-                        drawLine(border.copy(alpha = 0.55f), Offset(0f, padV), Offset(w, padV), 1f, pathEffect = dash)
-                        drawLine(border.copy(alpha = 0.55f), Offset(0f, padV + plotH / 2f), Offset(w, padV + plotH / 2f), 1f, pathEffect = dash)
-                        drawLine(border.copy(alpha = 0.55f), Offset(0f, padV + plotH), Offset(w, padV + plotH), 1f, pathEffect = dash)
+                        drawDashedSquareGrid(w, padV, plotH, border.copy(alpha = 0.36f), rows = 4, cols = 8)
 
                         val span = (dynMax - dynMin).coerceAtLeast(1f)
-                        val stepX = w / (samples.size - 1)
+                        val slotCount = maxOf(samples.size, 30)
+                        val stepX = w / (slotCount - 1)
+                        val offsetIdx = (slotCount - samples.size).coerceAtLeast(0)
                         val drawSeries: (List<Float>, Color, Boolean) -> Unit = { vals, col, fill ->
                             val pts = smoothValues(vals).mapIndexed { idx, v ->
                                 val norm = ((v - dynMin) / span).coerceIn(0f, 1f)
-                                Offset(idx * stepX, padV + plotH * (1f - norm))
+                                Offset((offsetIdx + idx) * stepX, padV + plotH * (1f - norm))
                             }
                             if (pts.size >= 2) {
                                 val linePath = buildSafePolylinePath(pts)
@@ -1488,16 +1483,15 @@ private fun SingleMetricSparkCard(
                         if (w <= 4f || h <= 4f) return@Canvas
                         val padV = 7f
                         val plotH = (h - padV * 2).coerceAtLeast(8f)
-                        val dash = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f)
-                        drawLine(border.copy(alpha = 0.55f), Offset(0f, padV), Offset(w, padV), 1f, pathEffect = dash)
-                        drawLine(border.copy(alpha = 0.55f), Offset(0f, padV + plotH / 2f), Offset(w, padV + plotH / 2f), 1f, pathEffect = dash)
-                        drawLine(border.copy(alpha = 0.55f), Offset(0f, padV + plotH), Offset(w, padV + plotH), 1f, pathEffect = dash)
+                        drawDashedSquareGrid(w, padV, plotH, border.copy(alpha = 0.36f), rows = 4, cols = 8)
 
                         val span = (dynMax - dynMin).coerceAtLeast(1f)
-                        val stepX = if (values.size > 1) w / (values.size - 1) else w
+                        val slotCount = maxOf(values.size, 30)
+                        val stepX = w / (slotCount - 1)
+                        val offsetIdx = (slotCount - values.size).coerceAtLeast(0)
                         val pts = smoothValues(values).mapIndexed { idx, v ->
                             val norm = ((v - dynMin) / span).coerceIn(0f, 1f)
-                            Offset(idx * stepX, padV + plotH * (1f - norm))
+                            Offset((offsetIdx + idx) * stepX, padV + plotH * (1f - norm))
                         }
                         if (pts.size >= 2) {
                             val linePath = buildSafePolylinePath(pts)
@@ -1718,3 +1712,22 @@ private fun buildSafePolylinePath(pts: List<Offset>): Path {
 
 private class AuxCurveCardEntry(val key: String, val render: @Composable (Boolean) -> Unit)
 
+
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawDashedSquareGrid(
+    w: Float,
+    padV: Float,
+    plotH: Float,
+    color: Color,
+    rows: Int = 4,
+    cols: Int = 8
+) {
+    val dash = PathEffect.dashPathEffect(floatArrayOf(5f, 5f), 0f)
+    for (r in 0..rows) {
+        val y = padV + plotH * (r.toFloat() / rows)
+        drawLine(color, Offset(0f, y), Offset(w, y), 0.9f, pathEffect = dash)
+    }
+    for (c in 0..cols) {
+        val x = w * (c.toFloat() / cols)
+        drawLine(color, Offset(x, padV), Offset(x, padV + plotH), 0.8f, pathEffect = dash)
+    }
+}

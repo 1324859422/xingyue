@@ -1,11 +1,15 @@
 package com.xingyuel.cockpit.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
 import android.provider.Settings
 import android.view.Gravity
 import android.widget.FrameLayout
-import android.widget.ImageView
 import android.widget.VideoView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -18,6 +22,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -25,39 +30,37 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.xingyuel.cockpit.adb.LocalAdbClient
 import com.xingyuel.cockpit.wallpaper.EcarxWallpaperBridge
 import com.xingyuel.cockpit.wallpaper.MediaScreenController
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.text.TextStyle
-import com.xingyuel.cockpit.adb.LocalAdbClient
 import com.xingyuel.cockpit.wallpaper.ScreensaverHijackManager
 import com.xingyuel.cockpit.wallpaper.WallpaperStore
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 /**
- * V15.39.0 壁纸与屏保中心
- * - 顶部昼夜一键切换（白天 / 夜晚 / 跟随主题）
- * - 实车原车壁纸直控（dimprotocol IDIMProtocolService + WALLPAPER_SYNC）
- * - 主驾仪表 / 副驾屏 / 中控桌面 / 屏保 四大独立槽位，白天/夜晚各存一套，支持图片与循环静音 MP4 视频
- * - 内置全屏自定义屏保覆盖层，轻点任意位置即退出
+ * V15.53 壁纸与屏保中心（相册网格版）
+ * - 极简顶栏：一键导入（仅存入素材库，不自动应用）/ 立即屏保 / 接管原厂屏保 / 高级设置弹窗
+ * - 中央图片/视频缩略图网格：车机横屏 4 列、手机竖屏 2 列，带视频角标与已设目标标签
+ * - 点击任意缩略图弹出应用内「设为哪里？」面板（白天/夜晚槽位 + 仪表/副驾/中控/屏保/预览/删除）
  */
 @Composable
 fun WallpaperCenterScreen(
@@ -73,662 +76,961 @@ fun WallpaperCenterScreen(
     onShowScreensaver: (String) -> Unit
 ) {
     val context = LocalContext.current
-    var tick by remember { mutableIntStateOf(0) }
+    val isCompact = LocalCompactLayout.current
+    val coroutineScope = rememberCoroutineScope()
 
+    var tick by remember { mutableIntStateOf(0) }
     var dayNightMode by remember { mutableStateOf(WallpaperStore.getDayNightMode(context)) }
     val effectiveNight = remember(dayNightMode, appDarkMode) {
         WallpaperStore.effectiveIsNight(context, appDarkMode)
     }
-    var editIsNight by remember { mutableStateOf(effectiveNight) }
 
+    var hijackEnabled by remember { mutableStateOf(ScreensaverHijackManager.isEnabled(context)) }
+    var hijackKeywords by remember { mutableStateOf(ScreensaverHijackManager.getKeywordsRaw(context)) }
     var dimOnline by remember { mutableStateOf(EcarxWallpaperBridge.isServiceOnline()) }
     var dimWallVal by remember { mutableStateOf(EcarxWallpaperBridge.readDimWallpaperValue()) }
     var dimFestVal by remember { mutableStateOf(EcarxWallpaperBridge.readFestivalPaperValue()) }
     var wallSyncOn by remember { mutableStateOf(false) }
     var passengerShowing by remember { mutableStateOf(MediaScreenController.isPassengerShowing()) }
-    var hijackEnabled by remember { mutableStateOf(ScreensaverHijackManager.isEnabled(context)) }
-    var hijackKeywords by remember { mutableStateOf(ScreensaverHijackManager.getKeywordsRaw(context)) }
-    val coroutineScope = rememberCoroutineScope()
 
-    var pendingSlot by remember { mutableStateOf<String?>(null) }
-    var showInAppPickerForSlot by remember { mutableStateOf<String?>(null) }
-    var showInAppPickerFilter by remember { mutableStateOf(PickerMediaFilter.IMAGE_AND_VIDEO) }
-    var showInAppPickerTitle by remember { mutableStateOf("选择壁纸素材") }
-    var showInAppPickerMimes by remember { mutableStateOf(arrayOf("image/*", "video/mp4", "video/*")) }
+    var showImportPicker by remember { mutableStateOf(false) }
+    var showAdvancedModal by remember { mutableStateOf(false) }
+    var selectedFile by remember { mutableStateOf<File?>(null) }
+    var assignIsNight by remember { mutableStateOf(effectiveNight) }
 
     val mediaPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
-        val slot = pendingSlot ?: return@rememberLauncherForActivityResult
-        pendingSlot = null
         if (uri == null) return@rememberLauncherForActivityResult
-        WallpaperStore.copyPickedUriToLocal(context, uri, slot)
-            .onSuccess {
+        WallpaperStore.importUriToLibrary(context, uri)
+            .onSuccess { f ->
                 tick++
-                onToast(if (WallpaperStore.isVideoPath(it)) "已保存动态视频壁纸" else "已保存静态图片壁纸")
+                onToast(if (WallpaperStore.isVideoPath(f.absolutePath)) "已导入视频到素材库" else "已导入图片到素材库")
             }
             .onFailure { e ->
                 onToast("导入失败：${e.message ?: "无法读取文件"}")
             }
     }
 
-    val clusterSlot = if (editIsNight) WallpaperStore.SLOT_CLUSTER_NIGHT else WallpaperStore.SLOT_CLUSTER_DAY
-    val passSlot = if (editIsNight) WallpaperStore.SLOT_PASSENGER_NIGHT else WallpaperStore.SLOT_PASSENGER_DAY
-    val centerSlot = if (editIsNight) WallpaperStore.SLOT_CENTER_NIGHT else WallpaperStore.SLOT_CENTER_DAY
-    val saverSlot = if (editIsNight) WallpaperStore.SLOT_SCREENSAVER_NIGHT else WallpaperStore.SLOT_SCREENSAVER_DAY
+    val libraryFiles = remember(tick) { WallpaperStore.listLibraryMedia(context) }
 
-    val clusterPath = remember(clusterSlot, tick) { WallpaperStore.getSlotPath(context, clusterSlot) }
-    val passPath = remember(passSlot, tick) { WallpaperStore.getSlotPath(context, passSlot) }
-    val centerPath = remember(centerSlot, tick) { WallpaperStore.getSlotPath(context, centerSlot) }
-    val saverPath = remember(saverSlot, tick) { WallpaperStore.getSlotPath(context, saverSlot) }
+    // 读取当前各槽位路径，用于缩略图角标
+    val clusterDay = remember(tick) { WallpaperStore.getSlotPath(context, WallpaperStore.SLOT_CLUSTER_DAY) }
+    val clusterNight = remember(tick) { WallpaperStore.getSlotPath(context, WallpaperStore.SLOT_CLUSTER_NIGHT) }
+    val passDay = remember(tick) { WallpaperStore.getSlotPath(context, WallpaperStore.SLOT_PASSENGER_DAY) }
+    val passNight = remember(tick) { WallpaperStore.getSlotPath(context, WallpaperStore.SLOT_PASSENGER_NIGHT) }
+    val centerDay = remember(tick) { WallpaperStore.getSlotPath(context, WallpaperStore.SLOT_CENTER_DAY) }
+    val centerNight = remember(tick) { WallpaperStore.getSlotPath(context, WallpaperStore.SLOT_CENTER_NIGHT) }
+    val saverDay = remember(tick) { WallpaperStore.getSlotPath(context, WallpaperStore.SLOT_SCREENSAVER_DAY) }
+    val saverNight = remember(tick) { WallpaperStore.getSlotPath(context, WallpaperStore.SLOT_SCREENSAVER_NIGHT) }
+
+    fun badgesFor(path: String): List<Pair<String, Color>> {
+        val out = mutableListOf<Pair<String, Color>>()
+        if (path == clusterDay || path == clusterNight) {
+            val suffix = if (path == clusterDay && path == clusterNight) "" else if (path == clusterDay) "·昼" else "·夜"
+            out.add("仪表$suffix" to Color(0xFF2563EB))
+        }
+        if (path == passDay || path == passNight) {
+            val suffix = if (path == passDay && path == passNight) "" else if (path == passDay) "·昼" else "·夜"
+            out.add("副驾$suffix" to Color(0xFF0EA5E9))
+        }
+        if (path == centerDay || path == centerNight) {
+            val suffix = if (path == centerDay && path == centerNight) "" else if (path == centerDay) "·昼" else "·夜"
+            out.add("中控$suffix" to Color(0xFF10B981))
+        }
+        if (path == saverDay || path == saverNight) {
+            val suffix = if (path == saverDay && path == saverNight) "" else if (path == saverDay) "·昼" else "·夜"
+            out.add("屏保$suffix" to Color(0xFFF59E0B))
+        }
+        return out
+    }
+
+    val openOemScreensaver: () -> Unit = {
+        val okDream = runCatching {
+            context.startActivity(Intent(Settings.ACTION_DREAM_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            true
+        }.getOrDefault(false)
+        if (!okDream) {
+            val okDisp = runCatching {
+                context.startActivity(Intent(Settings.ACTION_DISPLAY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                true
+            }.getOrDefault(false)
+            onToast(if (okDisp) "已打开系统显示设置（可在里面切换原厂屏保）" else "当前车机未开放原生屏保入口")
+        } else {
+            onToast("已打开系统原厂屏保设置")
+        }
+    }
+
+    val cols = if (isCompact) 2 else 4
 
     Box(modifier = Modifier.fillMaxSize()) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        // 1. 昼夜壁纸一键切换条
         Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(18.dp))
+                .fillMaxSize()
+                .clip(RoundedCornerShape(20.dp))
                 .background(bgPanel)
-                .border(1.dp, border, RoundedCornerShape(18.dp))
-                .padding(14.dp),
+                .border(1.dp, border, RoundedCornerShape(20.dp))
+                .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            // 极简顶栏
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
-                    Text("壁纸与屏保中心", color = textPrimary, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
-                    Text(
-                        "当前生效：${if (effectiveNight) "夜晚壁纸套" else "白天壁纸套"}（点击下方可独立切换）",
-                        color = textSecondary,
-                        fontSize = 10.5.sp
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(accent)
-                        .bubbleClickable {
-                            val activeSaver = WallpaperStore.getActiveScreensaverPath(context, appDarkMode)
-                            onShowScreensaver(activeSaver)
-                        }
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
-                    Text("立即开启屏保", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                listOf(
-                    WallpaperStore.MODE_DAY to "☀ 白天壁纸",
-                    WallpaperStore.MODE_NIGHT to "🌙 夜晚壁纸",
-                    WallpaperStore.MODE_AUTO to "🔄 跟随主题"
-                ).forEach { (m, label) ->
-                    val sel = dayNightMode == m
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (sel) accent else bgCard)
-                            .border(1.dp, if (sel) accent else border, RoundedCornerShape(12.dp))
-                            .bubbleClickable {
-                                dayNightMode = m
-                                WallpaperStore.setDayNightMode(context, m)
-                                editIsNight = WallpaperStore.effectiveIsNight(context, appDarkMode)
-                                onToast("已切换为：$label")
-                            }
-                            .padding(vertical = 8.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(label, color = if (sel) Color.White else textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
-
-            // 编辑槽位切换（方便白天直接提前配夜晚壁纸）
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("正在配置：", color = textSecondary, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
-                listOf(false to "白天素材槽", true to "夜晚素材槽").forEach { (nightFlag, lbl) ->
-                    val sel = editIsNight == nightFlag
+                    Text(
+                        "壁纸与屏保",
+                        color = textPrimary,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
-                            .background(if (sel) accentSoft else bgCard)
-                            .border(1.dp, if (sel) accent else border, RoundedCornerShape(999.dp))
-                            .bubbleClickable { editIsNight = nightFlag }
-                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                            .background(bgCard)
+                            .border(1.dp, border, RoundedCornerShape(999.dp))
+                            .padding(horizontal = 8.dp, vertical = 2.dp)
                     ) {
-                        Text(lbl, color = if (sel) accent else textSecondary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            "${libraryFiles.size} 个素材 · ${if (effectiveNight) "夜" else "昼"}",
+                            color = textSecondary,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
                 }
-            }
-        }
-
-        // 2. 壁纸与原厂屏保设置（横屏 2×2 精致网格，告别丑陋长条）
-        val openOemScreensaver: () -> Unit = {
-            val okDream = runCatching {
-                context.startActivity(Intent(Settings.ACTION_DREAM_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                true
-            }.getOrDefault(false)
-            if (!okDream) {
-                val okDisp = runCatching {
-                    context.startActivity(Intent(Settings.ACTION_DISPLAY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                    true
-                }.getOrDefault(false)
-                onToast(if (okDisp) "已打开系统显示设置（可在里面切换原厂屏保）" else "当前车机未开放原生屏保入口")
-            } else {
-                onToast("已打开系统原厂屏保设置（熄屏时自动触发原厂屏保）")
-            }
-        }
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Box(modifier = Modifier.weight(1f)) {
-        WallpaperSlotCard(
-            title = "主驾仪表盘背景（图 / MP4 动态视频）",
-            subtitle = "投射仪表时铺在最底层循环静音播放，保留原厂车速与导航卡片",
-            path = clusterPath,
-            accent = accent,
-            accentSoft = accentSoft,
-            bgPanel = bgPanel,
-            bgCard = bgCard,
-            border = border,
-            textPrimary = textPrimary,
-            textSecondary = textSecondary,
-            primaryBtnText = "选图 / 视频",
-            onPick = {
-                showInAppPickerTitle = "选择主驾仪表背景（图/视频）"
-                showInAppPickerFilter = PickerMediaFilter.IMAGE_AND_VIDEO
-                showInAppPickerMimes = arrayOf("image/*", "video/mp4", "video/*")
-                showInAppPickerForSlot = clusterSlot
-            },
-            secondaryBtnText = null,
-            onSecondary = null,
-            onClear = {
-                WallpaperStore.clearSlot(context, clusterSlot)
-                tick++
-                onToast("已恢复主驾仪表默认背景")
-            }
-        )
-
-        }
-        Box(modifier = Modifier.weight(1f)) {
-        WallpaperSlotCard(
-            title = "副驾屏动态壁纸 / 屏保（图 / MP4 视频）",
-            subtitle = "通过副驾独立屏幕 ID 全屏展示，轻点副驾屏任意位置即可退出",
-            path = passPath,
-            accent = accent,
-            accentSoft = accentSoft,
-            bgPanel = bgPanel,
-            bgCard = bgCard,
-            border = border,
-            textPrimary = textPrimary,
-            textSecondary = textSecondary,
-            primaryBtnText = "选图 / 视频",
-            onPick = {
-                showInAppPickerTitle = "选择副驾屏壁纸（图/视频）"
-                showInAppPickerFilter = PickerMediaFilter.IMAGE_AND_VIDEO
-                showInAppPickerMimes = arrayOf("image/*", "video/mp4", "video/*")
-                showInAppPickerForSlot = passSlot
-            },
-            secondaryBtnText = if (passengerShowing) "关闭副驾屏" else "投送到副驾",
-            onSecondary = {
-                if (passengerShowing) {
-                    MediaScreenController.dismissPassenger()
-                    passengerShowing = false
-                    onToast("已关闭副驾壁纸/屏保")
-                } else {
-                    val activePath = WallpaperStore.getActivePassengerPath(context, appDarkMode)
-                    val (_, msg) = MediaScreenController.showPassengerMedia(context, activePath, "Binz 副驾屏保")
-                    passengerShowing = MediaScreenController.isPassengerShowing()
-                    onToast(msg)
-                }
-            },
-            onClear = {
-                WallpaperStore.clearSlot(context, passSlot)
-                tick++
-                onToast("已清除副驾自定义素材")
-            }
-        )
-
-        }
-        }
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Box(modifier = Modifier.weight(1f)) {
-        WallpaperSlotCard(
-            title = "中控桌面壁纸（静态图）",
-            subtitle = "优先走系统 WallpaperManager，若原车桌面不刷新可用下方屏保模式",
-            path = centerPath,
-            accent = accent,
-            accentSoft = accentSoft,
-            bgPanel = bgPanel,
-            bgCard = bgCard,
-            border = border,
-            textPrimary = textPrimary,
-            textSecondary = textSecondary,
-            primaryBtnText = "选图片",
-            onPick = {
-                showInAppPickerTitle = "选择中控桌面壁纸（静态图）"
-                showInAppPickerFilter = PickerMediaFilter.IMAGE_ONLY
-                showInAppPickerMimes = arrayOf("image/*")
-                showInAppPickerForSlot = centerSlot
-            },
-            secondaryBtnText = "设为桌面",
-            onSecondary = {
-                val p = WallpaperStore.getActiveCenterPath(context, appDarkMode)
-                val (_, msg) = WallpaperStore.applyCenterSystemWallpaper(context, p)
-                onToast(msg)
-            },
-            onClear = {
-                WallpaperStore.clearSlot(context, centerSlot)
-                tick++
-                onToast("已清除中控桌面图片")
-            }
-        )
-
-        }
-        Box(modifier = Modifier.weight(1f)) {
-        WallpaperSlotCard(
-            title = "原厂屏保设置（熄屏自动弹出）",
-            subtitle = "直接调用车机系统原厂屏保设置与素材替换入口，不覆盖原厂熄屏逻辑",
-            path = saverPath,
-            accent = accent,
-            accentSoft = accentSoft,
-            bgPanel = bgPanel,
-            bgCard = bgCard,
-            border = border,
-            textPrimary = textPrimary,
-            textSecondary = textSecondary,
-            primaryBtnText = "选素材图/视频",
-            onPick = {
-                showInAppPickerTitle = "选择屏保素材（图/视频）"
-                showInAppPickerFilter = PickerMediaFilter.IMAGE_AND_VIDEO
-                showInAppPickerMimes = arrayOf("image/*", "video/mp4", "video/*")
-                showInAppPickerForSlot = saverSlot
-            },
-            secondaryBtnText = "打开原厂屏保",
-            onSecondary = openOemScreensaver,
-            onClear = {
-                WallpaperStore.clearSlot(context, saverSlot)
-                tick++
-                onToast("已清除本地屏保素材")
-            }
-        )
-        }
-        }
-
-        // 2.5 注入接管原厂屏保（无障碍窗口拦截 + 原生 DreamService ADB 一键替换）
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(18.dp))
-                .background(bgPanel)
-                .border(1.dp, border, RoundedCornerShape(18.dp))
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                    Text("注入接管原厂屏保（点原厂关屏自动换图/视频）", color = textPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.Bold)
-                    Text("方式A：无障碍监听原厂屏保窗口并立刻盖上素材  ·  方式B：ADB 替换为系统 DreamService", color = textSecondary, fontSize = 10.sp)
-                }
-                Switch(
-                    checked = hijackEnabled,
-                    onCheckedChange = {
-                        hijackEnabled = it
-                        ScreensaverHijackManager.setEnabled(context, it)
-                        onToast(if (it) "已开启原厂屏保注入接管（需开启无障碍+悬浮窗权限）" else "已关闭原厂屏保接管")
-                    }
-                )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(bgCard)
-                        .border(1.dp, border, RoundedCornerShape(10.dp))
-                        .padding(horizontal = 10.dp, vertical = 7.dp)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.horizontalScroll(rememberScrollState())
                 ) {
-                    BasicTextField(
-                        value = hijackKeywords,
-                        onValueChange = {
-                            hijackKeywords = it
-                            ScreensaverHijackManager.setKeywordsRaw(context, it)
-                        },
-                        singleLine = true,
-                        textStyle = TextStyle(color = textPrimary, fontSize = 10.5.sp),
-                        cursorBrush = SolidColor(accent),
-                        modifier = Modifier.fillMaxWidth(),
-                        decorationBox = { inner ->
-                            if (hijackKeywords.isEmpty()) {
-                                Text("输入原厂屏保包名或关键词，逗号分隔", color = textSecondary.copy(alpha = 0.7f), fontSize = 10.sp)
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(accent)
+                            .bubbleClickable { showImportPicker = true }
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Text("+ 一键导入", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(accentSoft)
+                            .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+                            .bubbleClickable {
+                                val activeSaver = WallpaperStore.getActiveScreensaverPath(context, appDarkMode)
+                                onShowScreensaver(activeSaver)
                             }
-                            inner()
-                        }
-                    )
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text("立即屏保", color = accent, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(if (hijackEnabled) Color(0xFF16A34A).copy(alpha = 0.16f) else bgCard)
+                            .border(1.dp, if (hijackEnabled) Color(0xFF16A34A).copy(alpha = 0.6f) else border, RoundedCornerShape(999.dp))
+                            .bubbleClickable {
+                                hijackEnabled = !hijackEnabled
+                                ScreensaverHijackManager.setEnabled(context, hijackEnabled)
+                                onToast(if (hijackEnabled) "已开启接管原厂屏保（需无障碍+悬浮窗）" else "已关闭原厂屏保接管")
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            if (hijackEnabled) "接管中 ●" else "接管屏保",
+                            color = if (hijackEnabled) Color(0xFF16A34A) else textSecondary,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(bgCard)
+                            .border(1.dp, border, RoundedCornerShape(999.dp))
+                            .bubbleClickable { showAdvancedModal = true }
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text("⚙ 高级", color = textPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                    }
                 }
+            }
+
+            // 中央图库网格
+            if (libraryFiles.isEmpty()) {
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(accent)
-                        .bubbleClickable {
-                            coroutineScope.launch {
-                                val res = runCatching {
-                                    LocalAdbClient(context).execShell(ScreensaverHijackManager.ADB_SET_DREAM_CMD)
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(bgCard.copy(alpha = 0.55f))
+                        .border(1.dp, border.copy(alpha = 0.7f), RoundedCornerShape(16.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.padding(24.dp)
+                    ) {
+                        Text("素材库还是空的", color = textPrimary, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
+                        Text(
+                            "导入图片或 MP4 视频后，点击任意缩略图即可选择设为仪表、副驾、中控或屏保",
+                            color = textSecondary,
+                            fontSize = 11.5.sp
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(accent)
+                                .bubbleClickable { showImportPicker = true }
+                                .padding(horizontal = 18.dp, vertical = 9.dp)
+                        ) {
+                            Text("+ 一键导入图片 / 视频", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    libraryFiles.chunked(cols).forEach { rowFiles ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            rowFiles.forEach { file ->
+                                GalleryMediaTile(
+                                    file = file,
+                                    badges = badgesFor(file.absolutePath),
+                                    bgCard = bgCard,
+                                    border = border,
+                                    accent = accent,
+                                    textPrimary = textPrimary,
+                                    textSecondary = textSecondary,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        assignIsNight = effectiveNight
+                                        selectedFile = file
+                                    }
+                                )
+                            }
+                            repeat(cols - rowFiles.size) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                }
+            }
+        }
+
+        // 点击缩略图弹出「设为哪里？」应用内遮罩面板
+        val targetFile = selectedFile
+        if (targetFile != null) {
+            val isVid = WallpaperStore.isVideoPath(targetFile.absolutePath)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.65f))
+                    .noRippleClickable { selectedFile = null },
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth(if (isCompact) 0.94f else 0.70f)
+                        .widthIn(max = 680.dp)
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(bgPanel)
+                        .border(1.dp, border, RoundedCornerShape(22.dp))
+                        .clickable(enabled = false) {}
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "设为哪里？",
+                                color = textPrimary,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                            Text(
+                                targetFile.name + if (isVid) " · 视频" else " · 图片",
+                                color = textSecondary,
+                                fontSize = 10.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        // 白天/夜晚槽位切换
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            listOf(false to "白天槽", true to "夜晚槽").forEach { (nightFlag, lbl) ->
+                                val sel = assignIsNight == nightFlag
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(if (sel) accent else bgCard)
+                                        .border(1.dp, if (sel) accent else border, RoundedCornerShape(999.dp))
+                                        .bubbleClickable { assignIsNight = nightFlag }
+                                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                                ) {
+                                    Text(lbl, color = if (sel) Color.White else textSecondary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(bgCard)
+                                    .border(1.dp, border, RoundedCornerShape(999.dp))
+                                    .bubbleClickable { selectedFile = null }
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Text("关闭", color = textSecondary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+
+                    // 大图/视频预览
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(if (isCompact) 180.dp else 210.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color.Black)
+                            .border(1.dp, border, RoundedCornerShape(14.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (isVid) {
+                            AndroidView(
+                                factory = { ctx ->
+                                    FrameLayout(ctx).apply {
+                                        val vv = VideoView(ctx).apply {
+                                            setVideoPath(targetFile.absolutePath)
+                                            setOnPreparedListener { mp ->
+                                                mp.isLooping = true
+                                                mp.setVolume(0f, 0f)
+                                                start()
+                                            }
+                                            setOnErrorListener { _, _, _ -> true }
+                                        }
+                                        addView(
+                                            vv,
+                                            FrameLayout.LayoutParams(
+                                                FrameLayout.LayoutParams.MATCH_PARENT,
+                                                FrameLayout.LayoutParams.MATCH_PARENT,
+                                                Gravity.CENTER
+                                            )
+                                        )
+                                    }
+                                },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            val bmp = remember(targetFile.absolutePath) {
+                                runCatching {
+                                    val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
+                                    BitmapFactory.decodeFile(targetFile.absolutePath, opts)
                                 }.getOrNull()
-                                if (res != null && res.ok) {
-                                    onToast("已通过 ADB 将系统屏保替换为 Binz 自定义屏保")
-                                } else {
-                                    onToast("ADB 未连接，可先开启「注入接管」开关或去 ADB 终端手动执行")
+                            }
+                            if (bmp != null) {
+                                Image(
+                                    bitmap = bmp.asImageBitmap(),
+                                    contentDescription = targetFile.name,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                        }
+                    }
+
+                    // 目标按钮行 1
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val clusterSlot = if (assignIsNight) WallpaperStore.SLOT_CLUSTER_NIGHT else WallpaperStore.SLOT_CLUSTER_DAY
+                        val passSlot = if (assignIsNight) WallpaperStore.SLOT_PASSENGER_NIGHT else WallpaperStore.SLOT_PASSENGER_DAY
+                        ActionAssignBtn("设为仪表背景", accent, Color.White, Modifier.weight(1f)) {
+                            WallpaperStore.assignLibraryFileToSlot(context, targetFile, clusterSlot)
+                                .onSuccess {
+                                    tick++
+                                    onToast("已设为${if (assignIsNight) "夜晚" else "白天"}主驾仪表背景")
+                                    selectedFile = null
+                                }
+                                .onFailure { onToast("设置失败：${it.message}") }
+                        }
+                        ActionAssignBtn("设为副驾屏", Color(0xFF0EA5E9), Color.White, Modifier.weight(1f)) {
+                            WallpaperStore.assignLibraryFileToSlot(context, targetFile, passSlot)
+                                .onSuccess {
+                                    tick++
+                                    val (_, msg) = MediaScreenController.showPassengerMedia(context, targetFile.absolutePath, "Binz 副驾屏保")
+                                    passengerShowing = MediaScreenController.isPassengerShowing()
+                                    onToast("已设副驾${if (assignIsNight) "夜晚" else "白天"}壁纸 · $msg")
+                                    selectedFile = null
+                                }
+                                .onFailure { onToast("设置失败：${it.message}") }
+                        }
+                    }
+
+                    // 目标按钮行 2
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val centerSlot = if (assignIsNight) WallpaperStore.SLOT_CENTER_NIGHT else WallpaperStore.SLOT_CENTER_DAY
+                        val saverSlot = if (assignIsNight) WallpaperStore.SLOT_SCREENSAVER_NIGHT else WallpaperStore.SLOT_SCREENSAVER_DAY
+                        ActionAssignBtn(
+                            if (isVid) "设为中控(仅图)" else "设为中控桌面",
+                            if (isVid) bgCard else Color(0xFF10B981),
+                            if (isVid) textSecondary else Color.White,
+                            Modifier.weight(1f)
+                        ) {
+                            if (isVid) {
+                                onToast("原生中控桌面仅支持静态图片，请设为仪表/副驾/屏保")
+                            } else {
+                                WallpaperStore.assignLibraryFileToSlot(context, targetFile, centerSlot)
+                                val (_, msg) = WallpaperStore.applyCenterSystemWallpaper(context, targetFile.absolutePath)
+                                tick++
+                                onToast(msg)
+                                selectedFile = null
+                            }
+                        }
+                        ActionAssignBtn("设为原厂屏保", Color(0xFFF59E0B), Color.White, Modifier.weight(1f)) {
+                            WallpaperStore.assignLibraryFileToSlot(context, targetFile, saverSlot)
+                                .onSuccess {
+                                    tick++
+                                    onToast("已设为${if (assignIsNight) "夜晚" else "白天"}屏保素材")
+                                    selectedFile = null
+                                }
+                                .onFailure { onToast("设置失败：${it.message}") }
+                        }
+                    }
+
+                    // 辅助行：预览全屏 / 删除素材
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(36.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(bgCard)
+                                .border(1.dp, border, RoundedCornerShape(10.dp))
+                                .bubbleClickable {
+                                    val p = targetFile.absolutePath
+                                    selectedFile = null
+                                    onShowScreensaver(p)
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("预览全屏", color = textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(36.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color(0x1FEE4444))
+                                .border(1.dp, Color(0x66EF4444), RoundedCornerShape(10.dp))
+                                .bubbleClickable {
+                                    WallpaperStore.deleteLibraryFile(context, targetFile)
+                                    tick++
+                                    selectedFile = null
+                                    onToast("已删除素材")
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("删除素材", color = Color(0xFFEF4444), fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+
+        // 高级设置弹窗（折叠原车壁纸直控、ADB 屏保替换、探测命令、昼夜策略）
+        if (showAdvancedModal) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.62f))
+                    .noRippleClickable { showAdvancedModal = false },
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth(if (isCompact) 0.94f else 0.72f)
+                        .widthIn(max = 680.dp)
+                        .heightIn(max = if (isCompact) 520.dp else 440.dp)
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(bgPanel)
+                        .border(1.dp, border, RoundedCornerShape(22.dp))
+                        .clickable(enabled = false) {}
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("壁纸与屏保高级设置", color = textPrimary, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(bgCard)
+                                .border(1.dp, border, RoundedCornerShape(999.dp))
+                                .bubbleClickable { showAdvancedModal = false }
+                                .padding(horizontal = 12.dp, vertical = 4.dp)
+                        ) {
+                            Text("关闭", color = textSecondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        // 昼夜生效策略
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(bgCard)
+                                .border(1.dp, border, RoundedCornerShape(14.dp))
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text("昼夜壁纸切换策略", color = textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf(
+                                    WallpaperStore.MODE_DAY to "☀ 白天",
+                                    WallpaperStore.MODE_NIGHT to "🌙 夜晚",
+                                    WallpaperStore.MODE_AUTO to "🔄 跟随主题"
+                                ).forEach { (m, label) ->
+                                    val sel = dayNightMode == m
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(if (sel) accent else bgPanel)
+                                            .border(1.dp, if (sel) accent else border, RoundedCornerShape(10.dp))
+                                            .bubbleClickable {
+                                                dayNightMode = m
+                                                WallpaperStore.setDayNightMode(context, m)
+                                                onToast("已切换为：$label")
+                                            }
+                                            .padding(vertical = 7.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(label, color = if (sel) Color.White else textPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(bgPanel)
+                                        .border(1.dp, border, RoundedCornerShape(10.dp))
+                                        .bubbleClickable { openOemScreensaver() }
+                                        .padding(vertical = 7.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text("打开原厂屏保设置", color = textPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
+                                if (passengerShowing) {
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(Color(0x1FEE4444))
+                                            .border(1.dp, Color(0x66EF4444), RoundedCornerShape(10.dp))
+                                            .bubbleClickable {
+                                                MediaScreenController.dismissPassenger()
+                                                passengerShowing = false
+                                                onToast("已关闭副驾屏保")
+                                            }
+                                            .padding(vertical = 7.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text("关闭副驾屏投送", color = Color(0xFFEF4444), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    }
                                 }
                             }
                         }
-                        .padding(horizontal = 11.dp, vertical = 7.dp)
-                ) {
-                    Text("ADB 设为系统屏保", color = Color.White, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
-                }
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(bgCard)
-                        .border(1.dp, border, RoundedCornerShape(999.dp))
-                        .bubbleClickable {
-                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                            cm?.setPrimaryClip(ClipData.newPlainText("detect_oem_saver", ScreensaverHijackManager.ADB_DETECT_OEM_CMD))
-                            onToast("已复制探测命令：上车弹屏保后到 ADB 终端粘贴运行即可拿到真实包名")
+
+                        // 接管原厂屏保关键词 & ADB DreamService
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(bgCard)
+                                .border(1.dp, border, RoundedCornerShape(14.dp))
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text("原厂屏保接管关键词 & ADB", color = textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(bgPanel)
+                                    .border(1.dp, border, RoundedCornerShape(10.dp))
+                                    .padding(horizontal = 10.dp, vertical = 7.dp)
+                            ) {
+                                BasicTextField(
+                                    value = hijackKeywords,
+                                    onValueChange = {
+                                        hijackKeywords = it
+                                        ScreensaverHijackManager.setKeywordsRaw(context, it)
+                                    },
+                                    singleLine = true,
+                                    textStyle = TextStyle(color = textPrimary, fontSize = 10.5.sp),
+                                    cursorBrush = SolidColor(accent),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(accent)
+                                        .bubbleClickable {
+                                            coroutineScope.launch {
+                                                val res = runCatching {
+                                                    LocalAdbClient(context).execShell(ScreensaverHijackManager.ADB_SET_DREAM_CMD)
+                                                }.getOrNull()
+                                                if (res != null && res.ok) {
+                                                    onToast("已通过 ADB 将系统屏保替换为 Binz 自定义屏保")
+                                                } else {
+                                                    onToast("ADB 未连接，可先开启「接管屏保」或去 ADB 终端执行")
+                                                }
+                                            }
+                                        }
+                                        .padding(vertical = 7.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text("ADB 设为系统屏保", color = Color.White, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(bgPanel)
+                                        .border(1.dp, border, RoundedCornerShape(999.dp))
+                                        .bubbleClickable {
+                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                            cm?.setPrimaryClip(ClipData.newPlainText("detect_oem_saver", ScreensaverHijackManager.ADB_DETECT_OEM_CMD))
+                                            onToast("已复制探测命令")
+                                        }
+                                        .padding(vertical = 7.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text("复制探测命令", color = textPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
                         }
-                        .padding(horizontal = 10.dp, vertical = 7.dp)
-                ) {
-                    Text("复制探测命令", color = textPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+
+                        // 原车壁纸直控（IDIMProtocolService）
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(bgCard)
+                                .border(1.dp, border, RoundedCornerShape(14.dp))
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("原车壁纸直控（IDIMProtocolService）", color = textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        if (dimOnline) "在线 · 壁纸=${dimWallVal ?: "--"} / 节日=${dimFestVal ?: "--"}"
+                                        else "未检测到原车服务（非实车环境）",
+                                        color = textSecondary,
+                                        fontSize = 10.sp
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(bgPanel)
+                                        .border(1.dp, border, RoundedCornerShape(999.dp))
+                                        .bubbleClickable {
+                                            dimOnline = EcarxWallpaperBridge.isServiceOnline()
+                                            dimWallVal = EcarxWallpaperBridge.readDimWallpaperValue()
+                                            dimFestVal = EcarxWallpaperBridge.readFestivalPaperValue()
+                                            onToast(if (dimOnline) "已刷新原车壁纸状态" else "当前未检测到 dimprotocol 服务")
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                                ) {
+                                    Text("读取", color = accent, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("仪表原车:", color = textSecondary, fontSize = 10.sp)
+                                (0..4).forEach { idx ->
+                                    val sel = dimWallVal == idx
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(if (sel) accent else bgPanel)
+                                            .border(1.dp, if (sel) accent else border, RoundedCornerShape(999.dp))
+                                            .bubbleClickable {
+                                                val (ok, msg) = EcarxWallpaperBridge.setDimWallpaperValue(idx)
+                                                if (ok) dimWallVal = idx
+                                                onToast(msg)
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                                    ) {
+                                        Text("壁纸$idx", color = if (sel) Color.White else textPrimary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("节日壁纸:", color = textSecondary, fontSize = 10.sp)
+                                listOf(0 to "关闭", 1 to "节日1", 2 to "节日2", 3 to "节日3").forEach { (idx, lbl) ->
+                                    val sel = dimFestVal == idx
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(if (sel) accent else bgPanel)
+                                            .border(1.dp, if (sel) accent else border, RoundedCornerShape(999.dp))
+                                            .bubbleClickable {
+                                                val (ok, msg) = EcarxWallpaperBridge.setFestivalPaperValue(idx)
+                                                if (ok) dimFestVal = idx
+                                                onToast(msg)
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                                    ) {
+                                        Text(lbl, color = if (sel) Color.White else textPrimary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("多屏壁纸联动同步 (0x20210100)", color = textPrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                Switch(
+                                    checked = wallSyncOn,
+                                    onCheckedChange = {
+                                        wallSyncOn = it
+                                        val (_, msg) = EcarxWallpaperBridge.setWallpaperSync(context, it)
+                                        onToast(msg)
+                                    }
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
 
-        // 3. 原车壁纸直控（dimprotocol IDIMProtocolService）
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(18.dp))
-                .background(bgPanel)
-                .border(1.dp, border, RoundedCornerShape(18.dp))
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column {
-                    Text("原车壁纸直控（IDIMProtocolService）", color = textPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.Bold)
-                    Text(
-                        if (dimOnline) "服务在线 · 当前壁纸=${dimWallVal ?: "--"} / 节日=${dimFestVal ?: "--"}"
-                        else "未检测到原车服务（非实车环境，请用上方自定义壁纸/屏保）",
-                        color = textSecondary,
-                        fontSize = 10.sp
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(bgCard)
-                        .border(1.dp, border, RoundedCornerShape(999.dp))
-                        .bubbleClickable {
-                            dimOnline = EcarxWallpaperBridge.isServiceOnline()
-                            dimWallVal = EcarxWallpaperBridge.readDimWallpaperValue()
-                            dimFestVal = EcarxWallpaperBridge.readFestivalPaperValue()
-                            onToast(if (dimOnline) "已刷新原车壁纸状态" else "当前未检测到 dimprotocol 服务")
+        // 一键导入文件选择器（仅导入素材库，不自动应用）
+        if (showImportPicker) {
+            InAppFilePickerOverlay(
+                title = "一键导入图片或视频到素材库",
+                filter = PickerMediaFilter.IMAGE_AND_VIDEO,
+                bgPanel = bgPanel,
+                bgCard = bgCard,
+                border = border,
+                accent = accent,
+                accentSoft = accentSoft,
+                textPrimary = textPrimary,
+                textSecondary = textSecondary,
+                onSelectUri = { uri ->
+                    showImportPicker = false
+                    WallpaperStore.importUriToLibrary(context, uri)
+                        .onSuccess { f ->
+                            tick++
+                            onToast(if (WallpaperStore.isVideoPath(f.absolutePath)) "已导入视频到素材库" else "已导入图片到素材库")
                         }
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
-                ) {
-                    Text("读取", color = accent, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("仪表原车:", color = textSecondary, fontSize = 10.5.sp)
-                (0..4).forEach { idx ->
-                    val sel = dimWallVal == idx
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(if (sel) accent else bgCard)
-                            .border(1.dp, if (sel) accent else border, RoundedCornerShape(999.dp))
-                            .bubbleClickable {
-                                val (ok, msg) = EcarxWallpaperBridge.setDimWallpaperValue(idx)
-                                if (ok) dimWallVal = idx
-                                onToast(msg)
-                            }
-                            .padding(horizontal = 11.dp, vertical = 5.dp)
-                    ) { Text("壁纸$idx", color = if (sel) Color.White else textPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold) }
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("节日壁纸:", color = textSecondary, fontSize = 10.5.sp)
-                listOf(0 to "关闭", 1 to "节日1", 2 to "节日2", 3 to "节日3").forEach { (idx, lbl) ->
-                    val sel = dimFestVal == idx
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(if (sel) accent else bgCard)
-                            .border(1.dp, if (sel) accent else border, RoundedCornerShape(999.dp))
-                            .bubbleClickable {
-                                val (ok, msg) = EcarxWallpaperBridge.setFestivalPaperValue(idx)
-                                if (ok) dimFestVal = idx
-                                onToast(msg)
-                            }
-                            .padding(horizontal = 11.dp, vertical = 5.dp)
-                    ) { Text(lbl, color = if (sel) Color.White else textPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold) }
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("多屏壁纸联动同步 (0x20210100)", color = textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
-                    Text("原车不支持时可忽略，直接用上方独立槽位", color = textSecondary, fontSize = 9.5.sp)
-                }
-                Switch(
-                    checked = wallSyncOn,
-                    onCheckedChange = {
-                        wallSyncOn = it
-                        val (_, msg) = EcarxWallpaperBridge.setWallpaperSync(context, it)
-                        onToast(msg)
-                    }
-                )
-            }
+                        .onFailure { e ->
+                            onToast("导入失败：${e.message ?: "无法读取文件"}")
+                        }
+                },
+                onFallbackSystemPicker = {
+                    mediaPicker.launch(arrayOf("image/*", "video/mp4", "video/*"))
+                },
+                onDismiss = { showImportPicker = false }
+            )
         }
-        Spacer(modifier = Modifier.height(8.dp))
-    }
-
-    val activeSlot = showInAppPickerForSlot
-    if (activeSlot != null) {
-        InAppFilePickerOverlay(
-            title = showInAppPickerTitle,
-            filter = showInAppPickerFilter,
-            bgPanel = bgPanel,
-            bgCard = bgCard,
-            border = border,
-            accent = accent,
-            accentSoft = accentSoft,
-            textPrimary = textPrimary,
-            textSecondary = textSecondary,
-            onSelectUri = { uri ->
-                showInAppPickerForSlot = null
-                WallpaperStore.copyPickedUriToLocal(context, uri, activeSlot)
-                    .onSuccess {
-                        tick++
-                        onToast(if (WallpaperStore.isVideoPath(it)) "已保存动态视频壁纸" else "已保存静态图片壁纸")
-                    }
-                    .onFailure { e ->
-                        onToast("导入失败：${e.message ?: "无法读取文件"}")
-                    }
-            },
-            onFallbackSystemPicker = {
-                pendingSlot = activeSlot
-                mediaPicker.launch(showInAppPickerMimes)
-            },
-            onDismiss = { showInAppPickerForSlot = null }
-        )
-    }
     }
 }
 
 @Composable
-private fun WallpaperSlotCard(
-    title: String,
-    subtitle: String,
-    path: String,
-    accent: Color,
-    accentSoft: Color,
-    bgPanel: Color,
+private fun ActionAssignBtn(
+    text: String,
+    bg: Color,
+    fg: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = modifier
+            .height(38.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(bg)
+            .bubbleClickable { onClick() },
+        contentAlignment = Alignment.Center
+    ) {
+        Text(text, color = fg, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+    }
+}
+
+@Composable
+private fun GalleryMediaTile(
+    file: File,
+    badges: List<Pair<String, Color>>,
     bgCard: Color,
     border: Color,
+    accent: Color,
     textPrimary: Color,
     textSecondary: Color,
-    primaryBtnText: String,
-    onPick: () -> Unit,
-    secondaryBtnText: String?,
-    onSecondary: (() -> Unit)?,
-    onClear: () -> Unit
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
 ) {
-    val hasMedia = path.isNotBlank() && File(path).exists()
-    val isVid = hasMedia && WallpaperStore.isVideoPath(path)
+    val isVid = WallpaperStore.isVideoPath(file.absolutePath)
+    var thumb by remember(file.absolutePath) { mutableStateOf<Bitmap?>(null) }
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .background(bgPanel)
-            .border(1.dp, border, RoundedCornerShape(18.dp))
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+    LaunchedEffect(file.absolutePath) {
+        thumb = withContext(Dispatchers.IO) {
+            runCatching {
+                if (isVid) {
+                    val mmr = MediaMetadataRetriever()
+                    try {
+                        mmr.setDataSource(file.absolutePath)
+                        mmr.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    } finally {
+                        mmr.release()
+                    }
+                } else {
+                    val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
+                    BitmapFactory.decodeFile(file.absolutePath, opts)
+                }
+            }.getOrNull()
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .aspectRatio(16f / 10f)
+            .clip(RoundedCornerShape(14.dp))
+            .background(bgCard)
+            .border(1.dp, if (badges.isNotEmpty()) accent.copy(alpha = 0.65f) else border, RoundedCornerShape(14.dp))
+            .bubbleClickable { onClick() }
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                Text(title, color = textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                Text(subtitle, color = textSecondary, fontSize = 10.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            }
+        val bmp = thumb
+        if (bmp != null) {
+            Image(
+                bitmap = bmp.asImageBitmap(),
+                contentDescription = file.name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(if (hasMedia) accentSoft else bgCard)
-                    .border(1.dp, if (hasMedia) accent.copy(alpha = 0.5f) else border, RoundedCornerShape(999.dp))
-                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                    .fillMaxSize()
+                    .background(
+                        Brush.linearGradient(
+                            listOf(Color(0xFF1E293B), Color(0xFF0F172A))
+                        )
+                    ),
+                contentAlignment = Alignment.Center
             ) {
                 Text(
-                    when {
-                        isVid -> "MP4 动态"
-                        hasMedia -> "已设图片"
-                        else -> "默认"
-                    },
-                    color = if (hasMedia) accent else textSecondary,
-                    fontSize = 9.5.sp,
+                    if (isVid) "▶ MP4" else "图片",
+                    color = Color.White.copy(alpha = 0.7f),
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.Bold
                 )
             }
         }
 
-        if (hasMedia && !isVid) {
-            val bmp = remember(path) {
-                runCatching {
-                    val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
-                    BitmapFactory.decodeFile(path, opts)
-                }.getOrNull()
-            }
-            if (bmp != null) {
-                Image(
-                    bitmap = bmp.asImageBitmap(),
-                    contentDescription = title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(82.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .border(1.dp, border, RoundedCornerShape(12.dp))
-                )
+        // 视频角标
+        if (isVid) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(6.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color.Black.copy(alpha = 0.68f))
+                    .padding(horizontal = 7.dp, vertical = 2.dp)
+            ) {
+                Text("▶ 视频", color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold)
             }
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Box(
+        // 底部已应用标签条
+        if (badges.isNotEmpty()) {
+            Row(
                 modifier = Modifier
-                    .weight(1f)
-                    .height(34.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(accent)
-                    .bubbleClickable { onPick() },
-                contentAlignment = Alignment.Center
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f))
+                        )
+                    )
+                    .padding(horizontal = 6.dp, vertical = 5.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Text(primaryBtnText, color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-            }
-            if (secondaryBtnText != null && onSecondary != null) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(34.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(accentSoft)
-                        .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
-                        .bubbleClickable { onSecondary() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(secondaryBtnText, color = accent, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                }
-            }
-            if (hasMedia) {
-                Box(
-                    modifier = Modifier
-                        .height(34.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(bgCard)
-                        .border(1.dp, border, RoundedCornerShape(10.dp))
-                        .bubbleClickable { onClear() }
-                        .padding(horizontal = 12.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text("还原", color = textSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                badges.take(3).forEach { (lbl, col) ->
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(col.copy(alpha = 0.90f))
+                            .padding(horizontal = 6.dp, vertical = 1.5.dp)
+                    ) {
+                        Text(lbl, color = Color.White, fontSize = 8.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                    }
                 }
             }
         }

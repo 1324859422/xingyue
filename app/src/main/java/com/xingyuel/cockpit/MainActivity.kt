@@ -1375,15 +1375,18 @@ private fun CockpitApp(
                 }
             }
 
-            // 换挡自动提示音
+            // 换挡自动提示音（V15.53：实车熄火/ACC/自检转速 < 350 时仅更新档位不播报，避免误报）
             if (snapshot.gear != prevGear) {
                 prevGear = snapshot.gear
-                when (snapshot.gear) {
-                    "D" -> soundManager.play(SoundEvent.GEAR_D)
-                    "R" -> soundManager.play(SoundEvent.GEAR_R)
-                    "N" -> soundManager.play(SoundEvent.GEAR_N)
-                    "P" -> soundManager.play(SoundEvent.GEAR_P)
-                    "M" -> soundManager.play(SoundEvent.GEAR_M)
+                val engineRunning = (snapshot.rpm ?: 0) >= 350 || !snapshot.ecarxAvailable
+                if (engineRunning) {
+                    when (snapshot.gear) {
+                        "D" -> soundManager.play(SoundEvent.GEAR_D)
+                        "R" -> soundManager.play(SoundEvent.GEAR_R)
+                        "N" -> soundManager.play(SoundEvent.GEAR_N)
+                        "P" -> soundManager.play(SoundEvent.GEAR_P)
+                        "M" -> soundManager.play(SoundEvent.GEAR_M)
+                    }
                 }
             }
 
@@ -4682,22 +4685,6 @@ private fun ControlScreen(
                     ) {
                         Text("快捷联动", color = ui.accent, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                     }
-                    Box(
-                        modifier = Modifier
-                            .height(26.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(ui.accentSoft)
-                            .bubbleClickable {
-                                CarApiProbe.probeHvacSection(context)
-                                hvacHint = "已完成空调接口扫描并存入接口中心"
-                                CockpitBannerBus.show(hvacHint)
-                                CockpitBannerBus.show("空调接口已扫描入库，可在「接口中心」查看")
-                            }
-                            .padding(horizontal = 10.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text("探测接口", color = ui.accent, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
-                    }
                 }
             }
 
@@ -7318,22 +7305,21 @@ private fun ClusterCastScreen(
     var castMenuToken by remember { mutableIntStateOf(0) }
     LaunchedEffect(expandedCastMenu, castMenuToken) {
         if (expandedCastMenu != null) {
-            delay(3800L)
+            delay(3500L)
             expandedCastMenu = null
         }
     }
     var liveNaviMode by remember { mutableStateOf(GeelyDimProjection.getStatusInt()) }
     val dimCtx = LocalContext.current
     val isCompact = LocalCompactLayout.current
-    // V14.6.0 每 1.5 秒校验实际投射对象是否仍存活，未成功或外部关闭时自动把按钮同步回「已关闭」
+    // V15.53 实时检测当前是否投屏与原车 DIM 档位，同步按钮状态
     LaunchedEffect(casting) {
-        if (casting) {
-            while (true) {
-                kotlinx.coroutines.delay(1500L)
-                if (ClusterOverlayConfig.activePresentation?.get() == null) {
-                    onToggleCast()
-                    break
-                }
+        while (true) {
+            kotlinx.coroutines.delay(1500L)
+            liveNaviMode = GeelyDimProjection.getStatusInt()
+            if (casting && ClusterOverlayConfig.activePresentation?.get() == null) {
+                onToggleCast()
+                break
             }
         }
     }
@@ -7701,53 +7687,6 @@ private fun ClusterCastScreen(
                     )
                 }
             }
-            AnimatedVisibility(
-                visible = expandedCastMenu != null,
-                enter = fadeIn(tween(180)) + expandVertically(
-                    animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f)
-                ),
-                exit = fadeOut(tween(150)) + shrinkVertically(animationSpec = tween(180))
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(ui.bgCard)
-                        .border(1.dp, ui.accent.copy(alpha = 0.50f), RoundedCornerShape(12.dp))
-                        .padding(horizontal = 6.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (expandedCastMenu == "dim") {
-                        listOf(1, 2, 3, 4).forEach { m ->
-                            val sel = dimMode == m
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(32.dp)
-                                    .clip(RoundedCornerShape(9.dp))
-                                    .background(if (sel) ui.accent else ui.bgPanel)
-                                    .border(1.dp, if (sel) ui.accent else ui.border, RoundedCornerShape(9.dp))
-                                    .bubbleClickable {
-                                        dimMode = m
-                                        GeelyDimProjection.currentMode = m
-                                        if (casting) {
-                                            GeelyDimProjection.setProjection(true, dimCtx, m)
-                                            liveNaviMode = GeelyDimProjection.getStatusInt()
-                                            CockpitBannerBus.show("已切换至 DIM 模式 $m")
-                                        } else {
-                                            CockpitBannerBus.show("已预设 DIM 模式 $m（开启投射时生效）", CockpitBannerTone.INFO)
-                                        }
-                                        expandedCastMenu = null
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text("M$m", color = if (sel) Color.White else ui.textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                            }
-                        }
-                    }
-                }
-            }
             // V15.2.0 旗舰级仪表盘投射主控按钮（渐变高光 + 清晰开启/关闭视觉反馈）
             Row(
                 modifier = Modifier
@@ -7778,14 +7717,20 @@ private fun ClusterCastScreen(
                                 .background(if (casting) Color(0xFF22C55E) else ui.textSecondary.copy(alpha = 0.45f))
                         )
                         Text(
-                            if (casting) "仪表投射运行中 (#$selectedDisplayId)" else "仪表投射已就绪",
+                            when {
+                                casting -> "投射中 · #$selectedDisplayId (M${if (liveNaviMode in 1..4) liveNaviMode else dimMode})"
+                                liveNaviMode in 1..4 -> "检测到原车投屏 (M$liveNaviMode)"
+                                else -> "未投屏 · 点击开启"
+                            },
                             color = if (casting) Color(0xFF4ADE80) else ui.textPrimary,
                             fontWeight = FontWeight.ExtraBold,
                             fontSize = 12.5.sp
                         )
                     }
                     Text(
-                        if (casting) "长按副屏/中控画面 3 秒或点右侧立即恢复原厂仪表" else "点击立即投射至 #$selectedDisplayId 屏幕（#0/#3 支持长按退出）",
+                        if (casting) "当前投射到 #$selectedDisplayId 屏 · 点右侧恢复原厂仪表"
+                        else if (liveNaviMode in 1..4) "原车 DIM 当前处于 M$liveNaviMode · 点击投射到 #$selectedDisplayId"
+                        else "目标 #$selectedDisplayId 屏 · 点击立即开启仪表投射",
                         color = ui.textSecondary,
                         fontSize = 9.5.sp
                     )
@@ -7831,6 +7776,56 @@ private fun ClusterCastScreen(
             } else {
                 castPreviewPanel(Modifier.weight(1.25f).fillMaxHeight())
                 castTargetPanel(Modifier.weight(1f).fillMaxHeight())
+            }
+        }
+    }
+    // V15.53 悬浮 DIM 模式挡位条（不挤占原 UI 布局，居中偏下弹出，选完或 3.5 秒自动消失）
+    if (expandedCastMenu == "dim") {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .noRippleClickable { expandedCastMenu = null },
+            contentAlignment = Alignment.BottomCenter
+        ) {
+            Row(
+                modifier = Modifier
+                    .padding(bottom = 26.dp, start = 16.dp, end = 16.dp)
+                    .widthIn(min = 240.dp, max = 380.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(ui.bgPanel.copy(alpha = 0.96f))
+                    .border(1.4.dp, ui.accent.copy(alpha = 0.65f), RoundedCornerShape(16.dp))
+                    .clickable(enabled = false) {}
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("DIM", color = ui.textSecondary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                listOf(1, 2, 3, 4).forEach { m ->
+                    val sel = dimMode == m
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(34.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (sel) ui.accent else ui.bgCard)
+                            .border(1.dp, if (sel) ui.accent else ui.border, RoundedCornerShape(10.dp))
+                            .bubbleClickable {
+                                dimMode = m
+                                GeelyDimProjection.currentMode = m
+                                if (casting) {
+                                    GeelyDimProjection.setProjection(true, dimCtx, m)
+                                    liveNaviMode = GeelyDimProjection.getStatusInt()
+                                    CockpitBannerBus.show("已切换至 DIM 模式 $m")
+                                } else {
+                                    CockpitBannerBus.show("已预设 DIM 模式 $m（开启投射时生效）", CockpitBannerTone.INFO)
+                                }
+                                expandedCastMenu = null
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("$m", color = if (sel) Color.White else ui.textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.ExtraBold)
+                    }
+                }
             }
         }
     }

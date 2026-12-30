@@ -39,7 +39,8 @@ object CarApiKnowledgeStore {
             CarApiNote("DIM仪表投射", "OK", "启动投射需先发 DIM 0 复位等待约260ms，再切 M3(1..4) 激活；画幅固定720p(cropMode=0)", t),
             CarApiNote("四轮胎压与胎温", "OK", "胎压 0x500100~0x500400 (kPa->Bar), 胎温 0x500500~0x500800 (°C)", t),
             CarApiNote("空调状态读取", "INFO", "需同时轮询 glyCar 与 ECARX ICarFunction(含 getCustomizeFunctionValue 浮点温度) 与 ZONE_GLOBAL", t),
-            CarApiNote("系统语音识别", "FAIL", "车机已精简 Android SpeechRecognizer；必须走直连麦克风 AudioRecord + 云端免费 SenseVoiceSmall ASR", t)
+            CarApiNote("系统语音识别", "FAIL", "车机已精简 Android SpeechRecognizer；必须走直连麦克风 AudioRecord + 云端免费 SenseVoiceSmall ASR", t),
+            CarApiNote("点火自动智能省油", "OK", "已实车验证可用，打开该开关后确实会自动开启智能省油模式", t)
         )
     }
 

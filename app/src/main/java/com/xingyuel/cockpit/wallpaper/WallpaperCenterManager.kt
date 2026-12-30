@@ -117,6 +117,75 @@ object WallpaperStore {
         return lower.endsWith(".mp4") || lower.endsWith(".webm") || lower.endsWith(".mkv") || lower.endsWith(".mov")
     }
 
+    private val mediaExts = setOf("jpg", "jpeg", "png", "webp", "mp4", "webm", "mkv", "mov")
+
+    fun libraryDir(ctx: Context): File =
+        File(ctx.applicationContext.filesDir, "wallpaper_library").apply { mkdirs() }
+
+    fun listLibraryMedia(ctx: Context): List<File> {
+        val lib = libraryDir(ctx)
+        val libFiles = lib.listFiles { f ->
+            f.isFile && f.length() > 0L && f.extension.lowercase(Locale.US) in mediaExts
+        }?.toList().orEmpty()
+        return libFiles.sortedByDescending { it.lastModified() }
+    }
+
+    private fun resolveExt(ctx: Context, uri: Uri): String {
+        val cr = ctx.contentResolver
+        val mime = cr.getType(uri).orEmpty().lowercase(Locale.US)
+        val pathExt = (uri.lastPathSegment ?: uri.path ?: "").substringAfterLast('.', "").lowercase(Locale.US)
+        return when {
+            mime.contains("mp4") || pathExt == "mp4" -> "mp4"
+            mime.contains("webm") || pathExt == "webm" -> "webm"
+            mime.contains("mkv") || pathExt == "mkv" -> "mkv"
+            mime.contains("mov") || pathExt == "mov" -> "mov"
+            mime.contains("png") || pathExt == "png" -> "png"
+            mime.contains("webp") || pathExt == "webp" -> "webp"
+            mime.contains("jpeg") || mime.contains("jpg") || pathExt == "jpg" || pathExt == "jpeg" -> "jpg"
+            else -> MimeTypeMap.getSingleton().getExtensionFromMimeType(mime)?.takeIf { it.isNotBlank() }
+                ?: pathExt.takeIf { it.length in 2..4 }
+                ?: "jpg"
+        }
+    }
+
+    fun importUriToLibrary(ctx: Context, uri: Uri): Result<File> = runCatching {
+        val ext = resolveExt(ctx, uri)
+        val dst = File(libraryDir(ctx), "media_${System.currentTimeMillis()}.$ext")
+        ctx.contentResolver.openInputStream(uri)?.use { input ->
+            dst.outputStream().use { output -> input.copyTo(output) }
+        } ?: error("无法读取所选文件")
+        if (dst.length() <= 0L) {
+            runCatching { dst.delete() }
+            error("所选文件为空")
+        }
+        dst
+    }
+
+    fun assignLibraryFileToSlot(ctx: Context, file: File, slot: String): Result<String> = runCatching {
+        require(file.exists() && file.length() > 0L) { "素材文件不存在" }
+        sp(ctx).edit().putString("path_$slot", file.absolutePath).apply()
+        ClusterOverlayConfig.refreshActive()
+        file.absolutePath
+    }
+
+    fun deleteLibraryFile(ctx: Context, file: File) {
+        val allSlots = listOf(
+            SLOT_CLUSTER_DAY, SLOT_CLUSTER_NIGHT,
+            SLOT_PASSENGER_DAY, SLOT_PASSENGER_NIGHT,
+            SLOT_CENTER_DAY, SLOT_CENTER_NIGHT,
+            SLOT_SCREENSAVER_DAY, SLOT_SCREENSAVER_NIGHT
+        )
+        val editor = sp(ctx).edit()
+        allSlots.forEach { slot ->
+            if (sp(ctx).getString("path_$slot", "") == file.absolutePath) {
+                editor.remove("path_$slot")
+            }
+        }
+        editor.apply()
+        runCatching { file.delete() }
+        ClusterOverlayConfig.refreshActive()
+    }
+
     fun copyPickedUriToLocal(ctx: Context, uri: Uri, slot: String): Result<String> = runCatching {
         val cr = ctx.contentResolver
         val mime = cr.getType(uri).orEmpty().lowercase(Locale.US)
