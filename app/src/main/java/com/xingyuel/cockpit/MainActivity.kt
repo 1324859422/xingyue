@@ -983,6 +983,19 @@ private fun CockpitApp(
     val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) pendingImportUri = uri
     }
+    // V15.71 仪表皮肤资源包 (.zip) 导入器：自动解压至 binzxy/仪表皮肤/ 并应用默认信息框布局
+    val skinPackZipPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            val imported = ClusterSkinCatalog.importSkinPackZip(context, uri)
+            if (imported != null) {
+                skins = ClusterSkinCatalog.loadAllSkins(context)
+                previewSkin = imported
+                CockpitBannerBus.show("已导入皮肤包「${imported.title}」，点编辑可增减信息框")
+            } else {
+                CockpitBannerBus.show("导入失败：请确认 .zip 内含 skin.json 或 bg.png")
+            }
+        }
+    }
 
     fun sendPickedUriToLink(uri: Uri) {
         if (uri.scheme == "file") {
@@ -2721,6 +2734,7 @@ private fun CockpitApp(
                             CockpitTab.CLUSTER -> ClusterCastScreen(
                                 activeSkin = activeSkin,
                                 snapshot = snapshot,
+                                dragLocked = layoutDragLocked,
                                 clockText = clock,
                                 displays = displays,
                                 selectedDisplayId = selectedDisplayId,
@@ -4169,8 +4183,8 @@ private fun CockpitApp(
 
     if (showThemeImagePickerOverlay) {
         InAppFilePickerOverlay(
-            title = "选择表盘背景图片",
-            filter = PickerMediaFilter.IMAGE_ONLY,
+            title = "导入皮肤包(.zip)或背景图片",
+            filter = PickerMediaFilter.ALL,
             bgPanel = ui.bgPanel,
             bgCard = ui.bgCard,
             border = ui.border,
@@ -4180,9 +4194,24 @@ private fun CockpitApp(
             textSecondary = ui.textSecondary,
             onSelectUri = { uri ->
                 showThemeImagePickerOverlay = false
-                pendingImportUri = uri
+                val uriStr = uri.toString().lowercase()
+                val mime = runCatching { context.contentResolver.getType(uri)?.lowercase().orEmpty() }.getOrDefault("")
+                if (uriStr.endsWith(".zip") || mime.contains("zip")) {
+                    val imported = ClusterSkinCatalog.importSkinPackZip(context, uri)
+                    if (imported != null) {
+                        skins = ClusterSkinCatalog.loadAllSkins(context)
+                        previewSkin = imported
+                        CockpitBannerBus.show("已导入皮肤包「${imported.title}」，点编辑可增减信息框")
+                    } else {
+                        CockpitBannerBus.show("导入失败：请确认 .zip 内含 skin.json 或 bg.png")
+                    }
+                } else {
+                    pendingImportUri = uri
+                }
             },
-            onFallbackSystemPicker = { imagePicker.launch("image/*") },
+            onFallbackSystemPicker = {
+                skinPackZipPicker.launch(arrayOf("application/zip", "application/x-zip-compressed", "image/*"))
+            },
             onDismiss = { showThemeImagePickerOverlay = false }
         )
     }
@@ -7634,6 +7663,7 @@ private fun ThemePreviewDialog(
     snapshot: VehicleSnapshot,
     clockText: String,
     layoutTick: Int = 0,
+    dragLocked: Boolean = false,
     ui: UiPalette,
     onDismiss: () -> Unit,
     onEditSkin: () -> Unit = {},
@@ -7921,15 +7951,20 @@ private fun ClusterCastScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .pointerInput(isCompact, targetOnLeft) {
+                    .pointerInput(isCompact, targetOnLeft, dragLocked) {
                         detectDragGesturesAfterLongPress(
                             onDragStart = {
+                                if (dragLocked) {
+                                    CockpitBannerBus.show("布局已锁定，点顶部 🔒 解锁后可拖动")
+                                    return@detectDragGesturesAfterLongPress
+                                }
                                 draggingCastPanel = "preview"
                                 castDragOffset = Offset.Zero
                                 castHoverSwap = false
                                 CockpitBannerBus.show("拖动到另一块面板上方松手即可交换")
                             },
                             onDrag = { change, dragAmount ->
+                                if (dragLocked || draggingCastPanel != "preview") return@detectDragGesturesAfterLongPress
                                 change.consume()
                                 castDragOffset += dragAmount
                                 val shouldSwap = if (isCompact) {
@@ -8113,15 +8148,20 @@ private fun ClusterCastScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .pointerInput(isCompact, targetOnLeft) {
+                    .pointerInput(isCompact, targetOnLeft, dragLocked) {
                         detectDragGesturesAfterLongPress(
                             onDragStart = {
+                                if (dragLocked) {
+                                    CockpitBannerBus.show("布局已锁定，点顶部 🔒 解锁后可拖动")
+                                    return@detectDragGesturesAfterLongPress
+                                }
                                 draggingCastPanel = "target"
                                 castDragOffset = Offset.Zero
                                 castHoverSwap = false
                                 CockpitBannerBus.show("拖动到另一块面板上方松手即可交换")
                             },
                             onDrag = { change, dragAmount ->
+                                if (dragLocked || draggingCastPanel != "target") return@detectDragGesturesAfterLongPress
                                 change.consume()
                                 castDragOffset += dragAmount
                                 val shouldSwap = if (isCompact) {

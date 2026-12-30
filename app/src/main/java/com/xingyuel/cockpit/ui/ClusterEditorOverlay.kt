@@ -278,6 +278,12 @@ fun ClusterEditorOverlay(
             else -> null
         }
     }
+    val skinOverlayBitmap: ImageBitmap? = remember(skin.id, skin.overlayImagePath) {
+        val op = skin.overlayImagePath
+        if (op != null && File(op).exists()) {
+            runCatching { BitmapFactory.decodeFile(op)?.asImageBitmap() }.getOrNull()
+        } else null
+    }
 
     var entered by remember { mutableStateOf(false) }
     var dismissing by remember { mutableStateOf(false) }
@@ -662,12 +668,19 @@ fun ClusterEditorOverlay(
 
             }
 
-            // 模块开关与选中切换条
+            // V15.71 信息框开关与添加条（支持随时给导入的皮肤加小地图、胎压、油量、时钟、水温、音乐等）
             Row(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                Text(
+                    "信息框:",
+                    color = textSecondary,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(end = 2.dp)
+                )
                 items.forEach { it ->
                     val isSel = it.id == selectedId
                     Box(

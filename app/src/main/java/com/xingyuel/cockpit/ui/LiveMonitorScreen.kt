@@ -115,6 +115,9 @@ fun LiveMonitorScreen(
     val autoStatus by AutomationEngine.status.collectAsState()
     var livePopup by remember { mutableStateOf(CarZonePopup.NONE) }
     var liveFrontDefrost by remember { mutableStateOf(false) }
+    // V15.72 进度条样式切换：默认「方格 LED」，点顶栏小胶囊可一键切换「长条」并永久记住
+    val monitorUiPrefs = remember(context) { context.getSharedPreferences("binz_monitor_ui", Context.MODE_PRIVATE) }
+    var useSegmentedBars by remember { mutableStateOf(monitorUiPrefs.getBoolean("use_segmented_bars", true)) }
 
     // V15.70 无框扁平化重构（按实车反馈 36053.jpg 去掉嵌套蓝框，清晰呼吸感）：
     // 左列：实时车速 | 发动机转速 → 整行油门开合 → 整行刹车深度
@@ -147,7 +150,7 @@ fun LiveMonitorScreen(
                         Text("$spd", color = Color(0xFF1D4ED8), fontSize = 28.sp, fontWeight = FontWeight.ExtraBold)
                         Text("km/h", color = textSecondary, fontSize = 11.sp, modifier = Modifier.padding(bottom = 4.dp))
                     }
-                    MonitorProgressBar((spd / 160f).coerceIn(0f, 1f), Color(0xFF2563EB), bgCard, heightDp = 6)
+                    if (useSegmentedBars) SegmentedSportBar((spd / 160f).coerceIn(0f, 1f), Color(0xFF3B82F6), Color(0xFF06B6D4), bgCard, segments = 16, heightDp = 10) else MonitorProgressBar((spd / 160f).coerceIn(0f, 1f), Color(0xFF2563EB), bgCard, heightDp = 6)
                 }
 
                 Column(
@@ -167,7 +170,7 @@ fun LiveMonitorScreen(
                         Text("$rpm", color = Color(0xFF6366F1), fontSize = 28.sp, fontWeight = FontWeight.ExtraBold)
                         Text("RPM", color = textSecondary, fontSize = 11.sp, modifier = Modifier.padding(bottom = 4.dp))
                     }
-                    MonitorProgressBar((rpm / 6000f).coerceIn(0f, 1f), Color(0xFF6366F1), bgCard, heightDp = 6)
+                    if (useSegmentedBars) SegmentedSportBar((rpm / 6000f).coerceIn(0f, 1f), Color(0xFF6366F1), Color(0xFFEC4899), bgCard, segments = 16, heightDp = 10) else MonitorProgressBar((rpm / 6000f).coerceIn(0f, 1f), Color(0xFF6366F1), bgCard, heightDp = 6)
                 }
             }
 
@@ -188,7 +191,7 @@ fun LiveMonitorScreen(
                     }
                     Text("${accel.toInt()}%", color = Color(0xFF059669), fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
                 }
-                MonitorProgressBar(accel / 100f, Color(0xFF059669), bgCard, heightDp = 7)
+                if (useSegmentedBars) SegmentedSportBar(accel / 100f, Color(0xFF10B981), Color(0xFF059669), bgCard, segments = 24, heightDp = 11) else MonitorProgressBar(accel / 100f, Color(0xFF059669), bgCard, heightDp = 7)
             }
 
             // 整行刹车深度
@@ -208,7 +211,7 @@ fun LiveMonitorScreen(
                     }
                     Text("${brake.toInt()}%", color = Color(0xFFDC2626), fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
                 }
-                MonitorProgressBar(brake / 100f, Color(0xFFDC2626), bgCard, heightDp = 7)
+                if (useSegmentedBars) SegmentedSportBar(brake / 100f, Color(0xFFF97316), Color(0xFFDC2626), bgCard, segments = 24, heightDp = 11) else MonitorProgressBar(brake / 100f, Color(0xFFDC2626), bgCard, heightDp = 7)
             }
         }
     }
@@ -314,49 +317,115 @@ fun LiveMonitorScreen(
                 else -> "正常"
             }
             fun fmtTireTemp(t: Int?): String = t?.let { "${it}°C" } ?: if (simDriving) "12°C" else "--°C"
-            val rows = listOf(
-                listOf(
-                    Triple("左前轮 FL", tireEffBar(snapshot.tpmsFlBar, 2.43f), fmtTireTemp(snapshot.tpmsFlTempC)),
-                    Triple("右前轮 FR", tireEffBar(snapshot.tpmsFrBar, 2.38f), fmtTireTemp(snapshot.tpmsFrTempC))
-                ),
-                listOf(
-                    Triple("左后轮 RL", tireEffBar(snapshot.tpmsRlBar, 2.36f), fmtTireTemp(snapshot.tpmsRlTempC)),
-                    Triple("右后轮 RR", tireEffBar(snapshot.tpmsRrBar, 2.36f), fmtTireTemp(snapshot.tpmsRrTempC))
-                )
-            )
-            rows.forEach { pair ->
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    pair.forEach { (wName, wVal, wTemp) ->
-                        val wBar = wVal?.let { String.format(java.util.Locale.US, "%.2f", it) } ?: "--"
-                        val tCol = tireStatusColor(wVal)
-                        val tTag = tireStatusTag(wVal)
-                        Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(if (wVal != null) tCol.copy(alpha = 0.08f) else bgCard)
-                                .padding(horizontal = 11.dp, vertical = 9.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(tCol))
-                                    Text(wName, color = textSecondary, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                                }
-                                Text(
-                                    if (wVal == null) tTag else "$wTemp · $tTag",
-                                    color = if (tTag == "低压告警" || tTag == "高压告警") tCol else textSecondary,
-                                    fontSize = 9.5.sp,
-                                    maxLines = 1
-                                )
-                            }
-                            Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(wBar, color = tCol, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
-                                if (wVal != null) Text("bar", color = textSecondary, fontSize = 9.sp, modifier = Modifier.padding(bottom = 2.dp))
-                            }
+            val flVal = tireEffBar(snapshot.tpmsFlBar, 2.43f)
+            val frVal = tireEffBar(snapshot.tpmsFrBar, 2.38f)
+            val rlVal = tireEffBar(snapshot.tpmsRlBar, 2.36f)
+            val rrVal = tireEffBar(snapshot.tpmsRrBar, 2.36f)
+
+            @Composable
+            fun TireCell(wName: String, wVal: Float?, wTemp: String, modifier: Modifier) {
+                val wBar = wVal?.let { String.format(java.util.Locale.US, "%.2f", it) } ?: "--"
+                val tCol = tireStatusColor(wVal)
+                val tTag = tireStatusTag(wVal)
+                Column(
+                    modifier = modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (wVal != null) tCol.copy(alpha = 0.08f) else bgCard)
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(tCol))
+                        Text(wName, color = textSecondary, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Bottom
+                    ) {
+                        Text(
+                            if (wVal == null) tTag else "$wTemp · $tTag",
+                            color = if (tTag == "低压告警" || tTag == "高压告警") tCol else textSecondary,
+                            fontSize = 9.sp,
+                            maxLines = 1
+                        )
+                        Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(wBar, color = tCol, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+                            if (wVal != null) Text("bar", color = textSecondary, fontSize = 8.5.sp, modifier = Modifier.padding(bottom = 1.dp))
                         }
                     }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TireCell("左前 FL", flVal, fmtTireTemp(snapshot.tpmsFlTempC), Modifier.fillMaxWidth())
+                    TireCell("左后 RL", rlVal, fmtTireTemp(snapshot.tpmsRlTempC), Modifier.fillMaxWidth())
+                }
+                // V15.72 迷你俯视底盘与四轮实时着色建模
+                Box(modifier = Modifier.width(68.dp).height(112.dp), contentAlignment = Alignment.Center) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val cx = size.width / 2f
+                        val bodyW = size.width * 0.54f
+                        val bodyH = size.height * 0.88f
+                        val bx = (size.width - bodyW) / 2f
+                        val by = (size.height - bodyH) / 2f
+                        val tireW = 9.dp.toPx()
+                        val tireH = 22.dp.toPx()
+                        val frontY = by + bodyH * 0.22f
+                        val rearY = by + bodyH * 0.78f
+
+                        // 车身底盘轮廓
+                        drawRoundRect(
+                            color = accent.copy(alpha = 0.14f),
+                            topLeft = Offset(bx, by),
+                            size = Size(bodyW, bodyH),
+                            cornerRadius = CornerRadius(14.dp.toPx(), 14.dp.toPx())
+                        )
+                        drawRoundRect(
+                            color = accent.copy(alpha = 0.45f),
+                            topLeft = Offset(bx, by),
+                            size = Size(bodyW, bodyH),
+                            cornerRadius = CornerRadius(14.dp.toPx(), 14.dp.toPx()),
+                            style = Stroke(width = 1.2.dp.toPx())
+                        )
+                        // 天窗与中轴线装饰
+                        drawRoundRect(
+                            color = accent.copy(alpha = 0.12f),
+                            topLeft = Offset(bx + 6.dp.toPx(), by + bodyH * 0.30f),
+                            size = Size(bodyW - 12.dp.toPx(), bodyH * 0.36f),
+                            cornerRadius = CornerRadius(5.dp.toPx(), 5.dp.toPx())
+                        )
+                        drawLine(
+                            color = accent.copy(alpha = 0.28f),
+                            start = Offset(cx, frontY),
+                            end = Offset(cx, rearY),
+                            strokeWidth = 1.dp.toPx()
+                        )
+                        // 四轮按胎压状态着色
+                        val wheels = listOf(
+                            Triple(bx - tireW - 2.dp.toPx(), frontY - tireH / 2f, tireStatusColor(flVal)),
+                            Triple(bx + bodyW + 2.dp.toPx(), frontY - tireH / 2f, tireStatusColor(frVal)),
+                            Triple(bx - tireW - 2.dp.toPx(), rearY - tireH / 2f, tireStatusColor(rlVal)),
+                            Triple(bx + bodyW + 2.dp.toPx(), rearY - tireH / 2f, tireStatusColor(rrVal))
+                        )
+                        wheels.forEach { (wx, wy, col) ->
+                            drawRoundRect(
+                                color = col.copy(alpha = 0.85f),
+                                topLeft = Offset(wx, wy),
+                                size = Size(tireW, tireH),
+                                cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx())
+                            )
+                        }
+                    }
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TireCell("右前 FR", frVal, fmtTireTemp(snapshot.tpmsFrTempC), Modifier.fillMaxWidth())
+                    TireCell("右后 RR", rrVal, fmtTireTemp(snapshot.tpmsRrTempC), Modifier.fillMaxWidth())
                 }
             }
         }
@@ -494,13 +563,33 @@ fun LiveMonitorScreen(
                     Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(if (snapshot.ecarxAvailable) Color(0xFF059669) else accent))
                     Text("核心驾驶动态", color = textPrimary, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold)
                 }
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(accent.copy(alpha = 0.14f))
-                        .padding(horizontal = 10.dp, vertical = 3.dp)
-                ) {
-                    Text("挡位 ${snapshot.gear}", color = accent, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(bgPanel)
+                            .clickable {
+                                val next = !useSegmentedBars
+                                useSegmentedBars = next
+                                monitorUiPrefs.edit().putBoolean("use_segmented_bars", next).apply()
+                            }
+                            .padding(horizontal = 10.dp, vertical = 3.dp)
+                    ) {
+                        Text(
+                            if (useSegmentedBars) "▦ 方格条" else "▬ 平滑条",
+                            color = textSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(accent.copy(alpha = 0.14f))
+                            .padding(horizontal = 10.dp, vertical = 3.dp)
+                    ) {
+                        Text("挡位 ${snapshot.gear}", color = accent, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                    }
                 }
             }
 
@@ -553,12 +642,14 @@ fun LiveMonitorScreen(
                 resourcePanel(Modifier.fillMaxWidth())
             } else {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Max),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.Top
                 ) {
-                    tpmsPanel(Modifier.weight(1f))
-                    resourcePanel(Modifier.weight(1f))
+                    tpmsPanel(Modifier.weight(1f).fillMaxHeight())
+                    resourcePanel(Modifier.weight(1f).fillMaxHeight())
                 }
             }
         }

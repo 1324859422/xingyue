@@ -4,9 +4,14 @@ import android.content.Context
 import android.net.Uri
 import androidx.compose.ui.graphics.Color
 import com.xingyuel.cockpit.R
+import com.xingyuel.cockpit.storage.BinzStorage
+import com.xingyuel.cockpit.ui.ClusterWidgetItem
+import com.xingyuel.cockpit.ui.ClusterWidgetKind
+import com.xingyuel.cockpit.ui.CustomClusterLayoutStore
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.zip.ZipInputStream
 
 enum class ClusterLayoutStyle {
     APPLE_CLEAN,     // 苹果极简清新白
@@ -28,9 +33,15 @@ data class ClusterSkin(
     val textPrimary: Color,
     val textSecondary: Color,
     val customImagePath: String? = null,
-    val bgDrawableRes: Int? = null
+    val bgDrawableRes: Int? = null,
+    val packDirPath: String? = null,
+    val speedNeedlePath: String? = null,
+    val rpmNeedlePath: String? = null,
+    val overlayImagePath: String? = null,
+    val author: String? = null
 ) {
-    val isImported: Boolean get() = customImagePath != null
+    val isImported: Boolean get() = customImagePath != null || packDirPath != null
+    val isResourcePack: Boolean get() = packDirPath != null
 }
 
 object ClusterSkinCatalog {
@@ -114,6 +125,72 @@ object ClusterSkinCatalog {
         )
     )
 
+    private fun parseColorHex(raw: String?, fallback: Color): Color {
+        if (raw.isNullOrBlank()) return fallback
+        return runCatching {
+            Color(android.graphics.Color.parseColor(raw.trim()))
+        }.getOrDefault(fallback)
+    }
+
+    private fun findImage(dir: File, baseNames: List<String>): File? {
+        val exts = listOf("png", "jpg", "jpeg", "webp")
+        for (name in baseNames) {
+            for (ext in exts) {
+                val f = File(dir, "$name.$ext")
+                if (f.exists() && f.isFile && f.length() > 0L) return f
+            }
+        }
+        return null
+    }
+
+    /** 从资源包文件夹解析 ClusterSkin（支持 skin.json + bg.png + 可选指针/遮罩 PNG） */
+    private fun loadPackFromDir(dir: File, fallbackId: String): ClusterSkin? {
+        if (!dir.exists() || !dir.isDirectory) return null
+        val jsonFile = File(dir, "skin.json")
+        val meta = if (jsonFile.exists()) {
+            runCatching { JSONObject(jsonFile.readText(Charsets.UTF_8)) }.getOrNull()
+        } else null
+
+        val bgFile = meta?.optString("bg")?.takeIf { it.isNotBlank() }?.let { File(dir, it) }?.takeIf { it.exists() }
+            ?: findImage(dir, listOf("bg", "background", "cover"))
+            ?: return null
+
+        val speedNeedle = meta?.optString("needle_speed")?.takeIf { it.isNotBlank() }?.let { File(dir, it) }?.takeIf { it.exists() }
+            ?: findImage(dir, listOf("needle_speed"))
+        val rpmNeedle = meta?.optString("needle_rpm")?.takeIf { it.isNotBlank() }?.let { File(dir, it) }?.takeIf { it.exists() }
+            ?: findImage(dir, listOf("needle_rpm"))
+        val overlayFile = meta?.optString("overlay")?.takeIf { it.isNotBlank() }?.let { File(dir, it) }?.takeIf { it.exists() }
+            ?: findImage(dir, listOf("overlay", "mask"))
+
+        val styleName = meta?.optString("style", ClusterLayoutStyle.POINTER_DIAL.name) ?: ClusterLayoutStyle.POINTER_DIAL.name
+        val style = runCatching { ClusterLayoutStyle.valueOf(styleName) }.getOrDefault(ClusterLayoutStyle.POINTER_DIAL)
+
+        val id = meta?.optString("id")?.takeIf { it.isNotBlank() } ?: fallbackId
+        val title = meta?.optString("title")?.takeIf { it.isNotBlank() } ?: dir.name
+        val author = meta?.optString("author")?.takeIf { it.isNotBlank() }
+        val subtitle = meta?.optString("subtitle")?.takeIf { it.isNotBlank() }
+            ?: ("资源包皮肤" + (if (author != null) " · $author" else ""))
+
+        return ClusterSkin(
+            id = id,
+            title = title,
+            subtitle = subtitle,
+            style = style,
+            bgStart = parseColorHex(meta?.optString("bgStart"), Color(0xFF0F172A)),
+            bgEnd = parseColorHex(meta?.optString("bgEnd"), Color(0xFF1E293B)),
+            accent = parseColorHex(meta?.optString("accent"), Color(0xFF38BDF8)),
+            secondary = parseColorHex(meta?.optString("secondary"), Color(0xFFF43F5E)),
+            textPrimary = parseColorHex(meta?.optString("textPrimary"), Color.White),
+            textSecondary = parseColorHex(meta?.optString("textSecondary"), Color(0xFFCBD5E1)),
+            customImagePath = bgFile.absolutePath,
+            packDirPath = dir.absolutePath,
+            speedNeedlePath = speedNeedle?.absolutePath,
+            rpmNeedlePath = rpmNeedle?.absolutePath,
+            overlayImagePath = overlayFile?.absolutePath,
+            author = author
+        )
+    }
+
     fun loadAllSkins(context: Context): List<ClusterSkin> {
         val custom = loadCustomSkins(context)
         return builtInSkins + custom
@@ -123,38 +200,161 @@ object ClusterSkinCatalog {
         val prefs = context.getSharedPreferences("xyl_prefs", Context.MODE_PRIVATE)
         val raw = prefs.getString(PREF_KEY, "[]") ?: "[]"
         val list = mutableListOf<ClusterSkin>()
+        val seenIds = mutableSetOf<String>()
+        val seenDirs = mutableSetOf<String>()
+
         runCatching {
             val arr = JSONArray(raw)
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
+                val packDir = o.optString("packDir", "")
+                if (packDir.isNotEmpty()) {
+                    val dir = File(packDir)
+                    val loaded = loadPackFromDir(dir, o.optString("id", "pack_$i"))
+                    if (loaded != null && seenIds.add(loaded.id)) {
+                        seenDirs.add(dir.absolutePath)
+                        list.add(loaded)
+                    }
+                    continue
+                }
                 val path = o.optString("path", "")
                 if (path.isNotEmpty() && File(path).exists()) {
                     val styleName = o.optString("style", ClusterLayoutStyle.POINTER_DIAL.name)
                     val style = runCatching { ClusterLayoutStyle.valueOf(styleName) }.getOrDefault(ClusterLayoutStyle.POINTER_DIAL)
-                    list.add(
-                        ClusterSkin(
-                            id = o.optString("id", "custom_$i"),
-                            title = o.optString("title", "自定义仪表"),
-                            subtitle = "本地导入图片皮肤 · " + if (style == ClusterLayoutStyle.POINTER_DIAL) "双指针叠加" else "极简数字叠加",
-                            style = style,
-                            bgStart = Color(0xFF111827),
-                            bgEnd = Color(0xFF1E293B),
-                            accent = Color(0xFF007AFF),
-                            secondary = Color(0xFFFF3B30),
-                            textPrimary = Color.White,
-                            textSecondary = Color(0xFFE2E8F0),
-                            customImagePath = path
+                    val id = o.optString("id", "custom_$i")
+                    if (seenIds.add(id)) {
+                        list.add(
+                            ClusterSkin(
+                                id = id,
+                                title = o.optString("title", "自定义仪表"),
+                                subtitle = "本地导入图片皮肤 · " + if (style == ClusterLayoutStyle.POINTER_DIAL) "双指针叠加" else "极简数字叠加",
+                                style = style,
+                                bgStart = Color(0xFF111827),
+                                bgEnd = Color(0xFF1E293B),
+                                accent = Color(0xFF007AFF),
+                                secondary = Color(0xFFFF3B30),
+                                textPrimary = Color.White,
+                                textSecondary = Color(0xFFE2E8F0),
+                                customImagePath = path
+                            )
                         )
-                    )
+                    }
+                }
+            }
+        }
+
+        // 同时自动扫描 binzxy/仪表皮肤/ 下直接拷入的独立皮肤包文件夹
+        runCatching {
+            val clusterRoot = BinzStorage.clusterDir(context)
+            clusterRoot.listFiles()?.forEach { child ->
+                if (child.isDirectory && child.absolutePath !in seenDirs) {
+                    val pack = loadPackFromDir(child, "dir_${child.name}")
+                    if (pack != null && seenIds.add(pack.id)) {
+                        seenDirs.add(child.absolutePath)
+                        list.add(pack)
+                    }
                 }
             }
         }
         return list
     }
 
+    /** 导入完整皮肤资源包 (.zip)，安全解压至 binzxy/仪表皮肤/<id>/，并自动写入默认信息框布局 */
+    fun importSkinPackZip(context: Context, uri: Uri): ClusterSkin? {
+        return runCatching {
+            val clusterRoot = BinzStorage.clusterDir(context)
+            val id = "pack_${System.currentTimeMillis()}"
+            val targetDir = File(clusterRoot, id)
+            targetDir.mkdirs()
+
+            val canonicalTarget = targetDir.canonicalPath
+            var extractedAny = false
+            context.contentResolver.openInputStream(uri)?.use { rawIn ->
+                ZipInputStream(rawIn).use { zis ->
+                    var entry = zis.nextEntry
+                    while (entry != null) {
+                        val name = entry.name.replace('\\', '/')
+                        if (!entry.isDirectory && name.isNotBlank() && !name.contains("__MACOSX")) {
+                            val outFile = File(targetDir, name)
+                            if (outFile.canonicalPath.startsWith(canonicalTarget + File.separator)) {
+                                outFile.parentFile?.mkdirs()
+                                outFile.outputStream().use { out -> zis.copyTo(out) }
+                                extractedAny = true
+                            }
+                        }
+                        zis.closeEntry()
+                        entry = zis.nextEntry
+                    }
+                }
+            } ?: return null
+
+            if (!extractedAny) {
+                targetDir.deleteRecursively()
+                return null
+            }
+
+            // 如果 zip 里多套了一层目录（例如 my_skin/skin.json），自动定位到实际目录
+            var effectiveDir = targetDir
+            val directHasContent = File(targetDir, "skin.json").exists() ||
+                findImage(targetDir, listOf("bg", "background", "cover")) != null
+            if (!directHasContent) {
+                val sub = targetDir.listFiles()?.firstOrNull { it.isDirectory }
+                if (sub != null) effectiveDir = sub
+            }
+
+            val skin = loadPackFromDir(effectiveDir, id) ?: run {
+                targetDir.deleteRecursively()
+                return null
+            }
+
+            // 如果 skin.json 携带了默认 widgets 信息框布局，自动应用一次（后续仍可在编辑器里自由拖动修改）
+            val jsonFile = File(effectiveDir, "skin.json")
+            if (jsonFile.exists()) {
+                runCatching {
+                    val meta = JSONObject(jsonFile.readText(Charsets.UTF_8))
+                    val wArr = meta.optJSONArray("widgets")
+                    if (wArr != null && wArr.length() > 0) {
+                        val items = mutableListOf<ClusterWidgetItem>()
+                        for (i in 0 until wArr.length()) {
+                            val obj = wArr.getJSONObject(i)
+                            val kind = runCatching { ClusterWidgetKind.valueOf(obj.getString("kind")) }.getOrNull() ?: continue
+                            items.add(
+                                ClusterWidgetItem(
+                                    id = obj.optString("id", kind.name.lowercase()),
+                                    kind = kind,
+                                    xFrac = obj.optDouble("x", 0.5).toFloat().coerceIn(0.05f, 0.95f),
+                                    yFrac = obj.optDouble("y", 0.5).toFloat().coerceIn(0.06f, 0.94f),
+                                    scale = obj.optDouble("s", 1.0).toFloat().coerceIn(0.45f, 1.85f),
+                                    accentHex = obj.optLong("c", 0xFF38BDF8L),
+                                    visible = obj.optBoolean("v", true)
+                                )
+                            )
+                        }
+                        if (items.isNotEmpty()) {
+                            CustomClusterLayoutStore.saveForSkin(context, skin.id, items)
+                        }
+                    }
+                }
+            }
+
+            val prefs = context.getSharedPreferences("xyl_prefs", Context.MODE_PRIVATE)
+            val arr = runCatching { JSONArray(prefs.getString(PREF_KEY, "[]") ?: "[]") }.getOrDefault(JSONArray())
+            arr.put(
+                JSONObject().apply {
+                    put("id", skin.id)
+                    put("title", skin.title)
+                    put("packDir", effectiveDir.absolutePath)
+                    put("style", skin.style.name)
+                }
+            )
+            prefs.edit().putString(PREF_KEY, arr.toString()).apply()
+            skin
+        }.getOrNull()
+    }
+
     fun saveImportedSkin(context: Context, uri: Uri, title: String, style: ClusterLayoutStyle): ClusterSkin? {
         return runCatching {
-            val dir = com.xingyuel.cockpit.storage.BinzStorage.clusterDir(context)
+            val dir = BinzStorage.clusterDir(context)
             val id = "custom_${System.currentTimeMillis()}"
             val outFile = File(dir, "$id.jpg")
             context.contentResolver.openInputStream(uri)?.use { inp ->
@@ -176,26 +376,37 @@ object ClusterSkinCatalog {
         }.getOrNull()
     }
 
-    /** 删除已导入的自定义仪表皮肤并同步清理本地图片文件 */
+    /** 删除已导入的自定义仪表皮肤（兼容单图皮肤与 .zip 资源包文件夹） */
     fun deleteImportedSkin(context: Context, skinId: String): Boolean {
         return runCatching {
+            val targetSkin = loadCustomSkins(context).firstOrNull { it.id == skinId }
+            if (targetSkin?.packDirPath != null) {
+                val packDir = File(targetSkin.packDirPath)
+                val clusterRoot = BinzStorage.clusterDir(context)
+                // 如果解压时多了一层壳目录，顺手清理外层 pack_xxx
+                val parent = packDir.parentFile
+                runCatching { packDir.deleteRecursively() }
+                if (parent != null && parent.canonicalPath != clusterRoot.canonicalPath && parent.name.startsWith("pack_") && parent.listFiles().isNullOrEmpty()) {
+                    runCatching { parent.deleteRecursively() }
+                }
+            }
             val prefs = context.getSharedPreferences("xyl_prefs", Context.MODE_PRIVATE)
             val arr = runCatching { JSONArray(prefs.getString(PREF_KEY, "[]") ?: "[]") }.getOrDefault(JSONArray())
             val next = JSONArray()
-            var removed = false
+            var removed = targetSkin?.packDirPath != null
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
                 if (o.optString("id") == skinId) {
                     val path = o.optString("path", "")
                     if (path.isNotEmpty()) runCatching { File(path).delete() }
+                    val pDir = o.optString("packDir", "")
+                    if (pDir.isNotEmpty()) runCatching { File(pDir).deleteRecursively() }
                     removed = true
                 } else {
                     next.put(o)
                 }
             }
-            if (removed) {
-                prefs.edit().putString(PREF_KEY, next.toString()).apply()
-            }
+            prefs.edit().putString(PREF_KEY, next.toString()).apply()
             removed
         }.getOrDefault(false)
     }
