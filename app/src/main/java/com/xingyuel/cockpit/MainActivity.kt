@@ -287,22 +287,29 @@ class MainActivity : ComponentActivity() {
         if (prefs.getBoolean("auto_wake_enabled", false)) {
             AutoWakeService.start(this)
         }
-        // V15.49.0 若用户开启「启动自动投屏」，打开软件后自动先归 DIM 0 再切到 M3（或所选模式）并启动仪表投射
+        // V15.68 若用户开启「启动自动投屏」，启动即强制先归 DIM=0 初始化（即使原本是 0 也发一次），
+        // 再使用上次保存的 active_skin_id 与 cast_display_id 重新投射
         if (prefs.getBoolean("auto_cast_on_launch", false)) {
-            window.decorView.postDelayed({
-                runCatching {
-                    val displays = listDisplays()
-                    val targetId = displays.firstOrNull { it.displayId == 2 }?.displayId
-                        ?: displays.firstOrNull { it.displayId == 1 }?.displayId
-                    if (targetId != null && clusterPresentation == null) {
-                        val savedSkinId = prefs.getString("selected_cluster_skin_id", null)
-                        val allSkins = ClusterSkinCatalog.loadAllSkins(this)
-                        val skin = allSkins.firstOrNull { it.id == savedSkinId } ?: allSkins.first()
-                        GeelyDimProjection.currentMode = GeelyDimProjection.currentMode.takeIf { it in 1..4 } ?: 3
-                        startClusterCast(targetId, skin, VehicleSnapshot())
+            Thread {
+                runCatching { GeelyDimProjection.setProjection(false, applicationContext, 0) }
+                runCatching { Thread.sleep(320L) }
+                window.decorView.postDelayed({
+                    runCatching {
+                        val displays = listDisplays()
+                        val savedDispId = prefs.getInt("cast_display_id", -1)
+                        val targetId = displays.firstOrNull { it.displayId == savedDispId }?.displayId
+                            ?: displays.firstOrNull { it.displayId == 2 }?.displayId
+                            ?: displays.firstOrNull { it.displayId == 1 }?.displayId
+                        if (targetId != null && clusterPresentation == null) {
+                            val savedSkinId = prefs.getString("active_skin_id", null)
+                            val allSkins = ClusterSkinCatalog.loadAllSkins(this)
+                            val skin = allSkins.firstOrNull { it.id == savedSkinId } ?: allSkins.first()
+                            GeelyDimProjection.currentMode = GeelyDimProjection.currentMode.takeIf { it in 1..4 } ?: 3
+                            startClusterCast(targetId, skin, VehicleSnapshot())
+                        }
                     }
-                }
-            }, 900L)
+                }, 700L)
+            }.start()
         }
 
         lanServer = LanUploadServer(
@@ -861,6 +868,7 @@ private fun CockpitApp(
     var lastTpmsWarnMs by remember { mutableStateOf(0L) }
     var trunkOpenTicks by remember { mutableStateOf(0) }
     var doorPollReadyCount by remember { mutableStateOf(0) }
+    var gearPollReadyCount by remember { mutableStateOf(0) }
 
     // 左侧菜单栏也支持长按上下拖动排序并持久化
     val defaultNavOrder = remember { CockpitTab.values().toList() }
@@ -1010,7 +1018,7 @@ private fun CockpitApp(
                     }
                 }
                 val safeName = displayName.replace(Regex("[\\\\/:*?\"<>|]"), "_")
-                val tmpDir = java.io.File(context.cacheDir, "link_send_tmp").apply { mkdirs() }
+                val tmpDir = com.xingyuel.cockpit.storage.BinzStorage.sendTempDir(context)
                 val outFile = java.io.File(tmpDir, safeName)
                 context.contentResolver.openInputStream(uri)?.use { input ->
                     outFile.outputStream().use { output -> input.copyTo(output) }
@@ -1024,6 +1032,10 @@ private fun CockpitApp(
                 CockpitBannerBus.show("读取选中文件失败，请重试", CockpitBannerTone.ERROR)
             }
         }.start()
+    }
+
+    LaunchedEffect(Unit) {
+        com.xingyuel.cockpit.storage.BinzStorage.ensureAllDirs(context)
     }
 
     val linkSystemFilePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -1508,8 +1520,12 @@ private fun CockpitApp(
                 }
             }
 
-            // 换挡自动提示音（V15.53：实车熄火/ACC/自检转速 < 350 时仅更新档位不播报，避免误报）
-            if (snapshot.gear != prevGear) {
+            // 换挡自动提示音（V15.68：启动/重连后先静默采样 3 次作为基准，彻底避免行驶中打开软件误报「已挂入D挡」）
+            val hasLiveGearSource = snapshot.ecarxAvailable || (linkState.isAnyConnected && linkState.received != null)
+            if (!hasLiveGearSource || gearPollReadyCount < 3) {
+                if (hasLiveGearSource) gearPollReadyCount++
+                prevGear = snapshot.gear
+            } else if (snapshot.gear != prevGear) {
                 prevGear = snapshot.gear
                 val engineRunning = (snapshot.rpm ?: 0) >= 350 || !snapshot.ecarxAvailable
                 if (engineRunning) {
@@ -1856,24 +1872,75 @@ private fun CockpitApp(
                             fontWeight = FontWeight.ExtraBold,
                             modifier = Modifier.bubbleClickable { triggerCheckUpdate() }
                         )
-                        Box(
-                            modifier = Modifier
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(if (snapshot.ecarxAvailable || obdJob?.isActive == true) Color(0xFF28A745) else ui.accent)
-                        )
-                        Text(
-                            text = when {
-                                obdJob?.isActive == true -> "OBD2"
-                                snapshot.ecarxAvailable -> "实车"
-                                else -> "模拟"
-                            },
-                            color = if (snapshot.ecarxAvailable || obdJob?.isActive == true) Color(0xFF28A745) else ui.textSecondary,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
+                        if (linkState.isAnyConnected && linkState.received != null && !snapshot.ecarxAvailable) {
+                            Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(Color(0xFF28A745)))
+                            Text("已同步", color = Color(0xFF28A745), fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                        }
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        availableUpdate?.let { pUpd ->
+                            val pReady = !updateBusy && (updateProgress >= 100 || AutoUpdater.findCachedApk(context, pUpd.versionCode) != null)
+                            val pShow = updateBusy || !updateDialogVisible || pReady
+                            if (pShow) {
+                                val pColor = if (pReady) v8Palette.green else ui.accent
+                                val pTrans = rememberInfiniteTransition(label = "pUpdBling")
+                                val pAlpha by pTrans.animateFloat(
+                                    initialValue = 0.40f,
+                                    targetValue = 0.95f,
+                                    animationSpec = infiniteRepeatable(
+                                        animation = tween(durationMillis = 1200, easing = FastOutSlowInEasing),
+                                        repeatMode = RepeatMode.Reverse
+                                    ),
+                                    label = "pUpdAlpha"
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(if (pReady) v8Palette.greenSoft else ui.accentSoft)
+                                        .border(1.2.dp, pColor.copy(alpha = pAlpha), RoundedCornerShape(50))
+                                        .bubbleClickable { updateDialogVisible = true }
+                                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                                ) {
+                                    Text(
+                                        text = when {
+                                            pReady -> "安装"
+                                            updateBusy -> "${updateProgress}%"
+                                            else -> "新版本"
+                                        },
+                                        color = pColor,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                        }
+                        val compactLinkText = when {
+                            linkState.wifiConnected && linkState.btConnected -> "双连"
+                            linkState.wifiConnected -> "WiFi"
+                            linkState.btConnected -> "蓝牙"
+                            linkState.enabled -> "通道"
+                            else -> "通道"
+                        }
+                        val compactLinkColor = when {
+                            linkState.isAnyConnected -> Color(0xFF28A745)
+                            linkState.enabled -> Color(0xFFFF9500)
+                            else -> ui.textSecondary
+                        }
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(if (linkState.isAnyConnected) Color(0x2228A745) else ui.bgCard)
+                                .border(1.dp, if (linkState.isAnyConnected) Color(0x6628A745) else ui.border, RoundedCornerShape(50))
+                                .bubbleClickable { showLinkOverlay = true }
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(compactLinkColor))
+                            Text(compactLinkText, color = compactLinkColor, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                        }
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(50))
@@ -1911,37 +1978,23 @@ private fun CockpitApp(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.weight(1f).padding(end = 8.dp).horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
                     Text(
                         "Binz小助手",
                         color = ui.textPrimary,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        softWrap = false,
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
                             .bubbleClickable { triggerCheckUpdate() }
                             .padding(horizontal = 4.dp, vertical = 2.dp)
                     )
-                    // V14.8.0 三态数据状态标识：实时 / 暂时冻结 / 未连接（模拟时显示模拟）
-                    val hasSource = snapshot.ecarxAvailable || obdJob?.isActive == true
-                    val isFresh = hasSource && lastLiveDataMs > 0L && (System.currentTimeMillis() - lastLiveDataMs) < 6000L
-                    val (statusText, statusColor, statusBg) = when {
-                        simDriving -> Triple("模拟", ui.accent, ui.accentSoft)
-                        isFresh -> Triple("实时", v8Palette.green, v8Palette.greenSoft)
-                        hasSource -> Triple("暂时冻结", v8Palette.orange, v8Palette.orangeSoft)
-                        else -> Triple("未连接", ui.textSecondary, ui.bgCard)
-                    }
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(statusBg)
-                            .padding(horizontal = 9.dp, vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(statusColor))
-                        Text(statusText, color = statusColor, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                    }
                     // 保留：接口 X/Y
                     Row(
                         modifier = Modifier
@@ -2101,8 +2154,7 @@ private fun CockpitApp(
                         }
                     }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(clock, color = ui.textSecondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     // 精简 ADB 圆点胶囊
                     Row(
                         modifier = Modifier
@@ -3415,12 +3467,24 @@ private fun CockpitApp(
                 styleName = uiStyle.label,
                 adbConnected = adbConnected,
                 apiCountText = "已激活 $activeChannelsCount/${ApiCallTracker.channels.size}",
+                linkStatusText = when {
+                    linkState.wifiConnected && linkState.btConnected -> "已连 Wi-Fi + 蓝牙"
+                    linkState.wifiConnected -> "已连 Wi-Fi (${linkState.targetIp})"
+                    linkState.btConnected -> "已连蓝牙 (${linkState.btPeerName.ifBlank { "对端" }})"
+                    linkState.enabled -> "通道已开启 · 等待连接"
+                    else -> "未开启 · 点击连接 Wi-Fi/蓝牙"
+                },
+                linkConnected = linkState.isAnyConnected,
+                updateVersionLabel = availableUpdate?.let { "V${it.versionName}" },
+                updateReady = availableUpdate?.let { !updateBusy && (updateProgress >= 100 || AutoUpdater.findCachedApk(context, it.versionCode) != null) } ?: false,
+                onOpenUpdateDialog = { updateDialogVisible = true },
                 modalBg = v8Palette.modalBg,
                 bgCard = v8Palette.bgCard,
                 border = v8Palette.border,
                 textPrimary = v8Palette.modalTextPrimary,
                 textSecondary = v8Palette.modalTextSecondary,
                 accent = v8Palette.accent,
+                onOpenLinkOverlay = { showLinkOverlay = true },
                 onOpenApiCenter = { showApiCenter = true },
                 onOpenServiceStatus = { showServiceStatusDialog = true },
                 onConnectAdb = { connectLocalAdb(silent = false) },
@@ -4062,7 +4126,7 @@ private fun CockpitApp(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(offer.fileName, color = v8Palette.modalTextPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text("大小：${offer.sizeText}  ·  保存到：下载 / Binz传输", color = v8Palette.modalTextSecondary, fontSize = 11.sp)
+                    Text("大小：${offer.sizeText}  ·  保存到：binzxy / 传输文件", color = v8Palette.modalTextSecondary, fontSize = 11.sp)
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -6458,29 +6522,43 @@ private fun ActionGroupCard(
         }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
             buttons.forEach { (label, tint, cmd) ->
-                val glyph = when (label) {
-                    "打开" -> "▲"
-                    "急停" -> "■"
-                    "关闭" -> "▼"
-                    else -> "•"
-                }
-                Row(
+                val isStop = label == "急停"
+                val isOpen = label == "打开"
+                Box(
                     modifier = Modifier
                         .weight(1f)
                         .height(38.dp)
-                        .clip(RoundedCornerShape(11.dp))
+                        .clip(RoundedCornerShape(10.dp))
                         .background(
-                            Brush.verticalGradient(
-                                listOf(tint.copy(alpha = 0.24f), tint.copy(alpha = 0.10f))
-                            )
+                            when {
+                                isStop -> tint.copy(alpha = 0.12f)
+                                isOpen -> ui.accent.copy(alpha = 0.12f)
+                                else -> ui.bgPanel
+                            }
                         )
-                        .border(1.1.dp, tint.copy(alpha = 0.56f), RoundedCornerShape(11.dp))
+                        .border(
+                            1.dp,
+                            when {
+                                isStop -> tint.copy(alpha = 0.35f)
+                                isOpen -> ui.accent.copy(alpha = 0.30f)
+                                else -> ui.border
+                            },
+                            RoundedCornerShape(10.dp)
+                        )
                         .bubbleClickable { onAction(label, cmd) },
-                    horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
-                    verticalAlignment = Alignment.CenterVertically
+                    contentAlignment = Alignment.Center
                 ) {
-                    Text(glyph, color = tint, fontSize = 10.sp, fontWeight = FontWeight.Black)
-                    Text(label, color = ui.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+                    Text(
+                        label,
+                        color = when {
+                            isStop -> tint
+                            isOpen -> ui.accent
+                            else -> ui.textPrimary
+                        },
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
                 }
             }
         }
@@ -7807,7 +7885,25 @@ private fun ClusterCastScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .pointerInput(Unit) {
-                        detectTapGestures(onLongPress = { swapCastPanels() })
+                        var dragAcc = 0f
+                        var swappedThisDrag = false
+                        detectDragGesturesAfterLongPress(
+                            onDragStart = {
+                                dragAcc = 0f
+                                swappedThisDrag = false
+                                onToast("按住左右拖动即可交换两块面板")
+                            },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                dragAcc += dragAmount.x
+                                if (!swappedThisDrag && kotlin.math.abs(dragAcc) > 110f) {
+                                    swappedThisDrag = true
+                                    swapCastPanels()
+                                }
+                            },
+                            onDragEnd = { dragAcc = 0f; swappedThisDrag = false },
+                            onDragCancel = { dragAcc = 0f; swappedThisDrag = false }
+                        )
                     },
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
@@ -7933,7 +8029,25 @@ private fun ClusterCastScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .pointerInput(Unit) {
-                        detectTapGestures(onLongPress = { swapCastPanels() })
+                        var dragAcc = 0f
+                        var swappedThisDrag = false
+                        detectDragGesturesAfterLongPress(
+                            onDragStart = {
+                                dragAcc = 0f
+                                swappedThisDrag = false
+                                onToast("按住左右拖动即可交换两块面板")
+                            },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                dragAcc += dragAmount.x
+                                if (!swappedThisDrag && kotlin.math.abs(dragAcc) > 110f) {
+                                    swappedThisDrag = true
+                                    swapCastPanels()
+                                }
+                            },
+                            onDragEnd = { dragAcc = 0f; swappedThisDrag = false },
+                            onDragCancel = { dragAcc = 0f; swappedThisDrag = false }
+                        )
                     },
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
@@ -8449,7 +8563,7 @@ private fun StartupSelfCheckOverlay(
 
     LaunchedEffect(checkDone, allPassed) {
         if (checkDone && allPassed) {
-            for (sec in 10 downTo 1) {
+            for (sec in 5 downTo 1) {
                 onUpdateAutoCloseSec(sec)
                 delay(1000)
             }
@@ -8565,7 +8679,7 @@ private fun StartupSelfCheckOverlay(
                 Text(
                     text = when {
                         !checkDone -> "正在逐项检测实车与系统通道..."
-                        allPassed -> "全部 5 项已通过 · ${startupAutoCloseSec ?: 10} 秒后自动关闭"
+                        allPassed -> "全部 5 项已通过 · ${startupAutoCloseSec ?: 5} 秒后自动关闭"
                         else -> "有 ${checkRows.size - passedCount} 项未通过，已暂停自动关闭 · 点右侧确认进入"
                     },
                     color = if (checkDone && !allPassed) Color(0xFFF59E0B) else palette.modalTextSecondary,
@@ -8581,7 +8695,7 @@ private fun StartupSelfCheckOverlay(
                         .padding(horizontal = 18.dp, vertical = 7.dp)
                 ) {
                     Text(
-                        text = if (checkDone && allPassed) "确认 (${startupAutoCloseSec ?: 10}s)" else "确认",
+                        text = if (checkDone && allPassed) "确认 (${startupAutoCloseSec ?: 5}s)" else "确认",
                         color = Color.White,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold

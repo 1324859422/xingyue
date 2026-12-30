@@ -90,12 +90,14 @@ fun InAppFilePickerOverlay(
     }
 
     val rootDir = remember { Environment.getExternalStorageDirectory() }
-    val binzTransferDir = remember(rootDir) {
-        File(File(rootDir, Environment.DIRECTORY_DOWNLOADS), "Binz传输").apply { runCatching { mkdirs() } }
+    val binzRootDir = remember(pickerCtx, permRefreshTick) {
+        com.xingyuel.cockpit.storage.BinzStorage.ensureAllDirs(pickerCtx)
+        com.xingyuel.cockpit.storage.BinzStorage.rootDir(pickerCtx)
     }
-    val quickDirs = remember(rootDir, binzTransferDir) {
+    val quickDirs = remember(rootDir, binzRootDir) {
         listOf(
-            "Binz传输" to binzTransferDir,
+            "binzxy" to binzRootDir,
+            "传输文件" to com.xingyuel.cockpit.storage.BinzStorage.transferDir(pickerCtx),
             "下载" to File(rootDir, Environment.DIRECTORY_DOWNLOADS),
             "图片" to File(rootDir, Environment.DIRECTORY_PICTURES),
             "相册" to File(rootDir, Environment.DIRECTORY_DCIM),
@@ -108,7 +110,7 @@ fun InAppFilePickerOverlay(
 
     var currentDir by remember {
         mutableStateOf(
-            quickDirs.drop(1).firstOrNull { (_, d) -> d.exists() && d.isDirectory && !d.listFiles().isNullOrEmpty() }?.second
+            binzRootDir.takeIf { it.exists() && it.isDirectory }
                 ?: File(rootDir, Environment.DIRECTORY_DOWNLOADS).takeIf { it.exists() }
                 ?: rootDir
         )

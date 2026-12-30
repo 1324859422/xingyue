@@ -608,7 +608,7 @@ fun CarPhoneLinkOverlay(
                             }
                         }
                         Text(
-                            "接收文件保存在「下载 / Binz传输」目录；手机浏览器打开 http://${st.localIp.ifBlank { "本机IP" }}:${st.httpPort} 也可上传下载。",
+                            "接收文件统一保存在「binzxy / 传输文件」目录；手机浏览器打开 http://${st.localIp.ifBlank { "本机IP" }}:${st.httpPort} 也可上传下载。",
                             color = textSecondary,
                             fontSize = 10.5.sp
                         )

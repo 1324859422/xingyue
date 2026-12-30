@@ -69,8 +69,8 @@ private val STOP_DIALOG_KEYWORDS = listOf("退下", "结束对话", "停止对�
 /**
  * V15.36.0 Binz 内置 AI 语音助手（全宽聊天优先 + 可折叠配置抽屉）
  * - 默认全宽清爽聊天主界面，顶部一键切换多组已保存配置，右侧点「⚙ 设置」展开/收起配置面板
- * - 展开面板内分 3 个清晰标签：「秘钥与模型」 / 「Token 额度」 / 「功能与按键」
- * - 首次未填 API Key 时自动展开「秘钥与模型」，填好后默认收起，省空间又利落
+ * - 展开面板内分 3 个清晰标签：「密钥与模型」 / 「Token 额度」 / 「功能与按键」
+ * - 首次未填 API Key 时自动展开「密钥与模型」，填好后默认收起，省空间又利落
  */
 data class AiCommandBatchResult(
     val summary: String? = null,
@@ -145,7 +145,7 @@ fun AiAssistantScreen(
 
     // 折叠面板控制：有 API Key 时默认收起保持全屏聊天清爽；未填 Key 时默认展开方便首次配置
     var settingsExpanded by remember { mutableStateOf(config.apiKey.isBlank()) }
-    var settingsTab by remember { mutableIntStateOf(0) } // 0=秘钥与模型, 1=Token额度, 2=功能与按键
+    var settingsTab by remember { mutableIntStateOf(0) } // 0=密钥与模型, 1=Token额度, 2=功能与按键
 
     var inputText by remember { mutableStateOf("") }
     var isSending by remember { mutableStateOf(false) }
@@ -169,7 +169,7 @@ fun AiAssistantScreen(
                 AiChatMessage(
                     id = 1L,
                     isUser = false,
-                    content = "你好！我是 Binz AI 副驾助手。点上方「⚙ 设置」可管理多组秘钥与模型、查看 Token 额度或开关 AEC 回声消除与连续对话。"
+                    content = "你好！我是 Binz AI 副驾助手。点上方「⚙ 设置」可管理多组密钥与模型、查看 Token 额度或开关 AEC 回声消除与连续对话。"
                 )
             )
         )
@@ -1097,7 +1097,7 @@ fun AiAssistantScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("秘钥与模型", "Token 额度", "功能与按键").forEachIndexed { idx, label ->
+                        listOf("密钥与模型", "Token 额度", "功能与按键").forEachIndexed { idx, label ->
                             val sel = settingsTab == idx
                             Box(
                                 modifier = Modifier
@@ -1138,7 +1138,7 @@ fun AiAssistantScreen(
                 ) {
                     when (settingsTab) {
                         0 -> {
-                            // 秘钥与模型
+                            // 密钥与模型
                             Row(
                                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -1153,6 +1153,10 @@ fun AiAssistantScreen(
                                             .bubbleClickable {
                                                 config = AiConfigStore.switchProvider(context, p)
                                                 showAdvancedUrl = p == AiProvider.CUSTOM
+                                                showKeyPlain = false
+                                                val matchProf = savedProfiles.firstOrNull { it.providerId == p.id }
+                                                activeProfileId = matchProf?.id ?: ""
+                                                profileNameInput = ""
                                             }
                                             .padding(horizontal = 10.dp, vertical = 4.dp)
                                     ) {
@@ -1166,20 +1170,25 @@ fun AiAssistantScreen(
                                 }
                             }
 
+                            var keyInputDraft by remember(config.providerId, activeProfileId) { mutableStateOf("") }
+                            val hasSavedKeyForProvider = config.apiKey.isNotBlank()
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(bgPanel)
-                                    .border(1.dp, border, RoundedCornerShape(10.dp))
+                                    .border(1.dp, if (hasSavedKeyForProvider && keyInputDraft.isEmpty()) Color(0xFF16A34A).copy(alpha = 0.45f) else border, RoundedCornerShape(10.dp))
                                     .padding(horizontal = 10.dp, vertical = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 BasicTextField(
-                                    value = config.apiKey,
+                                    value = keyInputDraft,
                                     onValueChange = { v ->
-                                        config = config.copy(apiKey = v)
-                                        AiConfigStore.save(context, config)
+                                        keyInputDraft = v
+                                        if (v.isNotBlank()) {
+                                            config = config.copy(apiKey = v.trim())
+                                            AiConfigStore.save(context, config)
+                                        }
                                     },
                                     singleLine = true,
                                     visualTransformation = if (showKeyPlain) VisualTransformation.None else PasswordVisualTransformation(),
@@ -1187,19 +1196,39 @@ fun AiAssistantScreen(
                                     cursorBrush = SolidColor(accent),
                                     modifier = Modifier.weight(1f),
                                     decorationBox = { inner ->
-                                        if (config.apiKey.isEmpty()) {
-                                            Text(config.provider.keyHint, color = textSecondary.copy(alpha = 0.7f), fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        if (keyInputDraft.isEmpty()) {
+                                            Text(
+                                                if (hasSavedKeyForProvider) "已保存 ${config.provider.label} 密钥（如需更换可直接输入新密钥）" else config.provider.keyHint,
+                                                color = if (hasSavedKeyForProvider) Color(0xFF16A34A) else textSecondary.copy(alpha = 0.7f),
+                                                fontSize = 10.sp,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
                                         }
                                         inner()
                                     }
                                 )
-                                Text(
-                                    if (showKeyPlain) "隐藏" else "显示",
-                                    color = accent,
-                                    fontSize = 10.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(start = 8.dp).clickable { showKeyPlain = !showKeyPlain }
-                                )
+                                if (keyInputDraft.isNotEmpty()) {
+                                    Text(
+                                        if (showKeyPlain) "隐藏" else "显示",
+                                        color = accent,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(start = 8.dp).clickable { showKeyPlain = !showKeyPlain }
+                                    )
+                                } else if (hasSavedKeyForProvider) {
+                                    Text(
+                                        "清除",
+                                        color = Color(0xFFEF4444),
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(start = 8.dp).clickable {
+                                            config = config.copy(apiKey = "")
+                                            AiConfigStore.save(context, config)
+                                            CockpitBannerBus.show("已清除当前 ${config.provider.label} 密钥")
+                                        }
+                                    )
+                                }
                             }
 
                             // 快捷模型选择 + 永久添加
@@ -1375,14 +1404,37 @@ fun AiAssistantScreen(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text("管理配置:", color = textSecondary, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold)
+                                    Text("已存配置:", color = textSecondary, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold)
                                     savedProfiles.forEach { prof ->
-                                        Box(
+                                        val isActProf = prof.id == activeProfileId
+                                        Row(
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(999.dp))
-                                                .background(bgPanel)
-                                                .border(1.dp, Color(0x55EF4444), RoundedCornerShape(999.dp))
-                                                .bubbleClickable {
+                                                .background(if (isActProf) accentSoft else bgPanel)
+                                                .border(1.dp, if (isActProf) accent else border, RoundedCornerShape(999.dp))
+                                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            Text(
+                                                prof.name,
+                                                color = if (isActProf) accent else textPrimary,
+                                                fontSize = 9.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                modifier = Modifier.clickable {
+                                                    applySavedProfile(prof)
+                                                    profileNameInput = prof.name
+                                                    CockpitBannerBus.show("已切换到「${prof.name}」")
+                                                }
+                                            )
+                                            Text(
+                                                "删除",
+                                                color = Color(0xFFEF4444),
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.clickable {
                                                     val wasActive = prof.id == activeProfileId
                                                     savedProfiles = AiProfileStore.removeProfile(context, prof.id)
                                                     val nextId = AiProfileStore.getActiveId(context)
@@ -1392,9 +1444,7 @@ fun AiAssistantScreen(
                                                     }
                                                     CockpitBannerBus.show("已删除配置「${prof.name}」")
                                                 }
-                                                .padding(horizontal = 8.dp, vertical = 3.dp)
-                                        ) {
-                                            Text("删除 ${prof.name}", color = Color(0xFFEF4444), fontSize = 9.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                            )
                                         }
                                     }
                                 }
@@ -1502,23 +1552,36 @@ fun AiAssistantScreen(
                                     ok = asrConfig.isReady || speechAvailable
                                 )
                             }
-                            AiToggleRow("连续自然对话", "AI 播完停顿 0.35s 自动续听", config.continuousMode, textPrimary, textSecondary) {
-                                config = config.copy(continuousMode = it); AiConfigStore.save(context, config)
-                            }
-                            AiToggleRow("硬件 AEC 回声消除", "抵消车内多喇叭外放回声", config.aecEnabled, textPrimary, textSecondary) {
-                                config = config.copy(aecEnabled = it); AiConfigStore.save(context, config)
-                            }
-                            AiToggleRow("播报中开口随时打断", "AI 说话时直接开口静音续听", config.bargeInEnabled, textPrimary, textSecondary) {
-                                config = config.copy(bargeInEnabled = it); AiConfigStore.save(context, config)
-                            }
-                            AiToggleRow("极速秒回（关深度思考）", "豆包 Seed-2.2 更快更省钱", config.fastNoThinking, textPrimary, textSecondary) {
-                                config = config.copy(fastNoThinking = it); AiConfigStore.save(context, config)
-                            }
-                            AiToggleRow("自动语音朗读回复", "手机走系统 TTS，车机走车载语音", config.autoSpeakReply, textPrimary, textSecondary) {
-                                config = config.copy(autoSpeakReply = it); AiConfigStore.save(context, config)
-                            }
-                            AiToggleRow("允许 AI 控制车辆与导航", "空调/座椅/副驾屏/仪表/高德", config.carControlEnabled, textPrimary, textSecondary) {
-                                config = config.copy(carControlEnabled = it); AiConfigStore.save(context, config)
+                            val togglePairs = listOf(
+                                listOf(
+                                    Triple("连续自然对话", "播完停顿 0.35s 自动续听", config.continuousMode) to { v: Boolean -> config = config.copy(continuousMode = v); AiConfigStore.save(context, config) },
+                                    Triple("硬件 AEC 回声消除", "抵消车内喇叭外放回声", config.aecEnabled) to { v: Boolean -> config = config.copy(aecEnabled = v); AiConfigStore.save(context, config) }
+                                ),
+                                listOf(
+                                    Triple("播报中随时打断", "AI 说话时开口即静音续听", config.bargeInEnabled) to { v: Boolean -> config = config.copy(bargeInEnabled = v); AiConfigStore.save(context, config) },
+                                    Triple("极速秒回", "关闭深度思考，更快更省额", config.fastNoThinking) to { v: Boolean -> config = config.copy(fastNoThinking = v); AiConfigStore.save(context, config) }
+                                ),
+                                listOf(
+                                    Triple("自动语音朗读", "手机系统 TTS / 车机语音", config.autoSpeakReply) to { v: Boolean -> config = config.copy(autoSpeakReply = v); AiConfigStore.save(context, config) },
+                                    Triple("允许控车与导航", "空调 / 座椅 / 仪表 / 高德", config.carControlEnabled) to { v: Boolean -> config = config.copy(carControlEnabled = v); AiConfigStore.save(context, config) }
+                                )
+                            )
+                            if (LocalCompactLayout.current) {
+                                togglePairs.flatten().forEach { (meta, onChg) ->
+                                    Box(modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(bgPanel).border(1.dp, border, RoundedCornerShape(10.dp)).padding(horizontal = 10.dp, vertical = 5.dp)) {
+                                        AiToggleRow(meta.first, meta.second, meta.third, textPrimary, textSecondary, accent, onChg)
+                                    }
+                                }
+                            } else {
+                                togglePairs.forEach { rowPair ->
+                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        rowPair.forEach { (meta, onChg) ->
+                                            Box(modifier = Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).background(bgPanel).border(1.dp, border, RoundedCornerShape(10.dp)).padding(horizontal = 10.dp, vertical = 5.dp)) {
+                                                AiToggleRow(meta.first, meta.second, meta.third, textPrimary, textSecondary, accent, onChg)
+                                            }
+                                        }
+                                    }
+                                }
                             }
                             Column(
                                 modifier = Modifier
@@ -1710,6 +1773,7 @@ private fun AiToggleRow(
     checked: Boolean,
     textPrimary: Color,
     textSecondary: Color,
+    accent: Color = Color(0xFF2563EB),
     onCheckedChange: (Boolean) -> Unit
 ) {
     Row(
@@ -1718,10 +1782,26 @@ private fun AiToggleRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
-            Text(title, color = textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
-            Text(subtitle, color = textSecondary, fontSize = 9.5.sp)
+            Text(title, color = textPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(subtitle, color = textSecondary, fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        Box(
+            modifier = Modifier
+                .width(38.dp)
+                .height(21.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background(if (checked) accent else textSecondary.copy(alpha = 0.25f))
+                .clickable { onCheckedChange(!checked) }
+                .padding(2.dp),
+            contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(17.dp)
+                    .clip(CircleShape)
+                    .background(Color.White)
+            )
+        }
     }
 }
 

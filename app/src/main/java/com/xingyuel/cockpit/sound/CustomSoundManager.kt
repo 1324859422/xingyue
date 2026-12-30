@@ -372,18 +372,12 @@ class CustomSoundManager(context: Context) {
     fun soundDirDisplay(): String = "/内部存储/XingyueL/Sound/"
 
     fun getPrimarySoundDir(): File {
-        val sdDir = File("/sdcard/XingyueL/Sound")
-        return if (sdDir.exists() || sdDir.mkdirs()) {
-            sdDir
-        } else {
-            val ext = appCtx.getExternalFilesDir("Sound") ?: File(appCtx.filesDir, "Sound")
-            ext.mkdirs()
-            ext
-        }
+        return com.xingyuel.cockpit.storage.BinzStorage.soundDir(appCtx)
     }
 
     fun refreshFileCache() {
         val dirs = listOfNotNull(
+            com.xingyuel.cockpit.storage.BinzStorage.soundDir(appCtx),
             File("/sdcard/XingyueL/Sound"),
             runCatching { appCtx.getExternalFilesDir("Sound") }.getOrNull(),
             File(appCtx.filesDir, "Sound")

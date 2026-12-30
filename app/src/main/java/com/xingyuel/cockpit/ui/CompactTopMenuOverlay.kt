@@ -8,7 +8,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -23,9 +25,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * 竖屏 / 分屏窄窗顶栏「⋯ 更多」快捷浮层：
- * 收纳次要胶囊（接口中心、服务状态、ADB、风格、横竖屏、深浅色、试驾模拟），
- * 彻底解决手机竖屏顶栏拥挤与截断。
+ * V15.68 竖屏 / 分屏窄窗顶栏「⋯ 更多」快捷浮层：
+ * - 有新版本时顶部醒目显示更新入口
+ * - 收纳手机⇄车机通道、接口中心、服务状态、ADB、风格、横竖屏、深浅色、试驾模拟
+ * - 支持纵向滚动兜底，小屏绝不裁切
  */
 @Composable
 fun CompactTopMenuOverlay(
@@ -35,12 +38,18 @@ fun CompactTopMenuOverlay(
     styleName: String,
     adbConnected: Boolean,
     apiCountText: String,
+    linkStatusText: String = "未开启 · 点击连接 Wi-Fi/蓝牙",
+    linkConnected: Boolean = false,
+    updateVersionLabel: String? = null,
+    updateReady: Boolean = false,
     modalBg: Color,
     bgCard: Color,
     border: Color,
     textPrimary: Color,
     textSecondary: Color,
     accent: Color,
+    onOpenUpdateDialog: () -> Unit = {},
+    onOpenLinkOverlay: () -> Unit = {},
     onOpenApiCenter: () -> Unit,
     onOpenServiceStatus: () -> Unit,
     onConnectAdb: () -> Unit,
@@ -90,8 +99,8 @@ fun CompactTopMenuOverlay(
     ) {
         Column(
             modifier = Modifier
-                .padding(top = 58.dp, end = 10.dp)
-                .width(248.dp)
+                .padding(top = 56.dp, end = 10.dp, bottom = 14.dp)
+                .width(260.dp)
                 .graphicsLayer {
                     scaleX = panelScale
                     scaleY = panelScale
@@ -101,10 +110,36 @@ fun CompactTopMenuOverlay(
                 .background(modalBg)
                 .border(1.dp, border, RoundedCornerShape(18.dp))
                 .clickable(enabled = false) {}
+                .verticalScroll(rememberScrollState())
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text("快捷控制与状态", color = textPrimary, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
+            if (!updateVersionLabel.isNullOrBlank()) {
+                val uCol = if (updateReady) Color(0xFF16A34A) else accent
+                SettingsActionRow(
+                    title = if (updateReady) "安装新版本 $updateVersionLabel" else "发现新版本 $updateVersionLabel",
+                    subtitle = if (updateReady) "安装包已就绪，点击确认安装" else "点击查看更新并下载",
+                    actionLabel = if (updateReady) "安装" else "更新",
+                    accent = uCol,
+                    bgCard = uCol.copy(alpha = 0.12f),
+                    border = uCol.copy(alpha = 0.45f),
+                    textPrimary = textPrimary,
+                    textSecondary = textSecondary,
+                    onClick = { requestDismiss(onOpenUpdateDialog) }
+                )
+            }
+            SettingsActionRow(
+                title = "手机 ⇄ 车机通道",
+                subtitle = linkStatusText,
+                actionLabel = if (linkConnected) "已连" else "连接",
+                accent = if (linkConnected) Color(0xFF28A745) else accent,
+                bgCard = bgCard,
+                border = border,
+                textPrimary = textPrimary,
+                textSecondary = textSecondary,
+                onClick = { requestDismiss(onOpenLinkOverlay) }
+            )
             SettingsActionRow(
                 title = "接口中心",
                 subtitle = apiCountText,
@@ -118,7 +153,7 @@ fun CompactTopMenuOverlay(
             )
             SettingsActionRow(
                 title = "服务状态与权限",
-                subtitle = "ECARX / 无障碍 / 通知 / OBD",
+                subtitle = "ECARX / 无障碍 / 通知",
                 actionLabel = "打开",
                 accent = accent,
                 bgCard = bgCard,
@@ -149,7 +184,7 @@ fun CompactTopMenuOverlay(
                         .padding(vertical = 8.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("风格：$styleName", color = textPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                    Text("风格：$styleName", color = textPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                 }
                 Box(
                     modifier = Modifier
@@ -161,7 +196,7 @@ fun CompactTopMenuOverlay(
                         .padding(vertical = 8.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("方向：$orientLabel", color = textPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                    Text("方向：$orientLabel", color = textPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                 }
             }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -175,19 +210,19 @@ fun CompactTopMenuOverlay(
                         .padding(vertical = 8.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(if (darkMode) "🌙 深色" else "☀️ 浅色", color = textPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text(if (darkMode) "深色" else "浅色", color = textPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
                 }
                 Box(
                     modifier = Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(11.dp))
-                        .background(if (simDriving) accent.copy(alpha = 0.22f) else bgCard)
+                        .background(if (simDriving) accent else bgCard)
                         .border(1.dp, if (simDriving) accent else border, RoundedCornerShape(11.dp))
                         .bubbleClickable { onToggleSimDriving() }
                         .padding(vertical = 8.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(if (simDriving) "停止模拟" else "试驾模拟", color = if (simDriving) accent else textPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text(if (simDriving) "停止模拟" else "试驾模拟", color = if (simDriving) Color.White else textPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }

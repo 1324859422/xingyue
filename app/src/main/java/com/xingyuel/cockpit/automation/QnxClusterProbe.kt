@@ -63,19 +63,8 @@ object QnxClusterProbe {
         _state.value = cur.copy(logs = (cur.logs + entry).takeLast(120))
     }
 
-    private fun resolveBackupDir(context: Context): File {
-        val publicDir = runCatching {
-            val dl = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-            val dir = File(dl, "binz_qnx_backup")
-            if (!dir.exists()) dir.mkdirs()
-            if (dir.exists() && dir.canWrite()) dir else null
-        }.getOrNull()
-        if (publicDir != null) return publicDir
-
-        val appDir = File(context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir, "binz_qnx_backup")
-        if (!appDir.exists()) appDir.mkdirs()
-        return appDir
-    }
+    private fun resolveBackupDir(context: Context): File =
+        com.xingyuel.cockpit.storage.BinzStorage.qnxBackupDir(context)
 
     private fun collectLocalInterfaces(): List<String> {
         val list = mutableListOf<String>()
@@ -265,7 +254,7 @@ object QnxClusterProbe {
     }
 
     /**
-     * 第二步：纯只读拉取原厂 .kzb 文件备份到车机 Download/binz_qnx_backup/files/
+     * 第二步：纯只读拉取原厂 .kzb 文件备份到车机 binzxy/抓取数据/qnx_backup/files/
      */
     fun backupKzbFilesReadOnly(context: Context) {
         if (_state.value.busy) return

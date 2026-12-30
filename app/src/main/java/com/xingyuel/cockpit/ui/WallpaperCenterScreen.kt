@@ -355,12 +355,14 @@ fun WallpaperCenterScreen(
             ) {
                 Column(
                     modifier = Modifier
-                        .fillMaxWidth(if (isCompact) 0.94f else 0.70f)
-                        .widthIn(max = 680.dp)
+                        .fillMaxWidth(if (isCompact) 0.94f else 0.86f)
+                        .widthIn(max = 820.dp)
+                        .heightIn(max = if (isCompact) 620.dp else 440.dp)
                         .clip(RoundedCornerShape(22.dp))
                         .background(bgPanel)
                         .border(1.dp, border, RoundedCornerShape(22.dp))
                         .clickable(enabled = false) {}
+                        .verticalScroll(rememberScrollState())
                         .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -415,11 +417,9 @@ fun WallpaperCenterScreen(
                         }
                     }
 
-                    // 大图/视频预览
+                    val previewBox: @Composable (Modifier) -> Unit = { prevMod ->
                     Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(if (isCompact) 180.dp else 210.dp)
+                        modifier = prevMod
                             .clip(RoundedCornerShape(14.dp))
                             .background(Color.Black)
                             .border(1.dp, border, RoundedCornerShape(14.dp)),
@@ -468,6 +468,10 @@ fun WallpaperCenterScreen(
                         }
                     }
 
+                    }
+
+                    val buttonsBlock: @Composable (Modifier) -> Unit = { btnMod ->
+                    Column(modifier = btnMod, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     // 目标按钮行 1
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -568,6 +572,22 @@ fun WallpaperCenterScreen(
                             contentAlignment = Alignment.Center
                         ) {
                             Text("删除素材", color = Color(0xFFEF4444), fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    }
+                    }
+
+                    if (isCompact) {
+                        previewBox(Modifier.fillMaxWidth().height(180.dp))
+                        buttonsBlock(Modifier.fillMaxWidth())
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            previewBox(Modifier.weight(1.05f).height(220.dp))
+                            buttonsBlock(Modifier.weight(1.0f))
                         }
                     }
                 }

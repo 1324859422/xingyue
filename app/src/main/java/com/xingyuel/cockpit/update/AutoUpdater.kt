@@ -51,7 +51,7 @@ object AutoUpdater {
     }
 
     private fun updateDir(context: Context): File =
-        context.getExternalFilesDir(null) ?: context.cacheDir
+        com.xingyuel.cockpit.storage.BinzStorage.updateCacheDir(context)
 
     private fun versionedApkFile(context: Context, versionCode: Int): File =
         File(updateDir(context), "Binz-update-v${versionCode}.apk")

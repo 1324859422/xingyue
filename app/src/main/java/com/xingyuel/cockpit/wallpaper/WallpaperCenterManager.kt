@@ -120,14 +120,19 @@ object WallpaperStore {
     private val mediaExts = setOf("jpg", "jpeg", "png", "webp", "mp4", "webm", "mkv", "mov")
 
     fun libraryDir(ctx: Context): File =
-        File(ctx.applicationContext.filesDir, "wallpaper_library").apply { mkdirs() }
+        com.xingyuel.cockpit.storage.BinzStorage.wallpaperLibraryDir(ctx.applicationContext)
 
     fun listLibraryMedia(ctx: Context): List<File> {
-        val lib = libraryDir(ctx)
-        val libFiles = lib.listFiles { f ->
-            f.isFile && f.length() > 0L && f.extension.lowercase(Locale.US) in mediaExts
-        }?.toList().orEmpty()
-        return libFiles.sortedByDescending { it.lastModified() }
+        val dirs = listOf(
+            libraryDir(ctx),
+            File(ctx.applicationContext.filesDir, "wallpaper_library")
+        ).distinctBy { it.absolutePath }
+        val libFiles = dirs.flatMap { dir ->
+            dir.listFiles { f ->
+                f.isFile && f.length() > 0L && f.extension.lowercase(Locale.US) in mediaExts
+            }?.toList().orEmpty()
+        }
+        return libFiles.distinctBy { it.absolutePath }.sortedByDescending { it.lastModified() }
     }
 
     private fun resolveExt(ctx: Context, uri: Uri): String {
@@ -202,7 +207,7 @@ object WallpaperStore {
                 ?: pathExt.takeIf { it.length in 2..4 }
                 ?: "jpg"
         }
-        val dir = File(ctx.applicationContext.filesDir, "wallpapers").apply { mkdirs() }
+        val dir = com.xingyuel.cockpit.storage.BinzStorage.wallpaperDir(ctx.applicationContext)
         // 清理该槽位旧文件
         dir.listFiles { f -> f.name.startsWith("${slot}_") }?.forEach { runCatching { it.delete() } }
         val dst = File(dir, "${slot}_${System.currentTimeMillis()}.$ext")

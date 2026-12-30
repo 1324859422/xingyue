@@ -417,7 +417,7 @@ object CarApiProbe {
 
     fun saveFullReport(context: Context, reportText: String): String {
         val dirs = listOfNotNull(
-            File("/sdcard/XingyueL"),
+            com.xingyuel.cockpit.storage.BinzStorage.captureDir(context),
             runCatching { context.getExternalFilesDir(null) }.getOrNull(),
             context.filesDir
         )

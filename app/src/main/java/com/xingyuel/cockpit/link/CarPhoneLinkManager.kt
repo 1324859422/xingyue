@@ -249,20 +249,8 @@ object CarPhoneLinkManager {
         }
     }
 
-    fun getInboxDir(context: Context): File {
-        // 优先存到公共下载目录 Download/Binz传输，方便在系统文件管理器和相册里直接找到
-        val pubDir = runCatching {
-            val dl = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-            val d = File(dl, "Binz传输")
-            if (d.exists() || d.mkdirs()) {
-                if (d.canWrite()) d else null
-            } else null
-        }.getOrNull()
-        if (pubDir != null) return pubDir
-        val dir = File(context.getExternalFilesDir(null) ?: context.filesDir, "transfer_inbox")
-        if (!dir.exists()) dir.mkdirs()
-        return dir
-    }
+    fun getInboxDir(context: Context): File =
+        com.xingyuel.cockpit.storage.BinzStorage.transferDir(context)
 
     private fun getAllLocalIps(): Set<String> {
         val set = mutableSetOf("127.0.0.1")

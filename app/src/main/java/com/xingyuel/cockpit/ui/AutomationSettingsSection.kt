@@ -531,7 +531,7 @@ fun QnxBackupToolsSection(
                 )
             }
             Text(
-                text = "使用步骤：先点「1. 只读扫描目录」探测 21 款仪表资源路径；若显示发现 .kzb 文件，再点「2. 一键只读备份」原样拷出到车机 Download/binz_qnx_backup/。",
+                text = "使用步骤：先点「1. 只读扫描目录」探测 21 款仪表资源路径；若显示发现 .kzb 文件，再点「2. 一键只读备份」原样拷出到车机 binzxy/抓取数据/qnx_backup/。",
                 color = textSecondary,
                 fontSize = 10.5.sp,
                 lineHeight = 15.sp

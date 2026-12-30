@@ -154,7 +154,7 @@ object ClusterSkinCatalog {
 
     fun saveImportedSkin(context: Context, uri: Uri, title: String, style: ClusterLayoutStyle): ClusterSkin? {
         return runCatching {
-            val dir = File(context.filesDir, "custom_themes").apply { mkdirs() }
+            val dir = com.xingyuel.cockpit.storage.BinzStorage.clusterDir(context)
             val id = "custom_${System.currentTimeMillis()}"
             val outFile = File(dir, "$id.jpg")
             context.contentResolver.openInputStream(uri)?.use { inp ->
