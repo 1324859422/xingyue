@@ -923,7 +923,7 @@ private fun CockpitApp(
     }
 
     val defaultControlOrder = remember {
-        listOf("trunk", "driver_mem", "wiper")
+        listOf("trunk", "wiper")
     }
     var controlCardOrder by remember {
         val raw = prefs.getString("control_card_order", null)

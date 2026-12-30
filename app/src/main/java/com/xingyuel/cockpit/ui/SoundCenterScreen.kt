@@ -324,6 +324,15 @@ fun SoundCenterScreen(
                     }
                 }
 
+                // V15.94 红绿灯语音播报（从车控页迁入语音播报中心）
+                TrafficLightVoiceCard(
+                    bgCard = bgCard,
+                    border = border,
+                    textPrimary = textPrimary,
+                    textSecondary = textSecondary,
+                    accent = accent
+                )
+
                 // 全局按键点击音效选择条（即点即试听）
                 Row(
                     modifier = Modifier

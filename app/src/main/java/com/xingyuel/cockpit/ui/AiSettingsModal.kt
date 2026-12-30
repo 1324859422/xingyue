@@ -537,14 +537,15 @@ private fun SwipeableProfileItem(
             .clip(RoundedCornerShape(11.dp))
             .background(Color(0xFF172638))
     ) {
-        // 底层「修改 / 删除」按钮
-        Row(
-            modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .width(actionWidthDp)
-                .fillMaxHeight(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+        // 底层「修改 / 删除」按钮（仅滑开时渲染，彻底杜绝透底重叠文字）
+        if (offsetX < -2f) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .width(actionWidthDp)
+                    .fillMaxHeight(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -558,18 +559,19 @@ private fun SwipeableProfileItem(
             ) {
                 Text("修改", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
             }
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(48.dp)
-                    .background(Color(0xFFDC2626))
-                    .clickable {
-                        targetOffset = 0f
-                        onDelete()
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                Text("删除", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .background(Color(0xFFDC2626))
+                        .clickable {
+                            targetOffset = 0f
+                            onDelete()
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("删除", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
             }
         }
 
@@ -590,7 +592,7 @@ private fun SwipeableProfileItem(
                     )
                 }
                 .clip(RoundedCornerShape(11.dp))
-                .background(if (isActive) accent.copy(alpha = 0.16f) else bgPanel)
+                .background(if (isActive) Color(0xFF10304F) else bgPanel.copy(alpha = 1f))
                 .border(1.dp, if (isActive) accent else border, RoundedCornerShape(11.dp))
                 .clickable {
                     if (targetOffset < -10f) targetOffset = 0f else onSelect()
