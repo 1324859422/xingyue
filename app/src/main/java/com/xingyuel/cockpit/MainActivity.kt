@@ -535,10 +535,18 @@ class MainActivity : ComponentActivity() {
         stopClusterCast()
         val display = listDisplays().firstOrNull { it.displayId == displayId } ?: return false
         if (displayId == 1 || displayId == 2) {
-            // V15.41.0 更新重装或异常中断后车机 DIM 可能卡在旧投射态导致发黑，先强制归 0 复位再激活
-            runCatching { GeelyDimProjection.setProjection(false, this, 0) }
-            runCatching { Thread.sleep(260L) }
-            dimSwitchActive = GeelyDimProjection.setProjection(true, this, GeelyDimProjection.currentMode)
+            // V15.54 异步复位并激活 DIM，避免在主线程 sleep 260ms 造成按钮卡顿
+            val targetMode = GeelyDimProjection.currentMode
+            dimSwitchActive = true
+            Thread {
+                runCatching { GeelyDimProjection.setProjection(false, applicationContext, 0) }
+                runCatching { Thread.sleep(160L) }
+                val ok = GeelyDimProjection.setProjection(true, applicationContext, targetMode)
+                dimSwitchActive = ok
+                if (!ok) {
+                    runOnUiThread { showQuickToast("DIM 未开启，请检查模式") }
+                }
+            }.start()
         }
         val pres = ClusterPresentation.createAndShow(this, display, skin, snapshot) {
             runOnUiThread {
@@ -594,9 +602,12 @@ class MainActivity : ComponentActivity() {
         runCatching { clusterPresentation?.dismiss() }
         clusterPresentation = null
         ClusterOverlayConfig.activePresentation = null
-        // V14.6.1 无论之前是否记录过 dimSwitchActive，退出投射时强制向 DIM 发送 0，彻底避免仪表盘发黑卡住
+        // V15.54 异步发送 DIM 复位 0，避免退出投射时阻塞主线程 UI
         if (dimSwitchActive || GeelyDimProjection.isAvailable()) {
-            GeelyDimProjection.setProjection(false, this, 0)
+            val appCtx = applicationContext
+            Thread {
+                runCatching { GeelyDimProjection.setProjection(false, appCtx, 0) }
+            }.start()
         }
         dimSwitchActive = false
         isDimActiveForCrash = false
@@ -726,6 +737,8 @@ private fun CockpitApp(
     var updateTotalBytes by remember { mutableStateOf(0L) }
     var updateJob by remember { mutableStateOf<Job?>(null) }
     var updateStatusText by remember { mutableStateOf("") }
+    var updateDialogVisible by remember { mutableStateOf(true) }
+    var castToggleBusy by remember { mutableStateOf(false) }
     var permTick by remember { mutableStateOf(0) }
     var sensorProbeText by remember { mutableStateOf<String?>(null) }
     var unifiedProbeReport by remember { mutableStateOf<UnifiedProbeReport?>(null) }
@@ -1010,11 +1023,17 @@ private fun CockpitApp(
                 onToast(if (msg.isNotBlank()) msg else if (target) "已开启空调" else "已关闭空调")
             }
         }
+        FloatingBallActions.onOpenAiVoice = {
+            activeTab = CockpitTab.AI_ASSISTANT
+            aiVoiceTriggerToken++
+            CockpitBannerBus.show("已唤起 AI 语音助手")
+        }
         onDispose {
             FloatingBallActions.isCasting = null
             FloatingBallActions.onToggleCast = null
             FloatingBallActions.isHvacOn = null
             FloatingBallActions.onToggleHvac = null
+            FloatingBallActions.onOpenAiVoice = null
         }
     }
 
@@ -1116,6 +1135,7 @@ private fun CockpitApp(
                 .onSuccess { info ->
                     if (info != null) {
                         availableUpdate = info
+                        updateDialogVisible = true
                         updateProgress = 0
                         updateStatusText = "发现新版本 V${info.versionName}，点击即可自动下载安装"
                     } else {
@@ -1858,6 +1878,63 @@ private fun CockpitApp(
                             Text("投屏 #$selectedDisplayId", color = ui.accent, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
+                    availableUpdate?.let { capUpd ->
+                        val capReady = !updateBusy && (updateProgress >= 100 || AutoUpdater.findCachedApk(context, capUpd.versionCode) != null)
+                        val capShow = updateBusy || !updateDialogVisible || capReady
+                        if (capShow) {
+                            val capColor = if (capReady) v8Palette.green else ui.accent
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(if (capReady) v8Palette.greenSoft else ui.accentSoft)
+                                    .border(1.dp, capColor.copy(alpha = 0.5f), RoundedCornerShape(50))
+                                    .bubbleClickable { updateDialogVisible = true }
+                                    .padding(horizontal = 9.dp, vertical = 3.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(capColor)
+                                    )
+                                    Text(
+                                        text = when {
+                                            capReady -> "安装更新 V${capUpd.versionName}"
+                                            updateBusy -> "更新中 ${updateProgress}%"
+                                            else -> "新版本 V${capUpd.versionName}"
+                                        },
+                                        color = capColor,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                    if (updateBusy) {
+                                        Box(
+                                            modifier = Modifier
+                                                .width(34.dp)
+                                                .height(4.dp)
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .background(ui.bgPanel)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth((updateProgress / 100f).coerceIn(0.06f, 1f))
+                                                    .fillMaxHeight()
+                                                    .clip(RoundedCornerShape(999.dp))
+                                                    .background(capColor)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(clock, color = ui.textSecondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
@@ -2439,13 +2516,22 @@ private fun CockpitApp(
                                 onDiagnoseDim = { _ -> launchUnifiedProbe(0) },
                                 casting = casting,
                                 onToggleCast = {
+                                    if (castToggleBusy) return@ClusterCastScreen
+                                    castToggleBusy = true
                                     if (casting) {
-                                        onStopCast()
                                         casting = false
-                                        CockpitBannerBus.show("已关闭仪表投射，正在恢复原厂仪表")
+                                        CockpitBannerBus.show("正在关闭仪表投射，恢复原厂仪表...")
+                                        scope.launch {
+                                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                                runCatching { onStopCast() }
+                                            }
+                                            castToggleBusy = false
+                                        }
                                     } else {
+                                        CockpitBannerBus.show("正在向 #${selectedDisplayId} 开启「${activeSkin.title}」...")
                                         val ok = onStartCast(selectedDisplayId, activeSkin, snapshot)
                                         casting = ok
+                                        castToggleBusy = false
                                         if (ok) {
                                             CockpitBannerBus.show("已向 #${selectedDisplayId} 屏幕开启「${activeSkin.title}」投射")
                                         }
@@ -2657,10 +2743,57 @@ private fun CockpitApp(
                                             }
                                             "OPEN_TAB" -> {
                                                 when (arg) {
-                                                    "ADB" -> { activeTab = CockpitTab.ADB; executed.add("已打开 ADB 终端") }
+                                                    "HOME" -> { activeTab = CockpitTab.HOME; executed.add("已打开首页看板") }
+                                                    "LIVE", "OVERVIEW" -> { activeTab = CockpitTab.OVERVIEW; executed.add("已打开实时监控") }
+                                                    "CLUSTER" -> { activeTab = CockpitTab.CLUSTER; executed.add("已打开仪表投射") }
                                                     "WALLPAPER" -> { activeTab = CockpitTab.WALLPAPER; executed.add("已打开壁纸屏保中心") }
+                                                    "CHARTS" -> { activeTab = CockpitTab.CHARTS; executed.add("已打开数据曲线") }
+                                                    "CONTROL" -> { activeTab = CockpitTab.CONTROL; executed.add("已打开车控开关") }
+                                                    "SOUND" -> { activeTab = CockpitTab.SOUND; executed.add("已打开音效提示") }
+                                                    "AI", "AI_ASSISTANT" -> { activeTab = CockpitTab.AI_ASSISTANT; executed.add("已打开 AI 助手") }
+                                                    "PROFILE" -> { activeTab = CockpitTab.PROFILE; executed.add("已打开爱车档案") }
+                                                    "ADB" -> { activeTab = CockpitTab.ADB; executed.add("已打开 ADB 终端") }
+                                                    "TOOLS", "SETTINGS" -> { activeTab = CockpitTab.TOOLS; executed.add("已打开系统设置") }
                                                     else -> Unit
                                                 }
+                                            }
+                                            "APP_THEME" -> {
+                                                val nextDark = when (arg) {
+                                                    "LIGHT", "DAY", "WHITE" -> false
+                                                    "NIGHT", "DARK" -> true
+                                                    "TOGGLE" -> !darkMode
+                                                    else -> {
+                                                        val hr = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+                                                        hr < 6 || hr >= 18
+                                                    }
+                                                }
+                                                darkMode = nextDark
+                                                prefs.edit().putBoolean("dark_mode", nextDark).apply()
+                                                executed.add(if (nextDark) "已切换为夜间模式" else "已切换为日间模式")
+                                            }
+                                            "DIM_MODE" -> {
+                                                val m = rawArg.toIntOrNull()?.coerceIn(1, 4) ?: 1
+                                                GeelyDimProjection.currentMode = m
+                                                if (casting) {
+                                                    scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                                        runCatching { GeelyDimProjection.setProjection(true, context, m) }
+                                                    }
+                                                }
+                                                executed.add("已切换 DIM 模式为 $m")
+                                            }
+                                            "SCREENSAVER" -> {
+                                                activeTab = CockpitTab.WALLPAPER
+                                                executed.add("已进入壁纸屏保中心")
+                                            }
+                                            "CLEAN_MEMORY" -> {
+                                                val beforeMb = ((Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory()) / (1024L * 1024L))
+                                                runCatching { System.gc() }
+                                                val afterMb = ((Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory()) / (1024L * 1024L))
+                                                executed.add("已清理缓存（约释放 ${(beforeMb - afterMb).coerceAtLeast(0L)} MB）")
+                                            }
+                                            "CHECK_UPDATE" -> {
+                                                triggerCheckUpdate()
+                                                executed.add("已开始检查更新")
                                             }
                                             "PASSENGER_SCREEN" -> {
                                                 val on = arg == "ON" || arg == "1"
@@ -3483,39 +3616,48 @@ private fun CockpitApp(
                 }
             }
 
-            AutoUpdateOverlay(
-                upd = upd,
-                localVer = AutoUpdater.localVersionName(context),
-                updateStatusText = updateStatusText,
-                updateBusy = updateBusy,
-                updateProgress = updateProgress,
-                downloadedBytes = updateDownloadedBytes,
-                totalBytes = updateTotalBytes,
-                adbConnected = adbConnected,
-                hasCachedApk = cachedApkFile != null,
-                palette = v8Palette,
-                onDismiss = {
-                    if (updateBusy) {
-                        updateJob?.cancel()
-                        updateJob = null
-                        AutoUpdater.abortActiveDownload(context)
-                        updateBusy = false
-                        updateProgress = 0
-                        updateDownloadedBytes = 0L
-                        updateTotalBytes = 0L
-                        updateStatusText = "已取消下载"
-                        onToast("已取消更新下载")
-                    } else {
-                        availableUpdate = null
+            if (updateDialogVisible) {
+                AutoUpdateOverlay(
+                    upd = upd,
+                    localVer = AutoUpdater.localVersionName(context),
+                    updateStatusText = updateStatusText,
+                    updateBusy = updateBusy,
+                    updateProgress = updateProgress,
+                    downloadedBytes = updateDownloadedBytes,
+                    totalBytes = updateTotalBytes,
+                    adbConnected = adbConnected,
+                    hasCachedApk = cachedApkFile != null,
+                    palette = v8Palette,
+                    onCollapse = { updateDialogVisible = false },
+                    onDismiss = {
+                        if (updateBusy) {
+                            updateJob?.cancel()
+                            updateJob = null
+                            AutoUpdater.abortActiveDownload(context)
+                            updateBusy = false
+                            updateProgress = 0
+                            updateDownloadedBytes = 0L
+                            updateTotalBytes = 0L
+                            updateStatusText = "已取消下载"
+                            updateDialogVisible = false
+                            onToast("已取消更新下载")
+                        } else {
+                            availableUpdate = null
+                            updateDialogVisible = true
+                        }
+                    },
+                    onStartUpdate = {
+                        launchInstallOrDownload(forceRedownload = false)
+                        updateDialogVisible = false
+                    },
+                    onRedownload = {
+                        AutoUpdater.clearCachedApk(context, upd.versionCode)
+                        cachedApkTick++
+                        launchInstallOrDownload(forceRedownload = true)
+                        updateDialogVisible = false
                     }
-                },
-                onStartUpdate = { launchInstallOrDownload(forceRedownload = false) },
-                onRedownload = {
-                    AutoUpdater.clearCachedApk(context, upd.versionCode)
-                    cachedApkTick++
-                    launchInstallOrDownload(forceRedownload = true)
-                }
-            )
+                )
+            }
         }
 
         }
@@ -3535,8 +3677,8 @@ private fun CockpitApp(
         ) {
             Column(
                 modifier = Modifier
-                    .fillMaxWidth(0.92f)
-                    .fillMaxHeight(0.86f)
+                    .fillMaxWidth(0.95f)
+                    .fillMaxHeight(0.90f)
                     .clip(RoundedCornerShape(22.dp))
                     .background(ui.bgMain)
                     .border(1.2.dp, ui.border, RoundedCornerShape(22.dp))
@@ -3619,6 +3761,11 @@ private fun CockpitApp(
                 previewSkin = null
                 showSkinPickerOverlay = false
                 editingClusterSkin = skin
+            },
+            onResetSkin = {
+                com.xingyuel.cockpit.ui.CustomClusterLayoutStore.resetForSkin(context, skin)
+                clusterLayoutTick++
+                CockpitBannerBus.show("已恢复「${skin.title}」默认模块布局")
             },
             onApply = {
                 activeSkin = skin
@@ -4617,7 +4764,7 @@ private fun ControlScreen(
                 return@LaunchedEffect
             }
             while (true) {
-                if (System.currentTimeMillis() - lastLocalHvacOpMs > 2200L) {
+                if (System.currentTimeMillis() - lastLocalHvacOpMs > 1500L) {
                     val st = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                         onBridge.readHvacLiveState()
                     }
@@ -4634,7 +4781,7 @@ private fun ControlScreen(
                     if (nextSnap != snapshot) onUpdate(nextSnap)
                     hvacHint = "实时同步 · 车内 ${snapshot.indoorTempC?.let { String.format("%.1f°C", it) } ?: "--"} · 车外 ${snapshot.ambientTempC?.let { String.format("%.1f°C", it) } ?: "--"}"
                 }
-                kotlinx.coroutines.delay(2000L)
+                kotlinx.coroutines.delay(1500L)
             }
         }
 
@@ -7099,6 +7246,7 @@ private fun ThemePreviewDialog(
     ui: UiPalette,
     onDismiss: () -> Unit,
     onEditSkin: () -> Unit = {},
+    onResetSkin: (() -> Unit)? = null,
     onApply: () -> Unit,
     onDelete: (() -> Unit)? = null
 ) {
@@ -7142,6 +7290,11 @@ private fun ThemePreviewDialog(
                     }
                     OutlinedButton(onClick = onDismiss, shape = RoundedCornerShape(50), contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) {
                         Text("取消", color = ui.textPrimary, fontSize = 11.5.sp, maxLines = 1, softWrap = false)
+                    }
+                    if (onResetSkin != null) {
+                        OutlinedButton(onClick = onResetSkin, shape = RoundedCornerShape(50), contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) {
+                            Text("恢复默认", color = ui.textSecondary, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                        }
                     }
                     OutlinedButton(onClick = onEditSkin, shape = RoundedCornerShape(50), contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) {
                         Text("编辑模块", color = ui.accent, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
@@ -7376,40 +7529,7 @@ private fun ClusterCastScreen(
                     ) {
                         Text("更换表盘", color = Color.White, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                     }
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(ui.accentSoft)
-                            .border(1.dp, ui.accent.copy(alpha = 0.55f), RoundedCornerShape(999.dp))
-                            .bubbleClickable { onOpenEditor() }
-                            .padding(horizontal = 10.dp, vertical = 4.dp)
-                    ) {
-                        Text("编辑模块", color = ui.accent, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
-                    }
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(ui.bgCard)
-                            .border(1.dp, ui.border, RoundedCornerShape(999.dp))
-                            .bubbleClickable {
-                                com.xingyuel.cockpit.ui.CustomClusterLayoutStore.resetForSkin(dimCtx, activeSkin)
-                                onToggleGridRefresh()
-                                CockpitBannerBus.show("已恢复「${activeSkin.title}」默认模块布局")
-                            }
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
-                    ) {
-                        Text("恢复默认", color = ui.textSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
-                    }
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(ui.bgCard)
-                            .border(1.dp, ui.border, RoundedCornerShape(999.dp))
-                            .bubbleClickable { swapCastPanels() }
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
-                    ) {
-                        Text(if (isCompact) "⇅ 互换" else "⇄ 互换", color = ui.textSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                    }
+                    // V15.54 精简顶栏：编辑模块与恢复默认移入更换表盘预览弹窗，左右互换保留长按标题栏
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
@@ -7521,7 +7641,6 @@ private fun ClusterCastScreen(
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
                     listOf(
-                        Triple("探测", false, { onDiagnoseDim { res -> diagText = res } }),
                         Triple(if (gridEnabled) "关网格" else "网格", gridEnabled, {
                             gridEnabled = !gridEnabled
                             ClusterOverlayConfig.showCalibrationGrid = gridEnabled
@@ -7779,51 +7898,74 @@ private fun ClusterCastScreen(
             }
         }
     }
-    // V15.53 悬浮 DIM 模式挡位条（不挤占原 UI 布局，居中偏下弹出，选完或 3.5 秒自动消失）
+    // V15.54 优化悬浮 DIM 投射模式条：加宽居中、半透明遮罩防贴边错位、异步切档防卡顿
     if (expandedCastMenu == "dim") {
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.28f))
                 .noRippleClickable { expandedCastMenu = null },
             contentAlignment = Alignment.BottomCenter
         ) {
-            Row(
+            Column(
                 modifier = Modifier
-                    .padding(bottom = 26.dp, start = 16.dp, end = 16.dp)
-                    .widthIn(min = 240.dp, max = 380.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(ui.bgPanel.copy(alpha = 0.96f))
-                    .border(1.4.dp, ui.accent.copy(alpha = 0.65f), RoundedCornerShape(16.dp))
+                    .padding(bottom = 34.dp, start = 20.dp, end = 20.dp)
+                    .widthIn(min = 320.dp, max = 480.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(ui.bgPanel.copy(alpha = 0.98f))
+                    .border(1.4.dp, ui.accent.copy(alpha = 0.55f), RoundedCornerShape(20.dp))
                     .clickable(enabled = false) {}
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Text("DIM", color = ui.textSecondary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
-                listOf(1, 2, 3, 4).forEach { m ->
-                    val sel = dimMode == m
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(34.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (sel) ui.accent else ui.bgCard)
-                            .border(1.dp, if (sel) ui.accent else ui.border, RoundedCornerShape(10.dp))
-                            .bubbleClickable {
-                                dimMode = m
-                                GeelyDimProjection.currentMode = m
-                                if (casting) {
-                                    GeelyDimProjection.setProjection(true, dimCtx, m)
-                                    liveNaviMode = GeelyDimProjection.getStatusInt()
-                                    CockpitBannerBus.show("已切换至 DIM 模式 $m")
-                                } else {
-                                    CockpitBannerBus.show("已预设 DIM 模式 $m（开启投射时生效）", CockpitBannerTone.INFO)
-                                }
-                                expandedCastMenu = null
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text("$m", color = if (sel) Color.White else ui.textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.ExtraBold)
+                Text(
+                    "选择 DIM 投射模式",
+                    color = ui.textPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    listOf(1, 2, 3, 4).forEach { m ->
+                        val sel = dimMode == m
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(44.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (sel) ui.accent else ui.bgCard)
+                                .border(1.dp, if (sel) ui.accent else ui.border, RoundedCornerShape(12.dp))
+                                .bubbleClickable {
+                                    dimMode = m
+                                    GeelyDimProjection.currentMode = m
+                                    expandedCastMenu = null
+                                    if (casting) {
+                                        CockpitBannerBus.show("已切换至 DIM 模式 $m")
+                                        val appCtx = dimCtx.applicationContext
+                                        Thread {
+                                            runCatching { GeelyDimProjection.setProjection(true, appCtx, m) }
+                                            val st = runCatching { GeelyDimProjection.getStatusInt() }.getOrDefault(-1)
+                                            android.os.Handler(android.os.Looper.getMainLooper()).post { liveNaviMode = st }
+                                        }.start()
+                                    } else {
+                                        CockpitBannerBus.show("已预设 DIM 模式 $m（开启投射时生效）", CockpitBannerTone.INFO)
+                                    }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                "模式 $m",
+                                color = if (sel) Color.White else ui.textPrimary,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
                     }
                 }
             }
@@ -8292,6 +8434,7 @@ private fun AutoUpdateOverlay(
     adbConnected: Boolean,
     hasCachedApk: Boolean = false,
     palette: CockpitPalette,
+    onCollapse: () -> Unit = {},
     onDismiss: () -> Unit,
     onStartUpdate: () -> Unit,
     onRedownload: () -> Unit = {}
@@ -8300,7 +8443,7 @@ private fun AutoUpdateOverlay(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.56f))
-            .noRippleClickable { if (!updateBusy) onDismiss() },
+            .noRippleClickable { onCollapse() },
         contentAlignment = Alignment.Center
     ) {
         Column(

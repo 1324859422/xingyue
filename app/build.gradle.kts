@@ -11,8 +11,8 @@ android {
         applicationId = "com.xingyuel.cockpit"
         minSdk = 28
         targetSdk = 36
-        versionCode = 151
-        versionName = "15.53"
+        versionCode = 152
+        versionName = "15.54"
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }

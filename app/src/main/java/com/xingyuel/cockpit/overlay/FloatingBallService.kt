@@ -32,6 +32,7 @@ object FloatingBallActions {
     @Volatile var isCasting: (() -> Boolean)? = null
     @Volatile var onToggleHvac: (() -> Unit)? = null
     @Volatile var isHvacOn: (() -> Boolean?)? = null
+    @Volatile var onOpenAiVoice: (() -> Unit)? = null
 }
 
 /**
@@ -251,7 +252,13 @@ class FloatingBallService : Service() {
         }
 
         // 第一排：回小助手 / 仪表投射 / 空调开关
-        addBtn(row1, "⌂", "回小助手") { openMainActivity() }
+        addBtn(row1, "🎤", "AI语音", active = true) {
+            val aiCb = FloatingBallActions.onOpenAiVoice
+            openMainActivity()
+            if (aiCb != null) {
+                aiCb.invoke()
+            }
+        }
         addBtn(row1, "▣", if (isCastingNow) "停止投射" else "仪表投射", active = isCastingNow) {
             val cb = FloatingBallActions.onToggleCast
             if (cb != null) {

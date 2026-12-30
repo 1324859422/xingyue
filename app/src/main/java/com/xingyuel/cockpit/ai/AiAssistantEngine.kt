@@ -435,6 +435,9 @@ object AiConfigStore {
 
 object AiAssistantClient {
     private val CMD_REGEX = Regex("\\[\\[CMD:([^\\]]+)\\]\\]")
+    private val SEED_TOOL_REGEX = Regex("<seed:tool_call>[\\s\\S]*?</seed:tool_call>", RegexOption.IGNORE_CASE)
+    private val SEED_FUNC_NAME_REGEX = Regex("name=\"(?:CMD:)?([^\"]+)\"", RegexOption.IGNORE_CASE)
+    private val STRAY_XML_REGEX = Regex("</?(?:seed:tool_call|function|parameter)[^>]*>", RegexOption.IGNORE_CASE)
 
     suspend fun sendChat(
         config: AiConfig,
@@ -527,7 +530,17 @@ object AiAssistantClient {
             }
 
             val cmds = if (config.carControlEnabled) {
-                CMD_REGEX.findAll(rawContent).map { it.groupValues[1].trim() }.toList()
+                val list = mutableListOf<String>()
+                CMD_REGEX.findAll(rawContent).forEach { list.add(it.groupValues[1].trim()) }
+                // V15.54 兼容豆包 Seed-2.2 原生 XML <seed:tool_call><function name="CMD:...">
+                SEED_TOOL_REGEX.findAll(rawContent).forEach { m ->
+                    val inner = m.value
+                    SEED_FUNC_NAME_REGEX.findAll(inner).forEach { fm ->
+                        val fnCmd = fm.groupValues[1].substringBefore("</").trim()
+                        if (fnCmd.isNotBlank() && !list.contains(fnCmd)) list.add(fnCmd)
+                    }
+                }
+                list
             } else {
                 emptyList()
             }
@@ -536,7 +549,12 @@ object AiAssistantClient {
             val compTok = usageObj?.optInt("completion_tokens", 0) ?: 0
             val totalTok = usageObj?.optInt("total_tokens", promptTok + compTok) ?: (promptTok + compTok)
             val cachedTok = usageObj?.optJSONObject("prompt_tokens_details")?.optInt("cached_tokens", 0) ?: 0
-            val cleanText = CMD_REGEX.replace(rawContent, "").trim().ifBlank { "好的，已为你执行。" }
+            val cleanText = rawContent
+                .let { CMD_REGEX.replace(it, "") }
+                .let { SEED_TOOL_REGEX.replace(it, "") }
+                .let { STRAY_XML_REGEX.replace(it, "") }
+                .trim()
+                .ifBlank { "好的，已为你执行。" }
             AiReply(
                 displayText = cleanText,
                 commands = cmds,
@@ -617,7 +635,14 @@ object AiAssistantClient {
                   * 检测 DIM 仪表投射通道、屏幕列表与原厂包名(com.geely.screensaver/com.geely.map)：[[CMD:TEST_DIM]]
                   * 保存新验证的接口/包名/端口结论到经验本（格式 名称|OK或FAIL或INFO|结论）：[[CMD:SAVE_NOTE:名称|OK|具体结论]]
                   * 读取全部已保存经验本：[[CMD:READ_NOTES]]
-                - 打开壁纸屏保/ADB终端页面：[[CMD:OPEN_TAB:WALLPAPER]] / [[CMD:OPEN_TAB:ADB]]
+                - 控制本软件自身（可直接执行，不要用 ADB 去查）：
+                  * 切换日间/夜间/自动主题：[[CMD:APP_THEME:LIGHT]] / [[CMD:APP_THEME:NIGHT]] / [[CMD:APP_THEME:AUTO]]
+                  * 切换界面页面：[[CMD:OPEN_TAB:HOME|LIVE|CLUSTER|WALLPAPER|CHARTS|CONTROL|SOUND|AI|PROFILE|ADB]]
+                  * 切换 DIM 仪表挡位(1~4)：[[CMD:DIM_MODE:2]]
+                  * 立即开启自定义屏保：[[CMD:SCREENSAVER]]
+                  * 一键清理车机内存：[[CMD:CLEAN_MEMORY]]
+                  * 检查软件更新：[[CMD:CHECK_UPDATE]]
+                - 严格只使用 [[CMD:...]] 纯文本格式，禁止输出 <seed:tool_call> 或 XML 标签！
                 仅在用户确实发出控制请求时输出标签，闲聊或查车况不要输出标签。
                 """.trimIndent()
             )

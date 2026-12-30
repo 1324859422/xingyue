@@ -129,18 +129,17 @@ fun LiveMonitorScreen(
                         .weight(1f)
                         .clip(RoundedCornerShape(14.dp))
                         .background(bgCard)
-                        .border(1.dp, border, RoundedCornerShape(14.dp))
                         .bubbleClickable { onSelectDetail(MonitorDetailKind.SPEED) }
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                        .padding(horizontal = 11.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("实时车速", color = textSecondary, fontSize = 11.sp, fontWeight = FontWeight.Medium)
-                        Text("动态建模 ↗", color = accent, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
+                        Text("实时车速", color = textSecondary, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
+                        Text("建模 ↗", color = accent, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
                     }
                     Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("$spd", color = Color(0xFF1D4ED8), fontSize = 30.sp, fontWeight = FontWeight.ExtraBold)
-                        Text("km/h", color = textSecondary, fontSize = 11.5.sp, modifier = Modifier.padding(bottom = 5.dp))
+                        Text("$spd", color = Color(0xFF1D4ED8), fontSize = 27.sp, fontWeight = FontWeight.ExtraBold)
+                        Text("km/h", color = textSecondary, fontSize = 11.sp, modifier = Modifier.padding(bottom = 4.dp))
                     }
                     SegmentedSportBar(
                         fraction = (spd / 160f).coerceIn(0f, 1f),
@@ -148,7 +147,7 @@ fun LiveMonitorScreen(
                         activeEnd = Color(0xFF1D4ED8),
                         trackColor = bgPanel,
                         segments = 16,
-                        heightDp = 9
+                        heightDp = 7
                     )
                 }
 
@@ -157,18 +156,17 @@ fun LiveMonitorScreen(
                         .weight(1f)
                         .clip(RoundedCornerShape(14.dp))
                         .background(bgCard)
-                        .border(1.dp, border, RoundedCornerShape(14.dp))
                         .bubbleClickable { onSelectDetail(MonitorDetailKind.RPM) }
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                        .padding(horizontal = 11.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("发动机转速", color = textSecondary, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                        Text("发动机转速", color = textSecondary, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
                         Text("曲线 ↗", color = accent, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
                     }
                     Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("$rpm", color = Color(0xFF7C3AED), fontSize = 30.sp, fontWeight = FontWeight.ExtraBold)
-                        Text("RPM", color = textSecondary, fontSize = 11.5.sp, modifier = Modifier.padding(bottom = 5.dp))
+                        Text("$rpm", color = Color(0xFF7C3AED), fontSize = 27.sp, fontWeight = FontWeight.ExtraBold)
+                        Text("RPM", color = textSecondary, fontSize = 11.sp, modifier = Modifier.padding(bottom = 4.dp))
                     }
                     SegmentedSportBar(
                         fraction = (rpm / 6000f).coerceIn(0f, 1f),
@@ -176,56 +174,56 @@ fun LiveMonitorScreen(
                         activeEnd = Color(0xFF7C3AED),
                         trackColor = bgPanel,
                         segments = 16,
-                        heightDp = 9
+                        heightDp = 7
                     )
                 }
             }
 
-            // 油门 & 刹车运动分段式踏板深度仪表（点击展开踏板建模与曲线）
-            Column(
+            // 油门 & 刹车紧凑并排踏板深度仪表（V15.54 省出一整行纵向高度，确保 720p 一屏完整展示）
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(14.dp))
                     .background(bgCard)
-                    .border(1.dp, border, RoundedCornerShape(14.dp))
                     .bubbleClickable { onSelectDetail(MonitorDetailKind.PEDALS) }
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(9.dp)
+                    .padding(horizontal = 11.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 val accel = (snapshot.accelPercent ?: 0f).coerceIn(0f, 100f)
                 val brake = (snapshot.brakePercent ?: 0f).coerceIn(0f, 100f)
-                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(Color(0xFF059669)))
-                            Text("油门踏板开合度", color = textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(Color(0xFF059669)))
+                            Text("油门开合", color = textPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
                         }
-                        Text("${accel.toInt()}%", color = Color(0xFF059669), fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
+                        Text("${accel.toInt()}%", color = Color(0xFF059669), fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
                     }
                     SegmentedSportBar(
                         fraction = accel / 100f,
                         activeStart = Color(0xFF34D399),
                         activeEnd = Color(0xFF059669),
                         trackColor = bgPanel,
-                        segments = 22,
-                        heightDp = 12
+                        segments = 14,
+                        heightDp = 8
                     )
                 }
-                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(Color(0xFFDC2626)))
-                            Text("刹车踏板制动深度", color = textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(Color(0xFFDC2626)))
+                            Text("刹车深度", color = textPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
                         }
-                        Text("${brake.toInt()}%", color = Color(0xFFDC2626), fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
+                        Text("${brake.toInt()}%", color = Color(0xFFDC2626), fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
                     }
                     SegmentedSportBar(
                         fraction = brake / 100f,
                         activeStart = Color(0xFFF87171),
                         activeEnd = Color(0xFFDC2626),
                         trackColor = bgPanel,
-                        segments = 22,
-                        heightDp = 12
+                        segments = 14,
+                        heightDp = 8
                     )
                 }
             }
@@ -292,12 +290,12 @@ fun LiveMonitorScreen(
     val tpmsPanel: @Composable (Modifier) -> Unit = { panelMod ->
         Column(
             modifier = panelMod
-                .clip(RoundedCornerShape(18.dp))
+                .clip(RoundedCornerShape(16.dp))
                 .background(bgPanel)
-                .border(1.dp, border, RoundedCornerShape(18.dp))
+                .border(1.dp, border.copy(alpha = 0.65f), RoundedCornerShape(16.dp))
                 .bubbleClickable { onSelectDetail(MonitorDetailKind.TPMS) }
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp)
         ) {
             val hasRealTpms = snapshot.tpmsFlBar != null || snapshot.tpmsFrBar != null || snapshot.tpmsRlBar != null || snapshot.tpmsRrBar != null
             val tpmsBadgeText = when {
@@ -316,37 +314,54 @@ fun LiveMonitorScreen(
                 Text(tpmsBadgeText, color = tpmsBadgeColor, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
             }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                fun fmtTireBar(v: Float?, simDefault: Float): String {
-                    val eff = v ?: if (simDriving) simDefault else null
-                    return eff?.let { String.format(java.util.Locale.US, "%.2f", it) } ?: "--"
+                fun tireEffBar(v: Float?, simDefault: Float): Float? = v ?: if (simDriving) simDefault else null
+                fun tireStatusColor(bar: Float?): Color = when {
+                    bar == null -> textSecondary
+                    bar < 2.00f || bar > 2.80f -> Color(0xFFDC2626) // 严重低压/高压红警
+                    bar < 2.20f || bar > 2.60f -> Color(0xFFF59E0B) // 偏低/偏高橙提示
+                    else -> Color(0xFF059669)                        // 正常范围绿
+                }
+                fun tireStatusTag(bar: Float?): String = when {
+                    bar == null -> ""
+                    bar < 2.00f -> "低压"
+                    bar > 2.80f -> "高压"
+                    bar < 2.20f -> "偏低"
+                    bar > 2.60f -> "偏高"
+                    else -> "正常"
                 }
                 fun fmtTireTemp(t: Int?): String = t?.let { "${it}°C" } ?: if (simDriving) "12°C" else "--"
                 val tires = listOf(
-                    Triple("左前 FL", fmtTireBar(snapshot.tpmsFlBar, 2.43f), fmtTireTemp(snapshot.tpmsFlTempC)),
-                    Triple("右前 FR", fmtTireBar(snapshot.tpmsFrBar, 2.38f), fmtTireTemp(snapshot.tpmsFrTempC)),
-                    Triple("左后 RL", fmtTireBar(snapshot.tpmsRlBar, 2.36f), fmtTireTemp(snapshot.tpmsRlTempC)),
-                    Triple("右后 RR", fmtTireBar(snapshot.tpmsRrBar, 2.36f), fmtTireTemp(snapshot.tpmsRrTempC))
+                    Triple("左前 FL", tireEffBar(snapshot.tpmsFlBar, 2.43f), fmtTireTemp(snapshot.tpmsFlTempC)),
+                    Triple("右前 FR", tireEffBar(snapshot.tpmsFrBar, 2.38f), fmtTireTemp(snapshot.tpmsFrTempC)),
+                    Triple("左后 RL", tireEffBar(snapshot.tpmsRlBar, 2.36f), fmtTireTemp(snapshot.tpmsRlTempC)),
+                    Triple("右后 RR", tireEffBar(snapshot.tpmsRrBar, 2.36f), fmtTireTemp(snapshot.tpmsRrTempC))
                 )
-                val pCol = when {
-                    snapshot.tpmsIsLive -> Color(0xFF059669)
-                    hasRealTpms -> Color(0xFFF59E0B)
-                    simDriving -> Color(0xFF10B981)
-                    else -> textSecondary
-                }
-                tires.forEach { (wName, wBar, wTemp) ->
+                tires.forEach { (wName, wVal, wTemp) ->
+                    val wBar = wVal?.let { String.format(java.util.Locale.US, "%.2f", it) } ?: "--"
+                    val tCol = tireStatusColor(wVal)
+                    val tTag = tireStatusTag(wVal)
                     Column(
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(13.dp))
-                            .background(bgCard)
-                            .border(1.dp, border, RoundedCornerShape(13.dp))
-                            .padding(vertical = 12.dp, horizontal = 4.dp),
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (wVal != null) tCol.copy(alpha = 0.08f) else bgCard)
+                            .border(1.dp, if (wVal != null) tCol.copy(alpha = 0.35f) else border, RoundedCornerShape(12.dp))
+                            .padding(vertical = 8.dp, horizontal = 4.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        Text(wName, color = textSecondary, fontSize = 10.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-                        Text(wBar, color = pCol, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
-                        Text(if (wBar == "--") wTemp else "bar · $wTemp", color = textSecondary, fontSize = 9.5.sp, maxLines = 1)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(tCol))
+                            Text(wName, color = textSecondary, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        }
+                        Text(wBar, color = tCol, fontSize = 15.5.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+                        Text(
+                            if (wVal == null) wTemp else "bar · $wTemp" + if (tTag.isNotEmpty() && tTag != "正常") " · $tTag" else "",
+                            color = if (tTag == "低压" || tTag == "高压") tCol else textSecondary,
+                            fontSize = 9.sp,
+                            fontWeight = if (tTag == "低压" || tTag == "高压") FontWeight.Bold else FontWeight.Normal,
+                            maxLines = 1
+                        )
                     }
                 }
             }
@@ -356,11 +371,11 @@ fun LiveMonitorScreen(
     val resourcePanel: @Composable (Modifier) -> Unit = { panelMod ->
         Column(
             modifier = panelMod
-                .clip(RoundedCornerShape(18.dp))
+                .clip(RoundedCornerShape(16.dp))
                 .background(bgPanel)
-                .border(1.dp, border, RoundedCornerShape(18.dp))
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(9.dp)
+                .border(1.dp, border.copy(alpha = 0.65f), RoundedCornerShape(16.dp))
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -482,11 +497,11 @@ fun LiveMonitorScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
+                    .clip(RoundedCornerShape(16.dp))
                     .background(bgPanel)
-                    .border(1.dp, border, RoundedCornerShape(18.dp))
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                    .border(1.dp, border.copy(alpha = 0.65f), RoundedCornerShape(16.dp))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),

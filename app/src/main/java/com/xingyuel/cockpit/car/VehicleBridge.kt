@@ -743,43 +743,44 @@ class VehicleBridge(private val context: Context) {
         return false
     }
 
-    /** V14.7.2 反射调用 ICarFunction.getFunctionValue 读取整数挡位（风量同步兜底） */
+    /** V15.54 增强反射读取：同时尝试 1参/2参 getFunctionValue 与 getCustomizeFunctionValue，确保原车空调反向同步 */
     private fun tryEcarxFunctionReadInt(propId: Int, areaId: Int): Int? {
         val fn = getEcarxCarFunction() ?: return null
         val methods = fn.javaClass.methods
-        val m = if (areaId == 0) {
-            methods.firstOrNull {
+        if (areaId == 0) {
+            val m1 = methods.firstOrNull {
                 it.name == "getFunctionValue" && it.parameterTypes.size == 1 &&
                     it.parameterTypes[0] == Int::class.javaPrimitiveType
             }
-        } else {
-            methods.firstOrNull {
-                it.name == "getFunctionValue" && it.parameterTypes.size == 2 &&
-                    it.parameterTypes[0] == Int::class.javaPrimitiveType &&
-                    it.parameterTypes[1] == Int::class.javaPrimitiveType
-            }
-        } ?: return null
-        val r = runCatching {
-            if (areaId == 0) m.invoke(fn, propId) else m.invoke(fn, propId, areaId)
-        }.getOrNull()
-        return (r as? Int)?.takeIf { !CarProperties.isUnavailable(it) && it >= 0 }
+            val r1 = m1?.let { runCatching { it.invoke(fn, propId) }.getOrNull() } as? Int
+            if (r1 != null && !CarProperties.isUnavailable(r1) && r1 >= 0) return r1
+        }
+        val m2 = methods.firstOrNull {
+            it.name == "getFunctionValue" && it.parameterTypes.size == 2 &&
+                it.parameterTypes[0] == Int::class.javaPrimitiveType &&
+                it.parameterTypes[1] == Int::class.javaPrimitiveType
+        }
+        val r2 = m2?.let { runCatching { it.invoke(fn, propId, areaId) }.getOrNull() } as? Int
+        if (r2 != null && !CarProperties.isUnavailable(r2) && r2 >= 0) return r2
+        val mc = methods.firstOrNull {
+            it.name == "getCustomizeFunctionValue" && it.parameterTypes.size == 2 &&
+                it.parameterTypes[0] == Int::class.javaPrimitiveType &&
+                it.parameterTypes[1] == Int::class.javaPrimitiveType
+        }
+        val rc = mc?.let { runCatching { it.invoke(fn, propId, areaId) }.getOrNull() }
+        return when (rc) {
+            is Int -> rc.takeIf { !CarProperties.isUnavailable(it) && it >= 0 }
+            is Float -> rc.toInt().takeIf { !rc.isNaN() && it >= 0 }
+            else -> null
+        }
     }
 
     private fun tryEcarxFunctionReadFloat(propId: Int, areaId: Int): Float? {
         val fn = getEcarxCarFunction() ?: return null
-        val m = fn.javaClass.methods.firstOrNull {
-            it.name == "getCustomizeFunctionValue" && it.parameterTypes.size == 2 &&
-                it.parameterTypes[0] == Int::class.javaPrimitiveType &&
-                it.parameterTypes[1] == Int::class.javaPrimitiveType
-        } ?: fn.javaClass.methods.firstOrNull {
-            it.name == "getFunctionValue" && it.parameterTypes.size == 2 &&
-                it.parameterTypes[0] == Int::class.javaPrimitiveType &&
-                it.parameterTypes[1] == Int::class.javaPrimitiveType
-        } ?: return null
-        val r = runCatching { m.invoke(fn, propId, areaId) }.getOrNull()
-        return when (r) {
-            is Float -> r.takeIf { !it.isNaN() }
-            is Double -> r.toFloat().takeIf { !it.isNaN() }
+        val methods = fn.javaClass.methods
+        fun parseTemp(r: Any?): Float? = when (r) {
+            is Float -> r.takeIf { !it.isNaN() && it in 15f..33f }
+            is Double -> r.toFloat().takeIf { !it.isNaN() && it in 15f..33f }
             is Int -> when {
                 r in 15..33 -> r.toFloat()
                 r in 150..330 -> r / 10f
@@ -787,6 +788,23 @@ class VehicleBridge(private val context: Context) {
             }
             else -> null
         }
+        val mCust = methods.firstOrNull {
+            it.name == "getCustomizeFunctionValue" && it.parameterTypes.size == 2 &&
+                it.parameterTypes[0] == Int::class.javaPrimitiveType &&
+                it.parameterTypes[1] == Int::class.javaPrimitiveType
+        }
+        if (mCust != null) {
+            parseTemp(runCatching { mCust.invoke(fn, propId, areaId) }.getOrNull())?.let { return it }
+        }
+        val mFn2 = methods.firstOrNull {
+            it.name == "getFunctionValue" && it.parameterTypes.size == 2 &&
+                it.parameterTypes[0] == Int::class.javaPrimitiveType &&
+                it.parameterTypes[1] == Int::class.javaPrimitiveType
+        }
+        if (mFn2 != null) {
+            parseTemp(runCatching { mFn2.invoke(fn, propId, areaId) }.getOrNull())?.let { return it }
+        }
+        return null
     }
 
     /** V15.49.1 增强实车空调双向实时同步：同时走 glyCar + ECARX ICarFunction 全分区读取（原厂改空调立刻同步） */
@@ -956,9 +974,9 @@ class VehicleBridge(private val context: Context) {
         ApiCallTracker.markCalled("ecarx_hvac_main")
         val car = glyCar ?: return false to "未连接实车 ECARX（已模拟更新界面）"
         val lv = level.coerceIn(0, 9)
-        val encoded = if (lv <= 0) 0 else CarProperties.HVAC_FUNC_FAN_SPEED or lv
-        val vals = if (lv <= 0) intArrayOf(0) else intArrayOf(encoded, lv)
-        val areas = intArrayOf(0x10000000, 0x80000000.toInt(), 0, 1, 5, 4)
+        val encoded = if (lv <= 0) CarProperties.HVAC_FUNC_FAN_SPEED else (CarProperties.HVAC_FUNC_FAN_SPEED + lv)
+        val vals = if (lv <= 0) intArrayOf(CarProperties.HVAC_FUNC_FAN_SPEED, 0) else intArrayOf(encoded, lv)
+        val areas = intArrayOf(0, Int.MIN_VALUE, 0x10000000, 1, 5, 4)
         val label = if (lv <= 0) "关闭" else "${lv}挡"
         // 1) 优先尝试原生 ICarFunction.setFunctionValue / setCustomizeFunctionValue
         for (v in vals) {
