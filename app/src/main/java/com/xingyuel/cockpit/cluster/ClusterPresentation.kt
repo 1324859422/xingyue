@@ -1299,6 +1299,8 @@ class ClusterNativeView(context: Context) : View(context) {
      * V15.29.0 绘制用户开启的独立仪表模块（地图导航 / 胎压显示 / 油量续航 / 数字时钟 / 水温显示 / 氛围线）
      */
     private fun drawExtraModularWidgets(canvas: Canvas, w: Float, h: Float) {
+        // V15.49.0 沉浸式无边框 HUD 风格：去除多余色框与实心方盒，仅保留柔和阴影与细微装饰线
+        val hudShadowColor = Color.argb(225, 0, 0, 0)
         layoutItems.filter { it.visible }.forEach { item ->
             val cx = w * item.xFrac
             val cy = h * item.yFrac
@@ -1306,15 +1308,16 @@ class ClusterNativeView(context: Context) : View(context) {
             val bw = w * item.kind.defaultW * item.scale
             val bh = h * item.kind.defaultH * item.scale
             val rect = RectF(cx - bw / 2f, cy - bh / 2f, cx + bw / 2f, cy + bh / 2f)
-            val corner = (min(bw, bh) * 0.16f).coerceIn(8f, 22f)
 
+            textPaint.setShadowLayer(10f, 0f, 2f, hudShadowColor)
             when (item.kind) {
                 ClusterWidgetKind.NAVI_MAP -> {
-                    fillPaint.color = Color.argb(188, 10, 18, 32)
-                    canvas.drawRoundRect(rect, corner, corner, fillPaint)
-                    strokePaint.color = Color.argb(190, Color.red(col), Color.green(col), Color.blue(col))
-                    strokePaint.strokeWidth = 2.6f
-                    canvas.drawRoundRect(rect, corner, corner, strokePaint)
+                    // 仅保留底部一条极细渐变感指引线，彻底去掉方形边框盒子
+                    fillPaint.color = Color.argb(145, Color.red(col), Color.green(col), Color.blue(col))
+                    canvas.drawRoundRect(
+                        RectF(rect.left + bw * 0.22f, rect.top + bh * 0.08f, rect.right - bw * 0.22f, rect.top + bh * 0.08f + 2.5f),
+                        2f, 2f, fillPaint
+                    )
 
                     val nav = AutoNaviBridge.latestGlobal
                     val active = nav.active && (System.currentTimeMillis() - nav.lastUpdateMs) < 90_000L
@@ -1349,24 +1352,23 @@ class ClusterNativeView(context: Context) : View(context) {
                     val clippedRoad = if (roadText.length > 14) roadText.take(13) + "…" else roadText
                     canvas.drawText(clippedRoad, cx, rect.top + bh * 0.62f, textPaint)
 
-                    textPaint.color = Color.argb(195, 203, 213, 225)
+                    textPaint.color = Color.argb(215, 226, 232, 240)
                     textPaint.typeface = Typeface.DEFAULT
                     textPaint.textSize = (bh * 0.145f).coerceIn(7.5f, 20f)
                     canvas.drawText(subText, cx, rect.top + bh * 0.85f, textPaint)
                 }
 
                 ClusterWidgetKind.TPMS_MINI -> {
-                    fillPaint.color = Color.argb(188, 10, 18, 30)
-                    canvas.drawRoundRect(rect, corner, corner, fillPaint)
-                    strokePaint.color = Color.argb(185, Color.red(col), Color.green(col), Color.blue(col))
-                    strokePaint.strokeWidth = 2.4f
-                    canvas.drawRoundRect(rect, corner, corner, strokePaint)
-
                     textPaint.textAlign = Paint.Align.CENTER
                     textPaint.color = col
                     textPaint.typeface = Typeface.DEFAULT_BOLD
                     textPaint.textSize = (bh * 0.17f).coerceIn(8f, 22f)
-                    canvas.drawText("四轮胎压 (Bar)", cx, rect.top + bh * 0.23f, textPaint)
+                    canvas.drawText("四轮胎压 Bar", cx, rect.top + bh * 0.23f, textPaint)
+
+                    // 中心十字细线（替代笨重外框）
+                    fillPaint.color = Color.argb(95, Color.red(col), Color.green(col), Color.blue(col))
+                    canvas.drawRect(cx - 0.8f, rect.top + bh * 0.36f, cx + 0.8f, rect.top + bh * 0.90f, fillPaint)
+                    canvas.drawRect(rect.left + bw * 0.14f, rect.top + bh * 0.63f, rect.right - bw * 0.14f, rect.top + bh * 0.63f + 1.4f, fillPaint)
 
                     fun drawTire(label: String, bar: Float?, tx: Float, ty: Float) {
                         val warn = bar != null && (bar < 2.0f || bar > 2.9f)
@@ -1385,12 +1387,6 @@ class ClusterNativeView(context: Context) : View(context) {
                 }
 
                 ClusterWidgetKind.FUEL_BAR -> {
-                    fillPaint.color = Color.argb(180, 12, 18, 28)
-                    canvas.drawRoundRect(rect, corner, corner, fillPaint)
-                    strokePaint.color = Color.argb(175, Color.red(col), Color.green(col), Color.blue(col))
-                    strokePaint.strokeWidth = 2.2f
-                    canvas.drawRoundRect(rect, corner, corner, strokePaint)
-
                     val pct = snapshot.fuelPercent.coerceIn(0f, 100f)
                     val rangeTxt = snapshot.rangeKm?.let { " · 续航 ${it}km" } ?: ""
                     textPaint.textAlign = Paint.Align.CENTER
@@ -1399,9 +1395,9 @@ class ClusterNativeView(context: Context) : View(context) {
                     textPaint.textSize = (bh * 0.29f).coerceIn(9f, 26f)
                     canvas.drawText("油量 ${pct.toInt()}%$rangeTxt", cx, rect.top + bh * 0.44f, textPaint)
 
-                    val pad = bw * 0.08f
-                    val barRect = RectF(rect.left + pad, rect.top + bh * 0.62f, rect.right - pad, rect.top + bh * 0.80f)
-                    fillPaint.color = Color.argb(55, 255, 255, 255)
+                    val pad = bw * 0.06f
+                    val barRect = RectF(rect.left + pad, rect.top + bh * 0.64f, rect.right - pad, rect.top + bh * 0.78f)
+                    fillPaint.color = Color.argb(72, 255, 255, 255)
                     canvas.drawRoundRect(barRect, 6f, 6f, fillPaint)
                     val fillW = (barRect.width() * (pct / 100f)).coerceAtLeast(6f)
                     fillPaint.color = col
@@ -1409,32 +1405,25 @@ class ClusterNativeView(context: Context) : View(context) {
                 }
 
                 ClusterWidgetKind.CLOCK_TAG -> {
-                    fillPaint.color = Color.argb(168, 10, 16, 26)
-                    canvas.drawRoundRect(rect, corner, corner, fillPaint)
-                    strokePaint.color = Color.argb(150, Color.red(col), Color.green(col), Color.blue(col))
-                    strokePaint.strokeWidth = 2f
-                    canvas.drawRoundRect(rect, corner, corner, strokePaint)
-
                     val timeStr = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
                     textPaint.textAlign = Paint.Align.CENTER
                     textPaint.color = col
                     textPaint.typeface = Typeface.DEFAULT_BOLD
-                    textPaint.textSize = (bh * 0.50f).coerceIn(12f, 40f)
+                    textPaint.textSize = (bh * 0.56f).coerceIn(14f, 46f)
                     canvas.drawText(timeStr, cx, cy + textPaint.textSize * 0.34f, textPaint)
                 }
 
                 ClusterWidgetKind.COOLANT_TAG -> {
-                    fillPaint.color = Color.argb(175, 10, 16, 28)
-                    canvas.drawRoundRect(rect, corner, corner, fillPaint)
-                    strokePaint.color = Color.argb(175, Color.red(col), Color.green(col), Color.blue(col))
-                    strokePaint.strokeWidth = 2f
-                    canvas.drawRoundRect(rect, corner, corner, strokePaint)
-
                     textPaint.textAlign = Paint.Align.CENTER
                     textPaint.color = col
                     textPaint.typeface = Typeface.DEFAULT_BOLD
-                    textPaint.textSize = (bh * 0.36f).coerceIn(10f, 30f)
-                    canvas.drawText("水温 ${snapshot.coolantC ?: 88}°C", cx, cy + textPaint.textSize * 0.34f, textPaint)
+                    textPaint.textSize = (bh * 0.38f).coerceIn(10f, 32f)
+                    canvas.drawText("水温 ${snapshot.coolantC ?: 88}°C", cx, cy + textPaint.textSize * 0.32f, textPaint)
+                    fillPaint.color = Color.argb(145, Color.red(col), Color.green(col), Color.blue(col))
+                    canvas.drawRoundRect(
+                        RectF(rect.left + bw * 0.24f, cy + textPaint.textSize * 0.50f, rect.right - bw * 0.24f, cy + textPaint.textSize * 0.50f + 2.5f),
+                        2f, 2f, fillPaint
+                    )
                 }
 
                 ClusterWidgetKind.ACCENT_LINES -> {
@@ -1446,6 +1435,7 @@ class ClusterNativeView(context: Context) : View(context) {
 
                 ClusterWidgetKind.RPM_DIAL, ClusterWidgetKind.SPEED_DIAL, ClusterWidgetKind.MUSIC_LYRICS -> Unit
             }
+            textPaint.clearShadowLayer()
         }
         textPaint.textAlign = Paint.Align.CENTER
     }

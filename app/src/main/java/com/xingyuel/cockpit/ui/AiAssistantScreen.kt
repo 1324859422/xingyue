@@ -53,6 +53,10 @@ import com.xingyuel.cockpit.ai.AiProfileStore
 import com.xingyuel.cockpit.ai.AiProvider
 import com.xingyuel.cockpit.ai.AiSavedProfile
 import com.xingyuel.cockpit.ai.AiUsageStore
+import com.xingyuel.cockpit.ai.CloudAsrClient
+import com.xingyuel.cockpit.ai.CloudAsrConfig
+import com.xingyuel.cockpit.ai.CloudAsrConfigStore
+import com.xingyuel.cockpit.ai.MicVadRecorder
 import com.xingyuel.cockpit.ai.VoiceAecEngine
 import com.xingyuel.cockpit.car.VehicleSnapshot
 import kotlinx.coroutines.delay
@@ -168,6 +172,8 @@ fun AiAssistantScreen(
     var recognizerRef by remember { mutableStateOf<SpeechRecognizer?>(null) }
     var listenSessionGen by remember { mutableIntStateOf(0) }
     var permRetryUsed by remember { mutableStateOf(false) }
+    var asrConfig by remember { mutableStateOf(CloudAsrConfigStore.load(context)) }
+    val vadRecorder = remember(context) { MicVadRecorder(context) }
 
     fun applySavedProfile(p: AiSavedProfile) {
         val nextCfg = config.copy(
@@ -191,6 +197,7 @@ fun AiAssistantScreen(
         permRetryUsed = false
         isSpeaking = false
         isListening = false
+        vadRecorder.stop()
         aecEngine.stopBargeInMonitor()
         aecEngine.exitCommunicationMode()
         onStopSpeaking()
@@ -324,12 +331,98 @@ fun AiAssistantScreen(
             aecEngine.exitCommunicationMode()
             voiceStatusHint = "缺少麦克风权限，请先授权"
             requestMicPermission()
+        } else if (asrConfig.isReady) {
+            // 优先使用直连麦克风 AudioRecord + VAD + 云端免费 SenseVoiceSmall（星越 L 原生可用）
+            val myGen = ++listenSessionGen
+            vadRecorder.stop()
+            aecEngine.stopBargeInMonitor()
+            aecEngine.exitCommunicationMode()
+            onStopSpeaking()
+            isSpeaking = false
+            runCatching {
+                val old = recognizerRef
+                recognizerRef = null
+                old?.cancel()
+                old?.destroy()
+            }
+            if (config.aecEnabled) {
+                aecEngine.enterCommunicationMode()
+            }
+            vadRecorder.start(
+                enableAec = config.aecEnabled,
+                onListeningStarted = {
+                    if (myGen != listenSessionGen) return@start
+                    isListening = true
+                    voiceStatusHint = if (continuousActive) "免提连续聆听中，请说话..." else "正在聆听，请说话..."
+                },
+                onSpeechDetected = {
+                    if (myGen != listenSessionGen) return@start
+                    voiceStatusHint = "已检测到说话，说完停顿自动发送..."
+                },
+                onUtteranceCaptured = { wavBytes ->
+                    if (myGen != listenSessionGen) return@start
+                    isListening = false
+                    aecEngine.exitCommunicationMode()
+                    voiceStatusHint = "云端识别文字中..."
+                    scope.launch {
+                        val asrRes = CloudAsrClient.transcribe(asrConfig, wavBytes)
+                        if (myGen != listenSessionGen) return@launch
+                        asrRes.onSuccess { text ->
+                            val clean = text.trim()
+                            if (clean.isNotBlank()) {
+                                consecutiveSilenceCount = 0
+                                sendUserMessage(clean, fromVoice = true)
+                            } else if (continuousActive && config.continuousMode) {
+                                consecutiveSilenceCount++
+                                if (consecutiveSilenceCount >= 3) {
+                                    endContinuousSession("长时间未检测到说话，已暂停")
+                                } else {
+                                    voiceStatusHint = "没听清，继续聆听中..."
+                                    delay(250L)
+                                    if (myGen == listenSessionGen && continuousActive && !isSending) startVoiceInputNow()
+                                }
+                            } else {
+                                voiceStatusHint = "未听清语音，请重试"
+                            }
+                        }.onFailure { err ->
+                            endContinuousSession("语音识别失败")
+                            CockpitBannerBus.show(err.message ?: "云端语音识别失败", CockpitBannerTone.ERROR)
+                        }
+                    }
+                },
+                onSilenceTimeout = {
+                    if (myGen != listenSessionGen) return@start
+                    isListening = false
+                    aecEngine.exitCommunicationMode()
+                    if (continuousActive && config.continuousMode) {
+                        consecutiveSilenceCount++
+                        if (consecutiveSilenceCount >= 2) {
+                            endContinuousSession("未检测到说话，已回到待机")
+                        } else {
+                            voiceStatusHint = "等待你开口说话..."
+                            scope.launch {
+                                delay(220L)
+                                if (myGen == listenSessionGen && continuousActive && !isSending) startVoiceInputNow()
+                            }
+                        }
+                    } else {
+                        voiceStatusHint = "未检测到说话，已取消"
+                    }
+                },
+                onError = { msg ->
+                    if (myGen != listenSessionGen) return@start
+                    isListening = false
+                    aecEngine.exitCommunicationMode()
+                    endContinuousSession(msg)
+                    CockpitBannerBus.show(msg, CockpitBannerTone.ERROR)
+                }
+            )
         } else if (!speechAvailable) {
             continuousActive = false
             aecEngine.stopBargeInMonitor()
             aecEngine.exitCommunicationMode()
-            voiceStatusHint = "未内置系统语音识别，请打字或用输入法语音"
-            CockpitBannerBus.show("当前车机未内置系统语音识别引擎，请直接打字或使用输入法语音")
+            voiceStatusHint = "未配置语音识别 Key（设置→功能与按键）"
+            CockpitBannerBus.show("请先在「⚙ 设置 → 功能与按键」填入免费语音识别 Key 开启免提连续对话", CockpitBannerTone.INFO)
         } else {
             val myGen = ++listenSessionGen
             // 关键修复：启动系统 SpeechRecognizer 前必须释放 AudioRecord 并退出 MODE_IN_COMMUNICATION，
@@ -522,7 +615,7 @@ fun AiAssistantScreen(
 
     LaunchedEffect(voiceTriggerToken) {
         if (voiceTriggerToken > 0) {
-            if (micGranted && speechAvailable) {
+            if (micGranted && (asrConfig.isReady || speechAvailable)) {
                 continuousActive = config.continuousMode
                 consecutiveSilenceCount = 0
                 startVoiceInputNow()
@@ -542,6 +635,7 @@ fun AiAssistantScreen(
 
     DisposableEffect(Unit) {
         onDispose {
+            vadRecorder.stop()
             aecEngine.release()
             runCatching { recognizerRef?.destroy() }
             recognizerRef = null
@@ -693,16 +787,12 @@ fun AiAssistantScreen(
             }
         }
 
-        // 3. 可折叠设置抽屉（点顶部「⚙ 设置」平滑展开/收起，分 3 个简洁标签）
-        AnimatedVisibility(
-            visible = settingsExpanded,
-            enter = expandVertically() + fadeIn(),
-            exit = shrinkVertically() + fadeOut()
-        ) {
+        // 3. 可折叠设置抽屉（V15.49.0 固定安全高度容器，彻底修复小米/Android 17 手机端展开闪退）
+        if (settingsExpanded) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = if (LocalCompactLayout.current) 240.dp else 186.dp)
+                    .height(if (LocalCompactLayout.current) 246.dp else 196.dp)
                     .clip(RoundedCornerShape(14.dp))
                     .background(bgCard)
                     .border(1.dp, border, RoundedCornerShape(14.dp))
@@ -747,11 +837,11 @@ fun AiAssistantScreen(
                     )
                 }
 
-                // 标签页内容（独立单一纵向滚动容器，绝无嵌套冲突）
+                // 标签页内容（固定高度下的单一纵向滚动容器，手机与车机均稳定无冲突）
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .weight(1f, fill = false)
+                        .weight(1f)
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
@@ -1112,7 +1202,14 @@ fun AiAssistantScreen(
                             Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 AiStatusPill(label = if (micGranted) "麦克风已授权" else "点此授权麦克风", ok = micGranted, onClick = if (!micGranted) { { micPermLauncher.launch(Manifest.permission.RECORD_AUDIO) } } else null)
                                 AiStatusPill(label = aecEngine.statusLabel(), ok = config.aecEnabled && aecEngine.aecHardwareAvailable)
-                                AiStatusPill(label = if (speechAvailable) "语音识别就绪" else "仅文本/输入法语音", ok = speechAvailable)
+                                AiStatusPill(
+                                    label = when {
+                                        asrConfig.isReady -> "云端免提语音就绪"
+                                        speechAvailable -> "系统语音识别就绪"
+                                        else -> "待填云端语音 Key"
+                                    },
+                                    ok = asrConfig.isReady || speechAvailable
+                                )
                             }
                             AiToggleRow("连续自然对话", "AI 播完停顿 0.35s 自动续听", config.continuousMode, textPrimary, textSecondary) {
                                 config = config.copy(continuousMode = it); AiConfigStore.save(context, config)
@@ -1131,6 +1228,110 @@ fun AiAssistantScreen(
                             }
                             AiToggleRow("允许 AI 控制车辆与导航", "空调/座椅/副驾屏/仪表/高德", config.carControlEnabled, textPrimary, textSecondary) {
                                 config = config.copy(carControlEnabled = it); AiConfigStore.save(context, config)
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(bgPanel)
+                                    .border(1.dp, if (asrConfig.isReady) Color(0xFF16A34A).copy(alpha = 0.45f) else border, RoundedCornerShape(10.dp))
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        "免提语音识别（ASR · 解决星越 L 无系统语音）",
+                                        color = textPrimary,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        if (asrConfig.isReady) "● 已启用" else "○ 待填 Key",
+                                        color = if (asrConfig.isReady) Color(0xFF16A34A) else Color(0xFFD97706),
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                Text(
+                                    "默认硅基流动免费 SenseVoiceSmall；填入 Key 后直连车机麦克风自动断句连续对话",
+                                    color = textSecondary,
+                                    fontSize = 9.5.sp
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(bgCard)
+                                        .border(1.dp, border, RoundedCornerShape(8.dp))
+                                        .padding(horizontal = 8.dp, vertical = 5.dp)
+                                ) {
+                                    BasicTextField(
+                                        value = asrConfig.apiKey,
+                                        onValueChange = { v ->
+                                            asrConfig = asrConfig.copy(apiKey = v.trim())
+                                            CloudAsrConfigStore.save(context, asrConfig)
+                                        },
+                                        singleLine = true,
+                                        textStyle = TextStyle(color = textPrimary, fontSize = 10.5.sp),
+                                        cursorBrush = SolidColor(accent),
+                                        modifier = Modifier.fillMaxWidth(),
+                                        decorationBox = { inner ->
+                                            if (asrConfig.apiKey.isEmpty()) {
+                                                Text("填入硅基流动 API Key (sk-...)，免费转文字", color = textSecondary.copy(alpha = 0.7f), fontSize = 10.sp)
+                                            }
+                                            inner()
+                                        }
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1.3f)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(bgCard)
+                                            .border(1.dp, border, RoundedCornerShape(8.dp))
+                                            .padding(horizontal = 7.dp, vertical = 4.dp)
+                                    ) {
+                                        BasicTextField(
+                                            value = asrConfig.endpointUrl,
+                                            onValueChange = { v ->
+                                                asrConfig = asrConfig.copy(endpointUrl = v.trim())
+                                                CloudAsrConfigStore.save(context, asrConfig)
+                                            },
+                                            singleLine = true,
+                                            textStyle = TextStyle(color = textSecondary, fontSize = 9.5.sp),
+                                            cursorBrush = SolidColor(accent),
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(bgCard)
+                                            .border(1.dp, border, RoundedCornerShape(8.dp))
+                                            .padding(horizontal = 7.dp, vertical = 4.dp)
+                                    ) {
+                                        BasicTextField(
+                                            value = asrConfig.model,
+                                            onValueChange = { v ->
+                                                asrConfig = asrConfig.copy(model = v.trim())
+                                                CloudAsrConfigStore.save(context, asrConfig)
+                                            },
+                                            singleLine = true,
+                                            textStyle = TextStyle(color = textSecondary, fontSize = 9.5.sp),
+                                            cursorBrush = SolidColor(accent),
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    }
+                                }
                             }
                             Row(
                                 modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(accentSoft).border(1.dp, accent.copy(alpha = 0.4f), RoundedCornerShape(10.dp)).bubbleClickable { onJumpKeyMapping() }.padding(horizontal = 10.dp, vertical = 7.dp),

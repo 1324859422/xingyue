@@ -765,61 +765,108 @@ class VehicleBridge(private val context: Context) {
         return (r as? Int)?.takeIf { !CarProperties.isUnavailable(it) && it >= 0 }
     }
 
-    /** V14.3 进入车控界面时读取实车空调当前真实状态，让按钮立即同步车内状态 */
-    fun readHvacLiveState(): HvacLiveState {
-        val car = glyCar ?: return HvacLiveState()
-        if (!car.isConnected) return HvacLiveState()
+    private fun tryEcarxFunctionReadFloat(propId: Int, areaId: Int): Float? {
+        val fn = getEcarxCarFunction() ?: return null
+        val m = fn.javaClass.methods.firstOrNull {
+            it.name == "getCustomizeFunctionValue" && it.parameterTypes.size == 2 &&
+                it.parameterTypes[0] == Int::class.javaPrimitiveType &&
+                it.parameterTypes[1] == Int::class.javaPrimitiveType
+        } ?: fn.javaClass.methods.firstOrNull {
+            it.name == "getFunctionValue" && it.parameterTypes.size == 2 &&
+                it.parameterTypes[0] == Int::class.javaPrimitiveType &&
+                it.parameterTypes[1] == Int::class.javaPrimitiveType
+        } ?: return null
+        val r = runCatching { m.invoke(fn, propId, areaId) }.getOrNull()
+        return when (r) {
+            is Float -> r.takeIf { !it.isNaN() }
+            is Double -> r.toFloat().takeIf { !it.isNaN() }
+            is Int -> when {
+                r in 15..33 -> r.toFloat()
+                r in 150..330 -> r / 10f
+                else -> null
+            }
+            else -> null
+        }
+    }
 
-        fun readBool(propId: Int, areas: IntArray = intArrayOf(0, 1, 0x10000000)): Boolean? {
+    /** V15.49.1 增强实车空调双向实时同步：同时走 glyCar + ECARX ICarFunction 全分区读取（原厂改空调立刻同步） */
+    fun readHvacLiveState(): HvacLiveState {
+        val car = glyCar?.takeIf { it.isConnected }
+        val defaultAreas = intArrayOf(0, Int.MIN_VALUE, 1, 0x10000000, 5, 4)
+
+        fun readBool(propId: Int, areas: IntArray = defaultAreas): Boolean? {
             for (a in areas) {
-                val v = runCatching {
-                    if (a == 0) car.getIntProperty(propId, 0) else car.getIntProperty(propId, a)
-                }.getOrNull() ?: continue
+                val fromCar = if (car != null) {
+                    runCatching { car.getIntProperty(propId, a) }.getOrNull()
+                        ?.takeIf { !CarProperties.isUnavailable(it) && (it == 0 || it == 1) }
+                } else null
+                val v = fromCar ?: tryEcarxFunctionReadInt(propId, a)
                 if (v == 0) return false
                 if (v == 1) return true
             }
             return null
         }
 
-        fun readTemp(areaId: Int): Float? {
-            val getFloat = runCatching {
-                car.javaClass.getMethod("getFloatProperty", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
-            }.getOrNull()
-            if (getFloat != null) {
-                val fv = runCatching { getFloat.invoke(car, CarProperties.HVAC_FUNC_TEMP, areaId) as? Float }.getOrNull()
-                if (fv != null && !fv.isNaN() && fv in 15f..33f) return fv
+        fun readTemp(areas: IntArray): Float? {
+            val getFloat = car?.let {
+                runCatching {
+                    it.javaClass.getMethod("getFloatProperty", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
+                }.getOrNull()
             }
-            val iv = runCatching { car.getIntProperty(CarProperties.HVAC_FUNC_TEMP, areaId) }.getOrNull()
-            return when {
-                iv != null && iv in 15..33 -> iv.toFloat()
-                iv != null && iv in 150..330 -> iv / 10f
-                else -> null
+            for (a in areas) {
+                if (car != null && getFloat != null) {
+                    val fv = runCatching { getFloat.invoke(car, CarProperties.HVAC_FUNC_TEMP, a) as? Float }.getOrNull()
+                    if (fv != null && !fv.isNaN() && fv in 15f..33f) return fv
+                }
+                if (car != null) {
+                    val iv = runCatching { car.getIntProperty(CarProperties.HVAC_FUNC_TEMP, a) }.getOrNull()
+                    val t = when {
+                        iv != null && iv in 15..33 -> iv.toFloat()
+                        iv != null && iv in 150..330 -> iv / 10f
+                        else -> null
+                    }
+                    if (t != null) return t
+                }
+                val ef = tryEcarxFunctionReadFloat(CarProperties.HVAC_FUNC_TEMP, a)
+                if (ef != null && ef in 15f..33f) return ef
             }
+            return null
         }
 
-        val fanAreas = listOf(0x10000000, 0x80000000.toInt(), 0, 1, 5, 4)
+        val fanAreas = listOf(0, Int.MIN_VALUE, 0x10000000, 1, 5, 4)
         val fanRaw = fanAreas.firstNotNullOfOrNull { a ->
-            runCatching { car.getIntProperty(CarProperties.HVAC_FUNC_FAN_SPEED, a) }.getOrNull()
-                ?.takeIf { !CarProperties.isUnavailable(it) && it >= 0 }
-                ?: tryEcarxFunctionReadInt(CarProperties.HVAC_FUNC_FAN_SPEED, a)
+            val fromCar = if (car != null) {
+                runCatching { car.getIntProperty(CarProperties.HVAC_FUNC_FAN_SPEED, a) }.getOrNull()
+                    ?.takeIf { !CarProperties.isUnavailable(it) && it >= 0 }
+            } else null
+            fromCar ?: tryEcarxFunctionReadInt(CarProperties.HVAC_FUNC_FAN_SPEED, a)
         }
         val fanLv = when {
             fanRaw == null -> null
+            fanRaw == 0x10020100 -> 0
             fanRaw in 0x10020101..0x10020109 -> fanRaw - 0x10020100
             fanRaw in 0..9 -> fanRaw
             else -> null
         }
-        val circRaw = listOf(0, 1, 0x10000000).firstNotNullOfOrNull { a ->
-            runCatching { car.getIntProperty(CarProperties.AIR_CIRCULATION, a) }.getOrNull()
-                ?.takeIf { !CarProperties.isUnavailable(it) && it >= 0 }
+
+        val circRaw = listOf(0, Int.MIN_VALUE, 1, 0x10000000).firstNotNullOfOrNull { a ->
+            val fromCar = if (car != null) {
+                runCatching { car.getIntProperty(CarProperties.AIR_CIRCULATION, a) }.getOrNull()
+                    ?.takeIf { !CarProperties.isUnavailable(it) && it >= 0 }
+            } else null
+            fromCar ?: tryEcarxFunctionReadInt(CarProperties.AIR_CIRCULATION, a)
         }
         val recirc = when (circRaw) {
             CarProperties.CIRCULATION_INNER, 1 -> true
             CarProperties.CIRCULATION_OUTSIDE, 0 -> false
             else -> null
         }
+
+        val rawPower = readBool(CarProperties.HVAC_FUNC_POWER)
+        val resolvedPower = rawPower ?: fanLv?.let { it > 0 }
+
         return HvacLiveState(
-            powerOn = readBool(CarProperties.HVAC_FUNC_POWER),
+            powerOn = resolvedPower,
             acOn = readBool(CarProperties.HVAC_FUNC_AC),
             autoOn = readBool(CarProperties.HVAC_FUNC_AUTO),
             frontDefrostOn = run {
@@ -834,12 +881,11 @@ class VehicleBridge(private val context: Context) {
             rearDefrostOn = readBool(CarProperties.DEFROST_REAR),
             recirculationOn = recirc,
             fanLevel = fanLv,
-            driverTempC = readTemp(1),
-            passTempC = readTemp(4)
+            driverTempC = readTemp(intArrayOf(1, 0x10000001, 5, 0)),
+            passTempC = readTemp(intArrayOf(4, 0x10000004, 6))
         )
     }
 
-    /** V14.2 精确控制空调总开关（实车确认 HVAC_FUNC_POWER = 0x10010100） */
     fun setHvacPower(on: Boolean): Pair<Boolean, String> {
         ApiCallTracker.markCalled("ecarx_hvac_main")
         val car = glyCar ?: return false to "未连接实车 ECARX（已模拟更新界面）"

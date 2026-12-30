@@ -84,15 +84,19 @@ object CockpitBannerBus {
         val clean = rawText.trim()
         if (clean.isEmpty()) return
         val inferred = tone ?: when {
-            clean.contains("失败") || clean.contains("未响应") || clean.contains("错误") || clean.contains("无法") ->
+            clean.contains("失败") || clean.contains("未响应") || clean.contains("错误") || clean.contains("无法") || clean.contains("异常") ->
                 CockpitBannerTone.ERROR
-            clean.contains("取消") || clean.contains("请确认") || clean.contains("未连接") || clean.contains("需在") || clean.contains("已暂停") ->
+            clean.contains("取消") || clean.contains("请确认") || clean.contains("未连接") || clean.contains("需在") ||
+                clean.contains("已暂停") || clean.contains("未内置") || clean.contains("未配置") || clean.contains("未启用") ||
+                clean.contains("未授予") || clean.contains("缺少") || clean.contains("待填") || clean.contains("请先") ||
+                clean.contains("请点") ->
                 CockpitBannerTone.INFO
             else -> CockpitBannerTone.SUCCESS
         }
         seq += 1L
+        val deduped = _items.value.filterNot { it.text == clean }
         val next = listOf(CockpitBannerMessage(id = seq, text = clean, tone = inferred)) +
-            _items.value.take(MAX_VISIBLE - 1)
+            deduped.take(MAX_VISIBLE - 1)
         _items.value = next
     }
 

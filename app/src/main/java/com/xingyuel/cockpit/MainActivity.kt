@@ -280,6 +280,23 @@ class MainActivity : ComponentActivity() {
         if (prefs.getBoolean("auto_wake_enabled", false)) {
             AutoWakeService.start(this)
         }
+        // V15.49.0 若用户开启「启动自动投屏」，打开软件后自动先归 DIM 0 再切到 M3（或所选模式）并启动仪表投射
+        if (prefs.getBoolean("auto_cast_on_launch", false)) {
+            window.decorView.postDelayed({
+                runCatching {
+                    val displays = listDisplays()
+                    val targetId = displays.firstOrNull { it.displayId == 2 }?.displayId
+                        ?: displays.firstOrNull { it.displayId == 1 }?.displayId
+                    if (targetId != null && clusterPresentation == null) {
+                        val savedSkinId = prefs.getString("selected_cluster_skin_id", null)
+                        val allSkins = ClusterSkinCatalog.loadAllSkins(this)
+                        val skin = allSkins.firstOrNull { it.id == savedSkinId } ?: allSkins.first()
+                        GeelyDimProjection.currentMode = GeelyDimProjection.currentMode.takeIf { it in 1..4 } ?: 3
+                        startClusterCast(targetId, skin, VehicleSnapshot())
+                    }
+                }
+            }, 900L)
+        }
 
         lanServer = LanUploadServer(
             soundDirProvider = { soundManager.getPrimarySoundDir() },
@@ -520,8 +537,8 @@ class MainActivity : ComponentActivity() {
         if (displayId == 1 || displayId == 2) {
             // V15.41.0 更新重装或异常中断后车机 DIM 可能卡在旧投射态导致发黑，先强制归 0 复位再激活
             runCatching { GeelyDimProjection.setProjection(false, this, 0) }
-            runCatching { Thread.sleep(160L) }
-            dimSwitchActive = GeelyDimProjection.setProjection(true, this)
+            runCatching { Thread.sleep(260L) }
+            dimSwitchActive = GeelyDimProjection.setProjection(true, this, GeelyDimProjection.currentMode)
         }
         val pres = ClusterPresentation.createAndShow(this, display, skin, snapshot) {
             runOnUiThread {
@@ -5087,7 +5104,36 @@ private fun ControlScreen(
             }
 
             // V14.8.4 全图标化空调快捷按键排（统一汽车矢量图标 + 暗影未激活 / 亮色激活高对比样式）
-            var quickPassScreenOn by remember { mutableStateOf(true) }
+            var quickPassScreenOn by remember {
+                mutableStateOf(
+                    run {
+                        val v = com.xingyuel.cockpit.automation.AdvancedVhalBridge.getFunctionValue(
+                            com.xingyuel.cockpit.automation.AdvancedVhalBridge.FUNC_PASSENGER_SCREEN,
+                            com.xingyuel.cockpit.automation.AdvancedVhalBridge.ZONE_GLOBAL
+                        ) ?: com.xingyuel.cockpit.automation.AdvancedVhalBridge.getFunctionValue(
+                            com.xingyuel.cockpit.automation.AdvancedVhalBridge.FUNC_PASSENGER_SCREEN,
+                            0
+                        )
+                        if (v == 0) false else true
+                    }
+                )
+            }
+            LaunchedEffect(Unit) {
+                while (true) {
+                    val v = runCatching {
+                        com.xingyuel.cockpit.automation.AdvancedVhalBridge.getFunctionValue(
+                            com.xingyuel.cockpit.automation.AdvancedVhalBridge.FUNC_PASSENGER_SCREEN,
+                            com.xingyuel.cockpit.automation.AdvancedVhalBridge.ZONE_GLOBAL
+                        ) ?: com.xingyuel.cockpit.automation.AdvancedVhalBridge.getFunctionValue(
+                            com.xingyuel.cockpit.automation.AdvancedVhalBridge.FUNC_PASSENGER_SCREEN,
+                            0
+                        )
+                    }.getOrNull()
+                    if (v == 1) quickPassScreenOn = true
+                    else if (v == 0) quickPassScreenOn = false
+                    kotlinx.coroutines.delay(2500L)
+                }
+            }
             var quickNightMode by remember { mutableStateOf(false) }
 
             Row(
@@ -7196,7 +7242,12 @@ private fun ClusterCastScreen(
     var replayKey by remember { mutableStateOf(0) }
     var gridEnabled by remember { mutableStateOf(ClusterOverlayConfig.showCalibrationGrid) }
     var dimMode by remember { mutableStateOf(GeelyDimProjection.currentMode) }
-    var cropMode by remember { mutableStateOf(ClusterOverlayConfig.cropMode) }
+    val castPrefs = remember(dimCtx) { dimCtx.getSharedPreferences("xyl_prefs", Context.MODE_PRIVATE) }
+    var autoCastOnLaunch by remember { mutableStateOf(castPrefs.getBoolean("auto_cast_on_launch", false)) }
+    val cropMode = 0
+    LaunchedEffect(Unit) {
+        ClusterOverlayConfig.cropMode = 0
+    }
     // V15.10.0 两大面板左右互换状态（默认：目标屏幕在左、仪表预览在右），支持点「⇄」或长按标题栏互换并持久化
     val castPrefs = remember(castCtx) { castCtx.getSharedPreferences("xyl_prefs", Context.MODE_PRIVATE) }
     var targetOnLeft by remember { mutableStateOf(castPrefs.getBoolean("cluster_target_left", true)) }
@@ -7291,6 +7342,20 @@ private fun ClusterCastScreen(
                             .padding(horizontal = 10.dp, vertical = 4.dp)
                     ) {
                         Text("编辑模块", color = ui.accent, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(ui.bgCard)
+                            .border(1.dp, ui.border, RoundedCornerShape(999.dp))
+                            .bubbleClickable {
+                                com.xingyuel.cockpit.ui.CustomClusterLayoutStore.resetForSkin(dimCtx, activeSkin)
+                                onToggleGridRefresh()
+                                CockpitBannerBus.show("已恢复「${activeSkin.title}」默认模块布局")
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text("恢复默认", color = ui.textSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                     }
                     Box(
                         modifier = Modifier
@@ -7550,23 +7615,28 @@ private fun ClusterCastScreen(
                         .weight(1f)
                         .height(38.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(if (cropOpen) ui.accent.copy(alpha = 0.22f) else ui.bgCard)
-                        .border(1.dp, if (cropOpen) ui.accent else ui.border, RoundedCornerShape(12.dp))
+                        .background(if (autoCastOnLaunch) Color(0xFF16A34A).copy(alpha = 0.20f) else ui.bgCard)
+                        .border(1.dp, if (autoCastOnLaunch) Color(0xFF16A34A) else ui.border, RoundedCornerShape(12.dp))
                         .bubbleClickable {
-                            expandedCastMenu = if (cropOpen) null else "crop"
-                            castMenuToken++
+                            val next = !autoCastOnLaunch
+                            autoCastOnLaunch = next
+                            castPrefs.edit().putBoolean("auto_cast_on_launch", next).apply()
+                            CockpitBannerBus.show(
+                                if (next) "已开启：打开软件自动先归 0 再切 M${dimMode} 投屏"
+                                else "已关闭启动自动投屏"
+                            )
                         }
                         .padding(horizontal = 10.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(Color(0xFF38BDF8)))
-                        Text("画幅比例", color = ui.textSecondary, fontSize = 11.sp, maxLines = 1, softWrap = false)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(if (autoCastOnLaunch) Color(0xFF22C55E) else ui.textSecondary.copy(alpha = 0.5f)))
+                        Text("自动投屏", color = ui.textSecondary, fontSize = 11.sp, maxLines = 1, softWrap = false)
                     }
                     Text(
-                        "$cropLabel ${if (cropOpen) "▴" else "▾"}",
-                        color = if (cropOpen) ui.accent else ui.textPrimary,
+                        if (autoCastOnLaunch) "开" else "关",
+                        color = if (autoCastOnLaunch) Color(0xFF16A34A) else ui.textPrimary,
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.ExtraBold,
                         maxLines = 1,
@@ -7616,28 +7686,6 @@ private fun ClusterCastScreen(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text("M$m", color = if (sel) Color.White else ui.textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                            }
-                        }
-                    } else if (expandedCastMenu == "crop") {
-                        listOf(0 to "上 720", 1 to "居中 720", 2 to "全高").forEach { (cm, label) ->
-                            val sel = cropMode == cm
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(32.dp)
-                                    .clip(RoundedCornerShape(9.dp))
-                                    .background(if (sel) ui.accent else ui.bgPanel)
-                                    .border(1.dp, if (sel) ui.accent else ui.border, RoundedCornerShape(9.dp))
-                                    .bubbleClickable {
-                                        cropMode = cm
-                                        ClusterOverlayConfig.cropMode = cm
-                                        onToggleGridRefresh()
-                                        expandedCastMenu = null
-                                        CockpitBannerBus.show("画幅已切换为：$label")
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(label, color = if (sel) Color.White else ui.textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                             }
                         }
                     }
