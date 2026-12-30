@@ -7242,14 +7242,13 @@ private fun ClusterCastScreen(
     var replayKey by remember { mutableStateOf(0) }
     var gridEnabled by remember { mutableStateOf(ClusterOverlayConfig.showCalibrationGrid) }
     var dimMode by remember { mutableStateOf(GeelyDimProjection.currentMode) }
-    val castPrefs = remember(dimCtx) { dimCtx.getSharedPreferences("xyl_prefs", Context.MODE_PRIVATE) }
-    var autoCastOnLaunch by remember { mutableStateOf(castPrefs.getBoolean("auto_cast_on_launch", false)) }
     val cropMode = 0
     LaunchedEffect(Unit) {
         ClusterOverlayConfig.cropMode = 0
     }
     // V15.10.0 两大面板左右互换状态（默认：目标屏幕在左、仪表预览在右），支持点「⇄」或长按标题栏互换并持久化
     val castPrefs = remember(castCtx) { castCtx.getSharedPreferences("xyl_prefs", Context.MODE_PRIVATE) }
+    var autoCastOnLaunch by remember { mutableStateOf(castPrefs.getBoolean("auto_cast_on_launch", false)) }
     var targetOnLeft by remember { mutableStateOf(castPrefs.getBoolean("cluster_target_left", true)) }
     fun swapCastPanels() {
         targetOnLeft = !targetOnLeft
