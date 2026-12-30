@@ -368,7 +368,7 @@ fun ClusterEditorOverlay(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        "拖动模块或用方向键微调上下左右位置；每个主题独立保存",
+                        "分层编辑：底图壁纸 → 独立功能层（长条/圆盘按主题真实形状渲染）→ 原厂对照层",
                         color = textSecondary,
                         fontSize = 10.sp,
                         maxLines = 1,
@@ -468,14 +468,17 @@ fun ClusterEditorOverlay(
                     )
                 }
 
-                // 可自由拖动的小组件层
+                // 可自由拖动的小组件层（V15.45.0 严格按主题真实图层形状渲染：长条主题画斜切能量条，圆盘主题画圆表盘）
+                val isBarSkin = skin.id == "mecha_blueprint_dark"
                 val nav = AutoNaviBridge.latestGlobal
                 val media = MediaNotificationStore.nowPlaying
                 items.filter { it.visible }.forEach { item ->
                     val isSel = item.id == selectedId
                     val itemColor = Color(item.accentHex)
-                    val wPx = (canvasSize.width * item.kind.defaultW * item.scale).coerceAtLeast(36f)
-                    val hPx = (canvasSize.height * item.kind.defaultH * item.scale).coerceAtLeast(22f)
+                    val effW = if (isBarSkin && (item.kind == ClusterWidgetKind.RPM_DIAL || item.kind == ClusterWidgetKind.SPEED_DIAL)) 0.275f else item.kind.defaultW
+                    val effH = if (isBarSkin && (item.kind == ClusterWidgetKind.RPM_DIAL || item.kind == ClusterWidgetKind.SPEED_DIAL)) 0.165f else item.kind.defaultH
+                    val wPx = (canvasSize.width * effW * item.scale).coerceAtLeast(36f)
+                    val hPx = (canvasSize.height * effH * item.scale).coerceAtLeast(22f)
                     val leftPx = (canvasSize.width * item.xFrac - wPx / 2f).roundToInt()
                     val topPx = (canvasSize.height * item.yFrac - hPx / 2f).roundToInt()
                     val density = androidx.compose.ui.platform.LocalDensity.current
@@ -513,18 +516,38 @@ fun ClusterEditorOverlay(
                         contentAlignment = Alignment.Center
                     ) {
                         when (item.kind) {
-                            ClusterWidgetKind.RPM_DIAL -> MiniDialPreview(
-                                color = itemColor,
-                                fraction = ((snapshot.rpm ?: 1800) / 8000f).coerceIn(0f, 1f),
-                                valueText = "${((snapshot.rpm ?: 0) / 1000f).let { String.format("%.1f", it) }}",
-                                unitText = "×1000rpm"
-                            )
-                            ClusterWidgetKind.SPEED_DIAL -> MiniDialPreview(
-                                color = itemColor,
-                                fraction = ((snapshot.speedKmh ?: 0) / 240f).coerceIn(0f, 1f),
-                                valueText = "${snapshot.speedKmh ?: 0}",
-                                unitText = "km/h"
-                            )
+                            ClusterWidgetKind.RPM_DIAL -> if (isBarSkin) {
+                                MiniEnergyBarPreview(
+                                    color = itemColor,
+                                    fraction = ((snapshot.rpm ?: 1800) / 8000f).coerceIn(0.08f, 1f),
+                                    titleText = "${snapshot.rpm ?: 0} RPM",
+                                    subText = "GEAR ${snapshot.gear} · THROTTLE ${snapshot.accelPercent?.toInt() ?: 0}%",
+                                    flipRight = false
+                                )
+                            } else {
+                                MiniDialPreview(
+                                    color = itemColor,
+                                    fraction = ((snapshot.rpm ?: 1800) / 8000f).coerceIn(0f, 1f),
+                                    valueText = "${((snapshot.rpm ?: 0) / 1000f).let { String.format("%.1f", it) }}",
+                                    unitText = "×1000rpm"
+                                )
+                            }
+                            ClusterWidgetKind.SPEED_DIAL -> if (isBarSkin) {
+                                MiniEnergyBarPreview(
+                                    color = itemColor,
+                                    fraction = ((snapshot.speedKmh ?: 0) / 240f).coerceIn(0.08f, 1f),
+                                    titleText = "${snapshot.speedKmh ?: 0} KM/H",
+                                    subText = "BRAKE ${snapshot.brakePercent?.toInt() ?: 0}% · STEER ${snapshot.steeringAngleRaw?.toInt() ?: 0}°",
+                                    flipRight = true
+                                )
+                            } else {
+                                MiniDialPreview(
+                                    color = itemColor,
+                                    fraction = ((snapshot.speedKmh ?: 0) / 240f).coerceIn(0f, 1f),
+                                    valueText = "${snapshot.speedKmh ?: 0}",
+                                    unitText = "km/h"
+                                )
+                            }
                             ClusterWidgetKind.MUSIC_LYRICS -> {
                                 Column(
                                     modifier = Modifier
@@ -832,5 +855,60 @@ private fun MiniDialPreview(
             Text(valueText, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
             Text(unitText, color = Color.White.copy(alpha = 0.72f), fontSize = 6.5.sp, maxLines = 1)
         }
+    }
+}
+
+@Composable
+private fun MiniEnergyBarPreview(
+    color: Color,
+    fraction: Float,
+    titleText: String,
+    subText: String,
+    flipRight: Boolean
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0x66060D1A))
+            .padding(horizontal = 6.dp, vertical = 3.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = if (flipRight) Alignment.End else Alignment.Start
+    ) {
+        Text(
+            text = titleText,
+            color = Color.White,
+            fontSize = 9.5.sp,
+            fontWeight = FontWeight.ExtraBold,
+            maxLines = 1
+        )
+        Spacer(modifier = Modifier.height(2.dp))
+        Canvas(modifier = Modifier.fillMaxWidth().height(9.dp)) {
+            val segs = 12
+            val gap = 2.dp.toPx()
+            val segW = (size.width - gap * (segs - 1)) / segs
+            val skew = 3.dp.toPx() * (if (flipRight) -1f else 1f)
+            val activeCount = (fraction * segs).toInt().coerceIn(1, segs)
+            for (i in 0 until segs) {
+                val idx = if (flipRight) segs - 1 - i else i
+                val x0 = i * (segW + gap)
+                val lit = idx < activeCount
+                val path = androidx.compose.ui.graphics.Path().apply {
+                    moveTo(x0 + skew.coerceAtLeast(0f), 0f)
+                    lineTo(x0 + segW + skew.coerceAtLeast(0f), 0f)
+                    lineTo(x0 + segW - skew.coerceAtMost(0f), size.height)
+                    lineTo(x0 - skew.coerceAtMost(0f), size.height)
+                    close()
+                }
+                drawPath(path, color = if (lit) color else color.copy(alpha = 0.22f))
+            }
+        }
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+            text = subText,
+            color = Color(0xFF93C5FD),
+            fontSize = 6.5.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
