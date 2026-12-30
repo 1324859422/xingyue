@@ -1,6 +1,7 @@
 package com.xingyuel.cockpit.ui
 
 import android.Manifest
+import android.content.Context
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -67,7 +68,10 @@ fun CarPhoneLinkOverlay(
     var ip3 by remember(st.targetIp, st.localIp) { mutableStateOf(initOctets[2]) }
     var ip4 by remember(st.targetIp, st.localIp) { mutableStateOf(initOctets[3]) }
     var showManualIpModal by remember { mutableStateOf(false) }
-    var roleExpanded by remember { mutableStateOf(false) }
+    val isCompact = LocalCompactLayout.current
+    val linkUiPrefs = remember(context) { context.getSharedPreferences("binz_link_ui", Context.MODE_PRIVATE) }
+    var rolePicked by remember { mutableStateOf(linkUiPrefs.getBoolean("role_picked", false)) }
+    var showRolePickerModal by remember { mutableStateOf(false) }
 
     val btPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -96,7 +100,7 @@ fun CarPhoneLinkOverlay(
         Column(
             modifier = Modifier
                 .fillMaxWidth(0.92f)
-                .widthIn(max = 780.dp)
+                .widthIn(max = 980.dp)
                 .fillMaxHeight(0.88f)
                 .clip(RoundedCornerShape(22.dp))
                 .background(bgMain)
@@ -147,6 +151,27 @@ fun CarPhoneLinkOverlay(
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    // V15.70 身份选择胶囊移入顶栏：未选显示醒目红橙「选择身份」，选定后记忆为蓝色「车机端/手机端」
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(if (rolePicked) accentSoft else Color(0xFFDC2626))
+                            .border(1.dp, if (rolePicked) accent.copy(alpha = 0.65f) else Color(0xFFDC2626), RoundedCornerShape(50))
+                            .clickable { showRolePickerModal = true }
+                            .padding(horizontal = 11.dp, vertical = 5.dp)
+                    ) {
+                        Text(
+                            text = when {
+                                !rolePicked -> "选择身份 ▾"
+                                st.role == LinkRole.CAR_SENDER -> "车机端 ▾"
+                                else -> "手机端 ▾"
+                            },
+                            color = if (rolePicked) accent else Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1
+                        )
+                    }
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
@@ -192,81 +217,6 @@ fun CarPhoneLinkOverlay(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // 1. 身份切换（选好后自动折叠成紧凑小条，点「切换」展开修改）
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(bgPanel)
-                        .border(1.dp, border, RoundedCornerShape(12.dp))
-                        .clickable { roleExpanded = !roleExpanded }
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("当前身份", color = textSecondary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .background(accentSoft)
-                                    .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(50))
-                                    .padding(horizontal = 10.dp, vertical = 2.dp)
-                            ) {
-                                Text(
-                                    if (st.role == LinkRole.CAR_SENDER) "我是车机端" else "我是手机端",
-                                    color = accent,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.ExtraBold
-                                )
-                            }
-                        }
-                        Text(
-                            if (roleExpanded) "收起 ▲" else "切换 ▾",
-                            color = textSecondary,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                    if (roleExpanded) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            listOf(
-                                LinkRole.CAR_SENDER to "我是车机端",
-                                LinkRole.PHONE_RECEIVER to "我是手机端"
-                            ).forEach { (role, label) ->
-                                val sel = st.role == role
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(34.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(if (sel) accent else bgCard)
-                                        .border(1.dp, if (sel) accent else border, RoundedCornerShape(10.dp))
-                                        .clickable {
-                                            CarPhoneLinkManager.setRole(context, role)
-                                            roleExpanded = false
-                                        },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        label,
-                                        color = if (sel) Color.White else textPrimary,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.ExtraBold
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
                 if (!st.enabled) {
                     Box(
                         modifier = Modifier
@@ -290,7 +240,9 @@ fun CarPhoneLinkOverlay(
                         }
                     }
                 } else {
-                    // 2. Wi-Fi 局域网通道卡片（支持自动扫描点选 + 手动兜底）
+                    val wifiCard: @Composable (Modifier) -> Unit = { cardMod ->
+                        Box(modifier = cardMod) {
+                            // 2. Wi-Fi 局域网通道卡片（支持自动扫描点选 + 手动兜底）
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -307,7 +259,7 @@ fun CarPhoneLinkOverlay(
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(if (st.wifiConnected) green else if (st.wifiListening) orange else textSecondary))
-                                Text("Wi-Fi 局域网通道（优先）", color = textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                                Text("Wi-Fi 局域网", color = textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Text(
@@ -448,8 +400,11 @@ fun CarPhoneLinkOverlay(
                             }
                         }
                     }
-
-                    // 3. 蓝牙 SPP 通道卡片（带 Android 12–17 运行时授权按钮）
+                        }
+                    }
+                    val btCard: @Composable (Modifier) -> Unit = { cardMod ->
+                        Box(modifier = cardMod) {
+                            // 3. 蓝牙 SPP 通道卡片（带 Android 12–17 运行时授权按钮）
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -466,7 +421,7 @@ fun CarPhoneLinkOverlay(
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(if (st.btConnected) green else if (st.btListening) orange else textSecondary))
-                                Text("蓝牙通道（断网兜底）", color = textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                                Text("蓝牙通道", color = textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Text(
@@ -574,8 +529,11 @@ fun CarPhoneLinkOverlay(
                             }
                         }
                     }
-
-                    // 4. 文件双向传输区
+                        }
+                    }
+                    val fileCard: @Composable (Modifier) -> Unit = { cardMod ->
+                        Box(modifier = cardMod) {
+                            // 4. 文件双向传输区
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -636,8 +594,11 @@ fun CarPhoneLinkOverlay(
                             }
                         }
                     }
-
-                    // 5. 选择性发送车内信息（车机端）或 实时数据预览（手机端）
+                        }
+                    }
+                    val syncCard: @Composable (Modifier) -> Unit = { cardMod ->
+                        Box(modifier = cardMod) {
+                            // 5. 选择性发送车内信息（车机端）或 实时数据预览（手机端）
                     if (st.role == LinkRole.CAR_SENDER) {
                         Column(
                             modifier = Modifier
@@ -731,6 +692,92 @@ fun CarPhoneLinkOverlay(
                                     "温度：车内 ${r.indoorC ?: "--"}° / 车外 ${r.ambientC ?: "--"}° / 水温 ${r.coolantC ?: "--"}°",
                                     color = textSecondary,
                                     fontSize = 11.sp
+                                )
+                            }
+                        }
+                    }
+                        }
+                    }
+
+                    if (isCompact) {
+                        wifiCard(Modifier.fillMaxWidth())
+                        btCard(Modifier.fillMaxWidth())
+                        fileCard(Modifier.fillMaxWidth())
+                        syncCard(Modifier.fillMaxWidth())
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            wifiCard(Modifier.weight(1f))
+                            btCard(Modifier.weight(1f))
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            fileCard(Modifier.weight(1f))
+                            syncCard(Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        }
+
+        // V15.70 身份选择弹窗（点击顶栏「选择身份 / 车机端 / 手机端」弹出，选后永久记住）
+        if (showRolePickerModal) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.48f))
+                    .clickable { showRolePickerModal = false },
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth(0.82f)
+                        .widthIn(max = 380.dp)
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(bgMain)
+                        .border(1.2.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(20.dp))
+                        .clickable(enabled = false) {}
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text("请选择当前设备身份", color = textPrimary, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
+                    Text("选定后将自动记住，随时可在顶栏切换", color = textSecondary, fontSize = 11.sp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        listOf(
+                            LinkRole.CAR_SENDER to "我是车机端",
+                            LinkRole.PHONE_RECEIVER to "我是手机端"
+                        ).forEach { (role, label) ->
+                            val sel = rolePicked && st.role == role
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(46.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (sel) accent else bgCard)
+                                    .border(1.2.dp, if (sel) accent else border, RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        CarPhoneLinkManager.setRole(context, role)
+                                        rolePicked = true
+                                        linkUiPrefs.edit().putBoolean("role_picked", true).apply()
+                                        showRolePickerModal = false
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    label,
+                                    color = if (sel) Color.White else textPrimary,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.ExtraBold
                                 )
                             }
                         }

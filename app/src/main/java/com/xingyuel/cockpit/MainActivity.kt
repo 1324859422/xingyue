@@ -7844,6 +7844,14 @@ private fun ClusterCastScreen(
         castPrefs.edit().putBoolean("cluster_target_left", targetOnLeft).apply()
         CockpitBannerBus.show(if (targetOnLeft) "已切换：目标屏幕在左 · 预览在右" else "已切换：预览在左 · 目标屏幕在右")
     }
+    // V15.70 真实抬起跟手拖拽互换（与首页看板一致：长按抬起带蓝框跟手移动，松手才互换，取消自动回弹）
+    var draggingCastPanel by remember { mutableStateOf<String?>(null) }
+    var castDragOffset by remember { mutableStateOf(Offset.Zero) }
+    var castHoverSwap by remember { mutableStateOf(false) }
+    var targetPanelWidth by remember { mutableFloatStateOf(0f) }
+    var previewPanelWidth by remember { mutableFloatStateOf(0f) }
+    var targetPanelHeight by remember { mutableFloatStateOf(0f) }
+    var previewPanelHeight by remember { mutableFloatStateOf(0f) }
     // V15.10.0 仿空调座椅浮条：点「DIM 模式」/「画幅」平滑弹出单行选择条，选完或 3.5 秒自动收起
     var expandedCastMenu by remember { mutableStateOf<String?>(null) }
     var castMenuToken by remember { mutableIntStateOf(0) }
@@ -7873,36 +7881,78 @@ private fun ClusterCastScreen(
         label = "cast_glow_border"
     )
     val castPreviewPanel: @Composable (Modifier) -> Unit = { mod ->
+        val isDragging = draggingCastPanel == "preview"
+        val isHoveredTarget = draggingCastPanel == "target" && castHoverSwap
+        val dragScale by animateFloatAsState(
+            targetValue = if (isDragging) 1.025f else 1f,
+            label = "cast_preview_scale"
+        )
+        val panelBorderWidth = when {
+            isDragging -> 2.dp
+            isHoveredTarget -> 1.8.dp
+            casting -> 1.6.dp
+            else -> 1.dp
+        }
+        val panelBorderColor = when {
+            isDragging -> ui.accent
+            isHoveredTarget -> ui.accent.copy(alpha = 0.72f)
+            else -> castGlowBorder
+        }
         Column(
             modifier = mod
+                .zIndex(if (isDragging) 10f else 0f)
+                .onGloballyPositioned { coords ->
+                    previewPanelWidth = coords.size.width.toFloat()
+                    previewPanelHeight = coords.size.height.toFloat()
+                }
+                .graphicsLayer {
+                    translationX = if (isDragging) castDragOffset.x else 0f
+                    translationY = if (isDragging) castDragOffset.y else 0f
+                    scaleX = dragScale
+                    scaleY = dragScale
+                    shadowElevation = if (isDragging) 18f else 0f
+                }
                 .clip(RoundedCornerShape(20.dp))
-                .background(ui.bgPanel)
-                .border(if (casting) 1.6.dp else 1.dp, castGlowBorder, RoundedCornerShape(20.dp))
+                .background(if (isHoveredTarget) ui.accentSoft.copy(alpha = 0.35f) else ui.bgPanel)
+                .border(panelBorderWidth, panelBorderColor, RoundedCornerShape(20.dp))
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .pointerInput(Unit) {
-                        var dragAcc = 0f
-                        var swappedThisDrag = false
+                    .pointerInput(isCompact, targetOnLeft) {
                         detectDragGesturesAfterLongPress(
                             onDragStart = {
-                                dragAcc = 0f
-                                swappedThisDrag = false
-                                CockpitBannerBus.show("按住左右拖动即可交换两块面板")
+                                draggingCastPanel = "preview"
+                                castDragOffset = Offset.Zero
+                                castHoverSwap = false
+                                CockpitBannerBus.show("拖动到另一块面板上方松手即可交换")
                             },
                             onDrag = { change, dragAmount ->
                                 change.consume()
-                                dragAcc += dragAmount.x
-                                if (!swappedThisDrag && kotlin.math.abs(dragAcc) > 110f) {
-                                    swappedThisDrag = true
-                                    swapCastPanels()
+                                castDragOffset += dragAmount
+                                val shouldSwap = if (isCompact) {
+                                    val thr = (previewPanelHeight * 0.25f).coerceAtLeast(80f)
+                                    if (targetOnLeft) castDragOffset.y < -thr else castDragOffset.y > thr
+                                } else {
+                                    val thr = (previewPanelWidth * 0.25f).coerceAtLeast(90f)
+                                    if (targetOnLeft) castDragOffset.x < -thr else castDragOffset.x > thr
                                 }
+                                castHoverSwap = shouldSwap
                             },
-                            onDragEnd = { dragAcc = 0f; swappedThisDrag = false },
-                            onDragCancel = { dragAcc = 0f; swappedThisDrag = false }
+                            onDragEnd = {
+                                val doSwap = castHoverSwap
+                                draggingCastPanel = null
+                                castDragOffset = Offset.Zero
+                                castHoverSwap = false
+                                if (doSwap) swapCastPanels()
+                            },
+                            onDragCancel = {
+                                draggingCastPanel = null
+                                castDragOffset = Offset.Zero
+                                castHoverSwap = false
+                            }
                         )
                     },
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -8024,29 +8074,77 @@ private fun ClusterCastScreen(
         }
     }
     val castTargetPanel: @Composable (Modifier) -> Unit = { mod ->
-        Column(modifier = mod.clip(RoundedCornerShape(18.dp)).background(ui.bgPanel).border(1.dp, ui.border, RoundedCornerShape(18.dp)).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        val isDragging = draggingCastPanel == "target"
+        val isHoveredTarget = draggingCastPanel == "preview" && castHoverSwap
+        val dragScale by animateFloatAsState(
+            targetValue = if (isDragging) 1.025f else 1f,
+            label = "cast_target_scale"
+        )
+        val panelBorderWidth = when {
+            isDragging -> 2.dp
+            isHoveredTarget -> 1.8.dp
+            else -> 1.dp
+        }
+        val panelBorderColor = when {
+            isDragging -> ui.accent
+            isHoveredTarget -> ui.accent.copy(alpha = 0.72f)
+            else -> ui.border
+        }
+        Column(
+            modifier = mod
+                .zIndex(if (isDragging) 10f else 0f)
+                .onGloballyPositioned { coords ->
+                    targetPanelWidth = coords.size.width.toFloat()
+                    targetPanelHeight = coords.size.height.toFloat()
+                }
+                .graphicsLayer {
+                    translationX = if (isDragging) castDragOffset.x else 0f
+                    translationY = if (isDragging) castDragOffset.y else 0f
+                    scaleX = dragScale
+                    scaleY = dragScale
+                    shadowElevation = if (isDragging) 18f else 0f
+                }
+                .clip(RoundedCornerShape(18.dp))
+                .background(if (isHoveredTarget) ui.accentSoft.copy(alpha = 0.35f) else ui.bgPanel)
+                .border(panelBorderWidth, panelBorderColor, RoundedCornerShape(18.dp))
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .pointerInput(Unit) {
-                        var dragAcc = 0f
-                        var swappedThisDrag = false
+                    .pointerInput(isCompact, targetOnLeft) {
                         detectDragGesturesAfterLongPress(
                             onDragStart = {
-                                dragAcc = 0f
-                                swappedThisDrag = false
-                                CockpitBannerBus.show("按住左右拖动即可交换两块面板")
+                                draggingCastPanel = "target"
+                                castDragOffset = Offset.Zero
+                                castHoverSwap = false
+                                CockpitBannerBus.show("拖动到另一块面板上方松手即可交换")
                             },
                             onDrag = { change, dragAmount ->
                                 change.consume()
-                                dragAcc += dragAmount.x
-                                if (!swappedThisDrag && kotlin.math.abs(dragAcc) > 110f) {
-                                    swappedThisDrag = true
-                                    swapCastPanels()
+                                castDragOffset += dragAmount
+                                val shouldSwap = if (isCompact) {
+                                    val thr = (targetPanelHeight * 0.25f).coerceAtLeast(80f)
+                                    if (targetOnLeft) castDragOffset.y > thr else castDragOffset.y < -thr
+                                } else {
+                                    val thr = (targetPanelWidth * 0.25f).coerceAtLeast(90f)
+                                    if (targetOnLeft) castDragOffset.x > thr else castDragOffset.x < -thr
                                 }
+                                castHoverSwap = shouldSwap
                             },
-                            onDragEnd = { dragAcc = 0f; swappedThisDrag = false },
-                            onDragCancel = { dragAcc = 0f; swappedThisDrag = false }
+                            onDragEnd = {
+                                val doSwap = castHoverSwap
+                                draggingCastPanel = null
+                                castDragOffset = Offset.Zero
+                                castHoverSwap = false
+                                if (doSwap) swapCastPanels()
+                            },
+                            onDragCancel = {
+                                draggingCastPanel = null
+                                castDragOffset = Offset.Zero
+                                castHoverSwap = false
+                            }
                         )
                     },
                 horizontalArrangement = Arrangement.SpaceBetween,
