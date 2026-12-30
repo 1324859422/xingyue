@@ -13,8 +13,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -49,7 +53,19 @@ fun CarPhoneLinkOverlay(
 ) {
     val context = LocalContext.current
     val st by CarPhoneLinkManager.state.collectAsState()
-    var ipInput by remember(st.targetIp) { mutableStateOf(st.targetIp) }
+    val initOctets = remember(st.targetIp, st.localIp) {
+        val srcParts = st.targetIp.split(".")
+        val locParts = st.localIp.split(".")
+        val p0 = srcParts.getOrNull(0)?.takeIf { it.isNotBlank() } ?: locParts.getOrNull(0)?.takeIf { it.isNotBlank() } ?: "192"
+        val p1 = srcParts.getOrNull(1)?.takeIf { it.isNotBlank() } ?: locParts.getOrNull(1)?.takeIf { it.isNotBlank() } ?: "168"
+        val p2 = srcParts.getOrNull(2).orEmpty()
+        val p3 = srcParts.getOrNull(3).orEmpty()
+        listOf(p0, p1, p2, p3)
+    }
+    var ip1 by remember(st.targetIp, st.localIp) { mutableStateOf(initOctets[0]) }
+    var ip2 by remember(st.targetIp, st.localIp) { mutableStateOf(initOctets[1]) }
+    var ip3 by remember(st.targetIp, st.localIp) { mutableStateOf(initOctets[2]) }
+    var ip4 by remember(st.targetIp, st.localIp) { mutableStateOf(initOctets[3]) }
 
     val btPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -330,7 +346,10 @@ fun CarPhoneLinkOverlay(
                                                 .background(chipBg)
                                                 .border(1.dp, chipColor.copy(alpha = 0.6f), RoundedCornerShape(50))
                                                 .clickable {
-                                                    ipInput = peer.ip
+                                                    val ps = peer.ip.split(".")
+                                                    if (ps.size == 4) {
+                                                        ip1 = ps[0]; ip2 = ps[1]; ip3 = ps[2]; ip4 = ps[3]
+                                                    }
                                                     CarPhoneLinkManager.selectWifiPeer(context, peer)
                                                 }
                                                 .padding(horizontal = 11.dp, vertical = 6.dp),
@@ -362,38 +381,78 @@ fun CarPhoneLinkOverlay(
                             )
                         }
 
-                        // 手动 IP 兜底输入
+                        // 手动分段 IP 兜底输入：默认 192.168.xx.xx（前两段可改，后两段直接填 + 保存直连）
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            OutlinedTextField(
-                                value = ipInput,
-                                onValueChange = { ipInput = it },
-                                placeholder = { Text("或手动输入 IP，如 192.168.2.53", fontSize = 11.sp, color = textSecondary) },
-                                singleLine = true,
-                                modifier = Modifier.weight(1f),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedBorderColor = accent,
-                                    unfocusedBorderColor = border,
-                                    focusedTextColor = textPrimary,
-                                    unfocusedTextColor = textPrimary
-                                )
-                            )
+                            @Composable
+                            fun IpOctetBox(
+                                value: String,
+                                placeholder: String,
+                                onChange: (String) -> Unit,
+                                modifier: Modifier
+                            ) {
+                                Box(
+                                    modifier = modifier
+                                        .height(38.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(bgCard)
+                                        .border(1.dp, if (value.isNotBlank()) accent.copy(alpha = 0.55f) else border, RoundedCornerShape(10.dp))
+                                        .padding(horizontal = 4.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    if (value.isEmpty()) {
+                                        Text(placeholder, color = textSecondary.copy(alpha = 0.55f), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                    BasicTextField(
+                                        value = value,
+                                        onValueChange = { raw ->
+                                            val digits = raw.filter { it.isDigit() }.take(3)
+                                            if (digits.isEmpty() || (digits.toIntOrNull() ?: 999) <= 255) {
+                                                onChange(digits)
+                                            }
+                                        },
+                                        singleLine = true,
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                        textStyle = TextStyle(
+                                            color = textPrimary,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            textAlign = TextAlign.Center
+                                        ),
+                                        cursorBrush = SolidColor(accent),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            }
+                            IpOctetBox(ip1, "192", { ip1 = it }, Modifier.weight(1f))
+                            Text(".", color = textSecondary, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
+                            IpOctetBox(ip2, "168", { ip2 = it }, Modifier.weight(1f))
+                            Text(".", color = textSecondary, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
+                            IpOctetBox(ip3, "xx", { ip3 = it }, Modifier.weight(1f))
+                            Text(".", color = textSecondary, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
+                            IpOctetBox(ip4, "xx", { ip4 = it }, Modifier.weight(1f))
                             Box(
                                 modifier = Modifier
-                                    .height(44.dp)
+                                    .height(38.dp)
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(accent)
                                     .clickable {
-                                        CarPhoneLinkManager.setTargetIp(context, ipInput)
-                                        CarPhoneLinkManager.testWifiConnection()
+                                        val a = ip1.ifBlank { "192" }
+                                        val b = ip2.ifBlank { "168" }
+                                        val c = ip3.trim()
+                                        val d = ip4.trim()
+                                        if (c.isNotBlank() && d.isNotBlank()) {
+                                            CarPhoneLinkManager.setTargetIp(context, "$a.$b.$c.$d")
+                                            CarPhoneLinkManager.testWifiConnection()
+                                        }
                                     }
                                     .padding(horizontal = 14.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text("检测连接", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                Text("保存", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                             }
                         }
                     }
