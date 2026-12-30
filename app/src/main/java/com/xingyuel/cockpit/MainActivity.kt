@@ -3872,7 +3872,7 @@ private fun CockpitApp(
                         CarPhoneLinkManager.sendFile(context, f)
                         CockpitBannerBus.show("正在发送：${f.name}")
                     } else {
-                        CockpitBannerBus.show("无法读取该文件路径", CockpitBannerTone.WARN)
+                        CockpitBannerBus.show("无法读取该文件路径", CockpitBannerTone.ERROR)
                     }
                 }
             },
