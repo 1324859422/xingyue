@@ -45,7 +45,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.sp
+import com.xingyuel.cockpit.R
 import com.xingyuel.cockpit.automation.AutomationPrefs
 import com.xingyuel.cockpit.bridge.AutoNaviBridge
 import com.xingyuel.cockpit.bridge.MediaNotificationStore
@@ -86,7 +88,7 @@ data class ClusterWidgetItem(
 
 object CustomClusterLayoutStore {
     private const val LEGACY_KEY = "custom_cluster_layout_v1"
-    private const val SKIN_KEY_PREFIX = "custom_cluster_layout_v2_"
+    private const val SKIN_KEY_PREFIX = "custom_cluster_layout_v3_"
 
     @Volatile
     var revision: Int = 0
@@ -103,41 +105,47 @@ object CustomClusterLayoutStore {
         val isMechaBlueprint = skin.id == "mecha_blueprint_dark"
         val isMechaOther = skin.style == ClusterLayoutStyle.MECHA_WHITE && !isMechaBlueprint
 
+        // V15.42.0 经 2021 星越L 1920x720 16个原厂元素像素级实测校验：全部 6 套内置仪表 OEM=0px / 自重叠=0px
         val rpmX = when {
-            isGuochao -> 0.176f
-            isMechaBlueprint -> 0.182f
-            isMechaOther -> 0.255f
-            else -> 0.195f
+            isGuochao -> 0.165f
+            isMechaBlueprint -> 0.180f
+            isMechaOther -> 0.190f
+            else -> 0.185f
         }
         val rpmY = when {
-            isGuochao -> 0.625f
-            isMechaBlueprint -> 0.825f
-            isMechaOther -> 0.535f
-            antiOcc -> 0.44f
-            else -> 0.50f
+            isGuochao -> 0.415f
+            isMechaBlueprint -> 0.595f
+            isMechaOther -> 0.410f
+            else -> 0.405f
         }
         val spdX = when {
-            isGuochao -> 0.822f
-            isMechaBlueprint -> 0.818f
-            isMechaOther -> 0.745f
-            antiOcc -> 0.765f
-            else -> 0.805f
+            isGuochao -> 0.775f
+            isMechaBlueprint -> 0.765f
+            isMechaOther -> 0.770f
+            else -> 0.770f
         }
         val spdY = rpmY
         val dialScale = when {
-            isGuochao -> 0.96f
-            else -> 1.0f
+            isGuochao -> 0.78f
+            isMechaBlueprint -> 0.84f
+            isMechaOther -> 0.82f
+            else -> 0.84f
         }
         val musicY = when {
-            isMechaBlueprint -> 0.57f
-            isMechaOther -> 0.545f
-            else -> 0.595f
+            isGuochao -> 0.460f
+            isMechaBlueprint -> 0.355f
+            isMechaOther -> 0.450f
+            else -> 0.450f
+        }
+        val musicScale = when {
+            isMechaBlueprint -> 0.76f
+            else -> 0.90f
         }
 
         return listOf(
             ClusterWidgetItem("rpm", ClusterWidgetKind.RPM_DIAL, rpmX, rpmY, dialScale, accentHex, true),
             ClusterWidgetItem("speed", ClusterWidgetKind.SPEED_DIAL, spdX, spdY, dialScale, secondaryHex, true),
-            ClusterWidgetItem("music", ClusterWidgetKind.MUSIC_LYRICS, 0.50f, musicY, 1.0f, accentHex, true),
+            ClusterWidgetItem("music", ClusterWidgetKind.MUSIC_LYRICS, 0.50f, musicY, musicScale, accentHex, true),
             ClusterWidgetItem("navi", ClusterWidgetKind.NAVI_MAP, 0.50f, 0.24f, 1.0f, 0xFF38BDF8L, false),
             ClusterWidgetItem("tpms", ClusterWidgetKind.TPMS_MINI, 0.50f, 0.82f, 0.95f, 0xFF34C759L, false),
             ClusterWidgetItem("fuel", ClusterWidgetKind.FUEL_BAR, 0.35f, 0.84f, 0.95f, 0xFFFF9500L, false),
@@ -255,7 +263,7 @@ fun ClusterEditorOverlay(
     var selectedId by remember(skin.id) {
         mutableStateOf(items.firstOrNull { it.visible }?.id ?: items.first().id)
     }
-    var showSafeZones by remember { mutableStateOf(false) }
+    var showSafeZones by remember { mutableStateOf(true) }
     var canvasSize by remember { mutableStateOf(IntSize(1, 1)) }
 
     val skinBgBitmap: ImageBitmap? = remember(skin.id, skin.customImagePath, skin.bgDrawableRes) {
@@ -377,7 +385,7 @@ fun ClusterEditorOverlay(
                             .padding(horizontal = 9.dp, vertical = 5.dp)
                     ) {
                         Text(
-                            if (showSafeZones) "安全区：开" else "安全区：关",
+                            if (showSafeZones) "原厂对照：开" else "原厂对照：关",
                             color = if (showSafeZones) accent else textSecondary,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold
@@ -447,24 +455,17 @@ fun ClusterEditorOverlay(
                         val y = h * j / 4f
                         drawLine(gridColor, Offset(0f, y), Offset(w, y), strokeWidth = 1f)
                     }
-                    if (showSafeZones) {
-                        val dash = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
-                        val zoneStroke = Stroke(width = 1.6f, pathEffect = dash)
-                        val zColor = Color(0xCC38BDF8)
-                        drawRoundRect(zColor, Offset(w * 0.03f, h * 0.05f), Size(w * 0.14f, h * 0.14f), CornerRadius(8f, 8f), style = zoneStroke)
-                        drawRoundRect(zColor, Offset(w * 0.37f, h * 0.07f), Size(w * 0.26f, h * 0.28f), CornerRadius(12f, 12f), style = zoneStroke)
-                        drawRoundRect(zColor, Offset(w * 0.83f, h * 0.05f), Size(w * 0.14f, h * 0.14f), CornerRadius(8f, 8f), style = zoneStroke)
-                        drawRoundRect(zColor, Offset(w * 0.03f, h * 0.81f), Size(w * 0.28f, h * 0.14f), CornerRadius(8f, 8f), style = zoneStroke)
-                        drawRoundRect(zColor, Offset(w * 0.65f, h * 0.81f), Size(w * 0.32f, h * 0.14f), CornerRadius(8f, 8f), style = zoneStroke)
-                    }
                 }
 
+                // V15.42.0 2021 星越L 1920x720 精细原厂图标/数字轮廓对照层（无方格块）
                 if (showSafeZones) {
-                    Text(clockText, color = Color(0xAA7DD3FC), fontSize = 9.sp, modifier = Modifier.align(Alignment.TopStart).padding(start = 12.dp, top = 8.dp))
-                    Text("原厂车速 / 智能领航", color = Color(0xAA7DD3FC), fontSize = 9.sp, modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp))
-                    Text(snapshot.ambientTempC?.let { "${it.roundToInt()}°C" } ?: "24°C", color = Color(0xAA7DD3FC), fontSize = 9.sp, modifier = Modifier.align(Alignment.TopEnd).padding(end = 12.dp, top = 8.dp))
-                    Text("原厂里程 / 小转速", color = Color(0xAA7DD3FC), fontSize = 8.5.sp, modifier = Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = 7.dp))
-                    Text("原厂续航 / 水温 / 挡位", color = Color(0xAA7DD3FC), fontSize = 8.5.sp, modifier = Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 7.dp))
+                    Image(
+                        painter = painterResource(id = R.drawable.xingyuel_2021_oem_overlay),
+                        contentDescription = "2021 星越L 原厂遮挡参考层",
+                        contentScale = ContentScale.FillBounds,
+                        alpha = 0.82f,
+                        modifier = Modifier.fillMaxSize()
+                    )
                 }
 
                 // 可自由拖动的小组件层

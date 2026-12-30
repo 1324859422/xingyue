@@ -155,6 +155,8 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectDragGestures
 import com.xingyuel.cockpit.ui.AiAssistantScreen
 import com.xingyuel.cockpit.ui.ClusterEditorOverlay
+import com.xingyuel.cockpit.ui.InAppFilePickerOverlay
+import com.xingyuel.cockpit.ui.PickerMediaFilter
 import com.xingyuel.cockpit.ui.CompactTopMenuOverlay
 import com.xingyuel.cockpit.ui.SettingsActionRow
 import com.xingyuel.cockpit.ui.SettingsAppChoice
@@ -258,8 +260,16 @@ class MainActivity : ComponentActivity() {
         com.xingyuel.cockpit.sound.UiClickSoundEngine.init(this)
 
         val prefs = getSharedPreferences("xyl_prefs", Context.MODE_PRIVATE)
-        // V15.14.0 启动防黑屏自检：若上次因崩溃或强杀未正常退出投射，自动发送 0 恢复原厂仪表
-        if (prefs.getBoolean("cluster_dirty_exit", false)) {
+        // V15.41.0 启动与版本更新防黑屏自检：覆盖安装更新或上次异常退出时，强制向 DIM 发送 0 恢复原厂仪表
+        val curVersionCode = runCatching {
+            packageManager.getPackageInfo(packageName, 0).longVersionCode
+        }.getOrDefault(0L)
+        val lastVersionCode = prefs.getLong("last_app_version_code", -1L)
+        val upgraded = curVersionCode > 0L && lastVersionCode != curVersionCode
+        if (upgraded) {
+            prefs.edit().putLong("last_app_version_code", curVersionCode).apply()
+        }
+        if (prefs.getBoolean("cluster_dirty_exit", false) || upgraded) {
             prefs.edit().putBoolean("cluster_dirty_exit", false).apply()
             runCatching {
                 GeelyDimProjection.setProjection(false, this, 0)
@@ -508,6 +518,9 @@ class MainActivity : ComponentActivity() {
         stopClusterCast()
         val display = listDisplays().firstOrNull { it.displayId == displayId } ?: return false
         if (displayId == 1 || displayId == 2) {
+            // V15.41.0 更新重装或异常中断后车机 DIM 可能卡在旧投射态导致发黑，先强制归 0 复位再激活
+            runCatching { GeelyDimProjection.setProjection(false, this, 0) }
+            runCatching { Thread.sleep(160L) }
             dimSwitchActive = GeelyDimProjection.setProjection(true, this)
         }
         val pres = ClusterPresentation.createAndShow(this, display, skin, snapshot) {
@@ -889,6 +902,7 @@ private fun CockpitApp(
     var previewSkin by remember { mutableStateOf<ClusterSkin?>(null) }
     var showSkinPickerOverlay by remember { mutableStateOf(false) }
     var pendingImportUri by remember { mutableStateOf<Uri?>(null) }
+    var showThemeImagePickerOverlay by remember { mutableStateOf(false) }
 
     var simDriving by remember { mutableStateOf(false) }
     var casting by remember { mutableStateOf(false) }
@@ -3491,7 +3505,7 @@ private fun CockpitApp(
                         clockText = clock,
                         ui = ui,
                         onTapCard = { previewSkin = it },
-                        onImportClick = { imagePicker.launch("image/*") },
+                        onImportClick = { showThemeImagePickerOverlay = true },
                         onOpenEditor = {
                             showSkinPickerOverlay = false
                             editingClusterSkin = activeSkin
@@ -3547,6 +3561,26 @@ private fun CockpitApp(
                     }
                 }
             } else null
+        )
+    }
+
+    if (showThemeImagePickerOverlay) {
+        InAppFilePickerOverlay(
+            title = "选择表盘背景图片",
+            filter = PickerMediaFilter.IMAGE_ONLY,
+            bgPanel = ui.bgPanel,
+            bgCard = ui.bgCard,
+            border = ui.border,
+            accent = ui.accent,
+            accentSoft = ui.accentSoft,
+            textPrimary = ui.textPrimary,
+            textSecondary = ui.textSecondary,
+            onSelectUri = { uri ->
+                showThemeImagePickerOverlay = false
+                pendingImportUri = uri
+            },
+            onFallbackSystemPicker = { imagePicker.launch("image/*") },
+            onDismiss = { showThemeImagePickerOverlay = false }
         )
     }
 
@@ -6966,46 +7000,62 @@ private fun ThemePreviewDialog(
         contentAlignment = Alignment.Center
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth(if (LocalCompactLayout.current) 0.94f else 0.84f).widthIn(max = 880.dp).clickable(enabled = false) {}.clip(RoundedCornerShape(24.dp)).background(ui.bgPanel).border(1.dp, ui.border, RoundedCornerShape(24.dp)).padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            modifier = Modifier
+                .fillMaxWidth(if (LocalCompactLayout.current) 0.94f else 0.86f)
+                .widthIn(max = 900.dp)
+                .clickable(enabled = false) {}
+                .clip(RoundedCornerShape(22.dp))
+                .background(ui.bgPanel)
+                .border(1.dp, ui.border, RoundedCornerShape(22.dp))
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Column {
-                    Text("预览仪表：${skin.title}", color = ui.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                    Text("${skin.subtitle}（与实车投射 1:1 同源画面 · 2.4s 渐变入场）", color = ui.textSecondary, fontSize = 11.sp)
+            // V15.41.0 操作按钮固定在顶部，彻底解决 1920x720 车机屏底部按钮被裁切看不到的问题
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("预览仪表：${skin.title}", color = ui.textPrimary, fontSize = 14.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (isCurrent) {
+                            Box(modifier = Modifier.clip(RoundedCornerShape(50)).background(Color(0x1F34C759)).padding(horizontal = 8.dp, vertical = 2.dp)) {
+                                Text("使用中", color = Color(0xFF28A745), fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                            }
+                        }
+                    }
+                    Text("${skin.subtitle}（1:1 同源画面 · 2.4s 渐变入场）", color = ui.textSecondary, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                if (isCurrent) {
-                    Box(modifier = Modifier.clip(RoundedCornerShape(50)).background(Color(0x1F34C759)).padding(horizontal = 10.dp, vertical = 4.dp)) {
-                        Text("使用中", color = Color(0xFF28A745), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (onDelete != null) {
+                        OutlinedButton(onClick = onDelete, shape = RoundedCornerShape(50), contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) {
+                            Text("删除", color = ui.danger, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                        }
+                    }
+                    OutlinedButton(onClick = onDismiss, shape = RoundedCornerShape(50), contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) {
+                        Text("取消", color = ui.textPrimary, fontSize = 11.5.sp, maxLines = 1, softWrap = false)
+                    }
+                    OutlinedButton(onClick = onEditSkin, shape = RoundedCornerShape(50), contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) {
+                        Text("编辑模块", color = ui.accent, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                    }
+                    Button(onClick = onApply, shape = RoundedCornerShape(50), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp), colors = ButtonDefaults.buttonColors(containerColor = ui.accent, contentColor = Color.White)) {
+                        Text(if (isCurrent) "保持使用" else "应用此仪表", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                     }
                 }
             }
-            ClusterNativePreview(
-                skin = skin,
-                snapshot = snapshot,
-                modifier = Modifier.fillMaxWidth().aspectRatio(1920f / 720f).heightIn(max = 260.dp),
-                triggerIntroKey = skin.id,
-                layoutTick = layoutTick
-            )
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                if (onDelete != null) {
-                    OutlinedButton(onClick = onDelete, shape = RoundedCornerShape(50), contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)) {
-                        Text("删除", color = ui.danger, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
-                    }
-                } else {
-                    Spacer(modifier = Modifier.width(1.dp))
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedButton(onClick = onDismiss, shape = RoundedCornerShape(50), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) {
-                        Text("取消", color = ui.textPrimary, fontSize = 12.sp, maxLines = 1, softWrap = false)
-                    }
-                    OutlinedButton(onClick = onEditSkin, shape = RoundedCornerShape(50), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) {
-                        Text("编辑模块", color = ui.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
-                    }
-                    Button(onClick = onApply, shape = RoundedCornerShape(50), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp), colors = ButtonDefaults.buttonColors(containerColor = ui.accent, contentColor = Color.White)) {
-                        Text(if (isCurrent) "保持使用" else "应用此仪表", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
-                    }
-                }
+            Box(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.Center
+            ) {
+                ClusterNativePreview(
+                    skin = skin,
+                    snapshot = snapshot,
+                    // 关键：heightIn 必须在 aspectRatio 之前，避免宽屏把预览撑高顶出 720px 屏幕
+                    modifier = Modifier.heightIn(max = 210.dp).aspectRatio(1920f / 720f),
+                    triggerIntroKey = skin.id,
+                    layoutTick = layoutTick
+                )
             }
         }
     }

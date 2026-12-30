@@ -1,0 +1,170 @@
+{
+  "vehicle": "2021 Geely Xingyue L (kx11_high)",
+  "resolution": {
+    "width": 1920,
+    "height": 720
+  },
+  "model_type": "fine_grained_element_silhouettes",
+  "elements": [
+    {
+      "id": "oem_lights",
+      "label": "示宽/近光灯",
+      "bbox_px": {
+        "x1": 263,
+        "y1": 14,
+        "x2": 391,
+        "y2": 60
+      }
+    },
+    {
+      "id": "oem_seatbelt",
+      "label": "安全带指示",
+      "bbox_px": {
+        "x1": 475,
+        "y1": 11,
+        "x2": 523,
+        "y2": 69
+      }
+    },
+    {
+      "id": "oem_epb",
+      "label": "电子手刹(P)",
+      "bbox_px": {
+        "x1": 552,
+        "y1": 52,
+        "x2": 619,
+        "y2": 101
+      }
+    },
+    {
+      "id": "oem_clock",
+      "label": "原厂时钟",
+      "bbox_px": {
+        "x1": 623,
+        "y1": 33,
+        "x2": 749,
+        "y2": 70
+      }
+    },
+    {
+      "id": "oem_key_ready",
+      "label": "绿钥匙就绪",
+      "bbox_px": {
+        "x1": 713,
+        "y1": 73,
+        "x2": 752,
+        "y2": 125
+      }
+    },
+    {
+      "id": "oem_adas_title",
+      "label": "高级智能驾驶",
+      "bbox_px": {
+        "x1": 857,
+        "y1": 28,
+        "x2": 1144,
+        "y2": 96
+      }
+    },
+    {
+      "id": "oem_outside_temp",
+      "label": "车外温度-1℃",
+      "bbox_px": {
+        "x1": 1216,
+        "y1": 23,
+        "x2": 1338,
+        "y2": 69
+      }
+    },
+    {
+      "id": "oem_top_sub_icon",
+      "label": "辅助小图标",
+      "bbox_px": {
+        "x1": 1270,
+        "y1": 76,
+        "x2": 1315,
+        "y2": 121
+      }
+    },
+    {
+      "id": "oem_rpm_readout",
+      "label": "原厂转速0.9",
+      "bbox_px": {
+        "x1": 150,
+        "y1": 569,
+        "x2": 298,
+        "y2": 687
+      }
+    },
+    {
+      "id": "oem_eco_coach",
+      "label": "ECO Coach",
+      "bbox_px": {
+        "x1": 380,
+        "y1": 496,
+        "x2": 593,
+        "y2": 653
+      }
+    },
+    {
+      "id": "oem_autohold",
+      "label": "自动驻车(A)",
+      "bbox_px": {
+        "x1": 1282,
+        "y1": 604,
+        "x2": 1333,
+        "y2": 655
+      }
+    },
+    {
+      "id": "oem_fuel_range",
+      "label": "续航173km+油枪",
+      "bbox_px": {
+        "x1": 1366,
+        "y1": 562,
+        "x2": 1626,
+        "y2": 631
+      }
+    },
+    {
+      "id": "oem_speed_readout",
+      "label": "原厂车速0",
+      "bbox_px": {
+        "x1": 1683,
+        "y1": 557,
+        "x2": 1750,
+        "y2": 682
+      }
+    },
+    {
+      "id": "oem_drive_mode",
+      "label": "经济模式",
+      "bbox_px": {
+        "x1": 1782,
+        "y1": 160,
+        "x2": 1846,
+        "y2": 230
+      }
+    },
+    {
+      "id": "oem_gear_rnd",
+      "label": "挡位R/N/D",
+      "bbox_px": {
+        "x1": 1800,
+        "y1": 261,
+        "x2": 1830,
+        "y2": 411
+      }
+    },
+    {
+      "id": "oem_gear_p",
+      "label": "挡位蓝标P",
+      "bbox_px": {
+        "x1": 1764,
+        "y1": 438,
+        "x2": 1879,
+        "y2": 527
+      }
+    }
+  ]
+}

@@ -536,9 +536,9 @@ class ClusterNativeView(context: Context) : View(context) {
         }
         val rpmW = widgetOf(ClusterWidgetKind.RPM_DIAL)
         if (rpmW == null || rpmW.visible) {
-            val rCx = w * (rpmW?.xFrac ?: if (isGuochao) 0.176f else 0.195f)
-            val rCy = h * (rpmW?.yFrac ?: if (isGuochao) 0.625f else if (antiOcc) 0.44f else 0.50f)
-            val rRad = baseRadius * (rpmW?.scale ?: 1f)
+            val rCx = w * (rpmW?.xFrac ?: if (isGuochao) 0.165f else 0.185f)
+            val rCy = h * (rpmW?.yFrac ?: if (isGuochao) 0.415f else 0.405f)
+            val rRad = baseRadius * (rpmW?.scale ?: if (isGuochao) 0.78f else 0.84f)
             val rCol = rpmW?.accentHex?.toInt() ?: accent
             drawAnalogTickDial(
                 canvas = canvas,
@@ -559,9 +559,9 @@ class ClusterNativeView(context: Context) : View(context) {
 
         val spdW = widgetOf(ClusterWidgetKind.SPEED_DIAL)
         if (spdW == null || spdW.visible) {
-            val sCx = w * (spdW?.xFrac ?: if (isGuochao) 0.822f else if (antiOcc) 0.765f else 0.805f)
-            val sCy = h * (spdW?.yFrac ?: if (isGuochao) 0.625f else if (antiOcc) 0.44f else 0.50f)
-            val sRad = baseRadius * (spdW?.scale ?: 1f)
+            val sCx = w * (spdW?.xFrac ?: if (isGuochao) 0.775f else 0.770f)
+            val sCy = h * (spdW?.yFrac ?: if (isGuochao) 0.415f else 0.405f)
+            val sRad = baseRadius * (spdW?.scale ?: if (isGuochao) 0.78f else 0.84f)
             val sCol = spdW?.accentHex?.toInt() ?: accent2
             drawAnalogTickDial(
                 canvas = canvas,
@@ -620,7 +620,7 @@ class ClusterNativeView(context: Context) : View(context) {
                 val barW = w * 0.275f * rScale
                 val barH = h * 0.068f * rScale
                 val barLeft = (w * (rpmW?.xFrac ?: 0.182f) - barW / 2f).coerceIn(w * 0.02f, w - barW - w * 0.02f)
-                val barY = (h * (rpmW?.yFrac ?: 0.825f) - barH / 2f).coerceIn(h * 0.08f, h - barH - h * 0.06f)
+                val barY = (h * (rpmW?.yFrac ?: 0.595f) - barH / 2f).coerceIn(h * 0.08f, h - barH - h * 0.06f)
                 val rpmBaseCol = rpmW?.accentHex?.toInt() ?: Color.rgb(56, 189, 248)
                 val rpmColor = if (rpmFrac > 0.72f) Color.rgb(239, 68, 68) else rpmBaseCol
                 drawSlantedEnergyBar(
@@ -650,7 +650,7 @@ class ClusterNativeView(context: Context) : View(context) {
                 val barW = w * 0.275f * sScale
                 val barH = h * 0.068f * sScale
                 val barLeft = (w * (spdW?.xFrac ?: 0.818f) - barW / 2f).coerceIn(w * 0.02f, w - barW - w * 0.02f)
-                val barY = (h * (spdW?.yFrac ?: 0.825f) - barH / 2f).coerceIn(h * 0.08f, h - barH - h * 0.06f)
+                val barY = (h * (spdW?.yFrac ?: 0.595f) - barH / 2f).coerceIn(h * 0.08f, h - barH - h * 0.06f)
                 val spdCol = spdW?.accentHex?.toInt() ?: Color.rgb(56, 189, 248)
                 drawSlantedEnergyBar(
                     canvas = canvas,
@@ -678,7 +678,7 @@ class ClusterNativeView(context: Context) : View(context) {
             if (musicW == null || musicW.visible) {
                 val mScale = musicW?.scale ?: 1f
                 val mCx = w * (musicW?.xFrac ?: 0.50f)
-                val mCy = h * (musicW?.yFrac ?: 0.57f)
+                val mCy = h * (musicW?.yFrac ?: 0.355f)
                 val mHalfH = h * 0.21f * mScale
                 drawCenterLyricsStage(
                     canvas = canvas,

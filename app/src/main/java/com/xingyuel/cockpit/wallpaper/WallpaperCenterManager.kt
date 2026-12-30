@@ -120,14 +120,18 @@ object WallpaperStore {
     fun copyPickedUriToLocal(ctx: Context, uri: Uri, slot: String): Result<String> = runCatching {
         val cr = ctx.contentResolver
         val mime = cr.getType(uri).orEmpty().lowercase(Locale.US)
+        val pathExt = (uri.lastPathSegment ?: uri.path ?: "").substringAfterLast('.', "").lowercase(Locale.US)
         val ext = when {
-            mime.contains("mp4") -> "mp4"
-            mime.contains("webm") -> "webm"
-            mime.contains("mkv") -> "mkv"
-            mime.contains("png") -> "png"
-            mime.contains("webp") -> "webp"
-            mime.contains("jpeg") || mime.contains("jpg") -> "jpg"
-            else -> MimeTypeMap.getSingleton().getExtensionFromMimeType(mime)?.takeIf { it.isNotBlank() } ?: "jpg"
+            mime.contains("mp4") || pathExt == "mp4" -> "mp4"
+            mime.contains("webm") || pathExt == "webm" -> "webm"
+            mime.contains("mkv") || pathExt == "mkv" -> "mkv"
+            mime.contains("mov") || pathExt == "mov" -> "mov"
+            mime.contains("png") || pathExt == "png" -> "png"
+            mime.contains("webp") || pathExt == "webp" -> "webp"
+            mime.contains("jpeg") || mime.contains("jpg") || pathExt == "jpg" || pathExt == "jpeg" -> "jpg"
+            else -> MimeTypeMap.getSingleton().getExtensionFromMimeType(mime)?.takeIf { it.isNotBlank() }
+                ?: pathExt.takeIf { it.length in 2..4 }
+                ?: "jpg"
         }
         val dir = File(ctx.applicationContext.filesDir, "wallpapers").apply { mkdirs() }
         // 清理该槽位旧文件

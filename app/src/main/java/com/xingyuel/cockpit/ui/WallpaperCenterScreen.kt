@@ -77,6 +77,10 @@ fun WallpaperCenterScreen(
     var passengerShowing by remember { mutableStateOf(MediaScreenController.isPassengerShowing()) }
 
     var pendingSlot by remember { mutableStateOf<String?>(null) }
+    var showInAppPickerForSlot by remember { mutableStateOf<String?>(null) }
+    var showInAppPickerFilter by remember { mutableStateOf(PickerMediaFilter.IMAGE_AND_VIDEO) }
+    var showInAppPickerTitle by remember { mutableStateOf("选择壁纸素材") }
+    var showInAppPickerMimes by remember { mutableStateOf(arrayOf("image/*", "video/mp4", "video/*")) }
 
     val mediaPicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -104,6 +108,7 @@ fun WallpaperCenterScreen(
     val centerPath = remember(centerSlot, tick) { WallpaperStore.getSlotPath(context, centerSlot) }
     val saverPath = remember(saverSlot, tick) { WallpaperStore.getSlotPath(context, saverSlot) }
 
+    Box(modifier = Modifier.fillMaxSize()) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -214,8 +219,10 @@ fun WallpaperCenterScreen(
             textSecondary = textSecondary,
             primaryBtnText = "选图 / 视频",
             onPick = {
-                pendingSlot = clusterSlot
-                mediaPicker.launch(arrayOf("image/*", "video/mp4", "video/*"))
+                showInAppPickerTitle = "选择主驾仪表背景（图/视频）"
+                showInAppPickerFilter = PickerMediaFilter.IMAGE_AND_VIDEO
+                showInAppPickerMimes = arrayOf("image/*", "video/mp4", "video/*")
+                showInAppPickerForSlot = clusterSlot
             },
             secondaryBtnText = null,
             onSecondary = null,
@@ -239,8 +246,10 @@ fun WallpaperCenterScreen(
             textSecondary = textSecondary,
             primaryBtnText = "选图 / 视频",
             onPick = {
-                pendingSlot = passSlot
-                mediaPicker.launch(arrayOf("image/*", "video/mp4", "video/*"))
+                showInAppPickerTitle = "选择副驾屏壁纸（图/视频）"
+                showInAppPickerFilter = PickerMediaFilter.IMAGE_AND_VIDEO
+                showInAppPickerMimes = arrayOf("image/*", "video/mp4", "video/*")
+                showInAppPickerForSlot = passSlot
             },
             secondaryBtnText = if (passengerShowing) "关闭副驾屏" else "投送到副驾",
             onSecondary = {
@@ -275,8 +284,10 @@ fun WallpaperCenterScreen(
             textSecondary = textSecondary,
             primaryBtnText = "选图片",
             onPick = {
-                pendingSlot = centerSlot
-                mediaPicker.launch(arrayOf("image/*"))
+                showInAppPickerTitle = "选择中控桌面壁纸（静态图）"
+                showInAppPickerFilter = PickerMediaFilter.IMAGE_ONLY
+                showInAppPickerMimes = arrayOf("image/*")
+                showInAppPickerForSlot = centerSlot
             },
             secondaryBtnText = "设为桌面",
             onSecondary = {
@@ -304,8 +315,10 @@ fun WallpaperCenterScreen(
             textSecondary = textSecondary,
             primaryBtnText = "换屏保图/视频",
             onPick = {
-                pendingSlot = saverSlot
-                mediaPicker.launch(arrayOf("image/*", "video/mp4", "video/*"))
+                showInAppPickerTitle = "选择自定义屏保（图/视频）"
+                showInAppPickerFilter = PickerMediaFilter.IMAGE_AND_VIDEO
+                showInAppPickerMimes = arrayOf("image/*", "video/mp4", "video/*")
+                showInAppPickerForSlot = saverSlot
             },
             secondaryBtnText = "预览屏保",
             onSecondary = {
@@ -426,6 +439,38 @@ fun WallpaperCenterScreen(
             }
         }
         Spacer(modifier = Modifier.height(8.dp))
+    }
+
+    val activeSlot = showInAppPickerForSlot
+    if (activeSlot != null) {
+        InAppFilePickerOverlay(
+            title = showInAppPickerTitle,
+            filter = showInAppPickerFilter,
+            bgPanel = bgPanel,
+            bgCard = bgCard,
+            border = border,
+            accent = accent,
+            accentSoft = accentSoft,
+            textPrimary = textPrimary,
+            textSecondary = textSecondary,
+            onSelectUri = { uri ->
+                showInAppPickerForSlot = null
+                WallpaperStore.copyPickedUriToLocal(context, uri, activeSlot)
+                    .onSuccess {
+                        tick++
+                        onToast(if (WallpaperStore.isVideoPath(it)) "已保存动态视频壁纸" else "已保存静态图片壁纸")
+                    }
+                    .onFailure { e ->
+                        onToast("导入失败：${e.message ?: "无法读取文件"}")
+                    }
+            },
+            onFallbackSystemPicker = {
+                pendingSlot = activeSlot
+                mediaPicker.launch(showInAppPickerMimes)
+            },
+            onDismiss = { showInAppPickerForSlot = null }
+        )
+    }
     }
 }
 
