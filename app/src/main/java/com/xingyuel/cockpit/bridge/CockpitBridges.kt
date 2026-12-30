@@ -995,6 +995,11 @@ class CockpitAccessibilityService : AccessibilityService() {
                     event.packageName?.toString(),
                     event.className?.toString()
                 )
+                com.xingyuel.cockpit.ui.AvmSideDockController.onWindowChanged(
+                    this,
+                    event.packageName?.toString(),
+                    event.className?.toString()
+                )
             }
         }
     }

@@ -1344,6 +1344,7 @@ private fun CockpitApp(
                 if (onBridge.isConnected) {
                     val base = snapshot
                     val full = withContext(Dispatchers.IO) { onBridge.readLiveTelemetry(base) }
+                    com.xingyuel.cockpit.ui.AvmSideDockController.updateSnapshot(full)
                     // 保留高频协程刚刷新的最新方向盘/车速/转速/踏板值，避免 1 秒慢循环回盖导致卡顿回跳
                     val latestFast = snapshot
                     lastLiveDataMs = System.currentTimeMillis()
@@ -6533,6 +6534,14 @@ private fun ToolsScreen(
                     SmallToggle("恢复默认布局", false, ui, Modifier.weight(1f), onResetHomeLayout)
                 }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SmallToggle("预览360停泊侧栏", false, ui, Modifier.weight(1f)) {
+                        if (com.xingyuel.cockpit.ui.AvmSideDockController.isShowing()) {
+                            com.xingyuel.cockpit.ui.AvmSideDockController.dismiss(context)
+                        } else {
+                            com.xingyuel.cockpit.ui.AvmSideDockController.show(context)
+                            CockpitBannerBus.show("已预览 360° 停泊侧栏（实车开 360 时自动弹出）")
+                        }
+                    }
                     SmallToggle("清除保养提醒", false, ui, Modifier.weight(1f)) {
                         SafetyConfirmBus.ask(
                             title = "确认清除保养提醒？",
