@@ -160,6 +160,8 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectDragGestures
 import com.xingyuel.cockpit.ui.AiAssistantScreen
 import com.xingyuel.cockpit.ui.ClusterEditorOverlay
+import com.xingyuel.cockpit.ai.DoubaoRealtimeCallManager
+import com.xingyuel.cockpit.ai.RealtimeCallState
 import com.xingyuel.cockpit.link.CarPhoneLinkManager
 import com.xingyuel.cockpit.ui.CarPhoneLinkOverlay
 import com.xingyuel.cockpit.ui.InAppFilePickerOverlay
@@ -758,6 +760,7 @@ private fun CockpitApp(
     var showLinkOverlay by remember { mutableStateOf(false) }
     var showLinkFilePickerOverlay by remember { mutableStateOf(false) }
     val linkState by CarPhoneLinkManager.state.collectAsState()
+    val globalRtCallState by DoubaoRealtimeCallManager.callState.collectAsState()
     var permTick by remember { mutableStateOf(0) }
     var sensorProbeText by remember { mutableStateOf<String?>(null) }
     var unifiedProbeReport by remember { mutableStateOf<UnifiedProbeReport?>(null) }
@@ -3997,6 +4000,46 @@ private fun CockpitApp(
                 }
             } else null
         )
+    }
+
+    // V15.87 实时通话在其他标签页后台保活时显示悬浮小胶囊，随时可挂断或一键回 AI 页
+    val globalRtActive = globalRtCallState == RealtimeCallState.CONNECTING || globalRtCallState == RealtimeCallState.ACTIVE
+    if (globalRtActive && activeTab != CockpitTab.AI_ASSISTANT) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(top = 56.dp, end = 16.dp),
+            contentAlignment = Alignment.TopEnd
+        ) {
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(Color(0xFF16A34A))
+                    .border(1.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(50))
+                    .clickable { activeTab = CockpitTab.AI_ASSISTANT }
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    if (globalRtCallState == RealtimeCallState.CONNECTING) "● 通话连接中" else "● 实时通话中",
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(Color.Black.copy(alpha = 0.28f))
+                        .clickable { DoubaoRealtimeCallManager.stop() }
+                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                ) {
+                    Text("挂断", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                }
+            }
+        }
     }
 
     if (showLinkOverlay) {

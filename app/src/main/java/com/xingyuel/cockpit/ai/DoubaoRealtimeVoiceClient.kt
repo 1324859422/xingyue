@@ -13,6 +13,9 @@ import android.media.audiofx.NoiseSuppressor
 import android.os.Handler
 import android.os.Looper
 import android.util.Base64
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
@@ -668,5 +671,55 @@ class DoubaoRealtimeVoiceClient(
         private const val INPUT_SAMPLE_RATE = 16000
         private const val OUTPUT_SAMPLE_RATE = 24000
         private const val MIC_CHUNK_BYTES = 640
+    }
+}
+
+/**
+ * V15.87 全局实时通话管理器（进程级单例）：
+ * 切换首页看板 / 实时监控 / 仪表投射 / 车控开关等其他页面时不再挂断通话。
+ */
+object DoubaoRealtimeCallManager {
+    private val _callState = MutableStateFlow(RealtimeCallState.IDLE)
+    val callState: StateFlow<RealtimeCallState> = _callState.asStateFlow()
+
+    private val _statusHint = MutableStateFlow("待机中")
+    val statusHint: StateFlow<String> = _statusHint.asStateFlow()
+
+    @Volatile private var uiOnUserTranscript: ((String) -> Unit)? = null
+    @Volatile private var uiOnAssistantText: ((String) -> Unit)? = null
+    @Volatile private var uiOnError: ((String) -> Unit)? = null
+
+    private val client = DoubaoRealtimeVoiceClient(
+        onStateChange = { state, hint ->
+            _callState.value = state
+            _statusHint.value = hint
+        },
+        onUserTranscript = { txt -> uiOnUserTranscript?.invoke(txt) },
+        onAssistantText = { txt -> uiOnAssistantText?.invoke(txt) },
+        onError = { err -> uiOnError?.invoke(err) }
+    )
+
+    fun bindUiCallbacks(
+        onUserTranscript: (String) -> Unit,
+        onAssistantText: (String) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        uiOnUserTranscript = onUserTranscript
+        uiOnAssistantText = onAssistantText
+        uiOnError = onError
+    }
+
+    fun unbindUiCallbacks() {
+        uiOnUserTranscript = null
+        uiOnAssistantText = null
+        uiOnError = null
+    }
+
+    fun start(cfg: DoubaoRealtimeConfig, context: Context? = null) {
+        client.start(cfg, context)
+    }
+
+    fun stop() {
+        client.stop()
     }
 }

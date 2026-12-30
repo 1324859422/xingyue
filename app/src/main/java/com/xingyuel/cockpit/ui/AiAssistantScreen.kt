@@ -57,6 +57,7 @@ import com.xingyuel.cockpit.ai.CarApiKnowledgeStore
 import com.xingyuel.cockpit.ai.CloudAsrClient
 import com.xingyuel.cockpit.ai.DoubaoRealtimeConfig
 import com.xingyuel.cockpit.ai.DoubaoRealtimeConfigStore
+import com.xingyuel.cockpit.ai.DoubaoRealtimeCallManager
 import com.xingyuel.cockpit.ai.DoubaoRealtimeVoiceClient
 import com.xingyuel.cockpit.ai.RealtimeCallState
 import com.xingyuel.cockpit.ai.CloudAsrConfig
@@ -180,13 +181,15 @@ fun AiAssistantScreen(
     }
     // V15.77 豆包端到端实时语音通话（WebSocket 全双工音频流，官方 JSON Duplex 协议）
     var rtConfig by remember { mutableStateOf(DoubaoRealtimeConfigStore.load(context)) }
-    var rtCallState by remember { mutableStateOf(RealtimeCallState.IDLE) }
-    val rtClient = remember {
-        DoubaoRealtimeVoiceClient(
-            onStateChange = { state, hint ->
-                rtCallState = state
-                voiceStatusHint = hint
-            },
+    val rtCallState by DoubaoRealtimeCallManager.callState.collectAsState()
+    val rtStatusHint by DoubaoRealtimeCallManager.statusHint.collectAsState()
+    LaunchedEffect(rtCallState, rtStatusHint) {
+        if (rtCallState == RealtimeCallState.CONNECTING || rtCallState == RealtimeCallState.ACTIVE) {
+            voiceStatusHint = rtStatusHint
+        }
+    }
+    DisposableEffect(Unit) {
+        DoubaoRealtimeCallManager.bindUiCallbacks(
             onUserTranscript = { txt ->
                 if (txt.isNotBlank()) {
                     messages = messages + AiChatMessage(
@@ -209,9 +212,8 @@ fun AiAssistantScreen(
                 CockpitBannerBus.show(err, CockpitBannerTone.ERROR)
             }
         )
-    }
-    DisposableEffect(Unit) {
-        onDispose { rtClient.stop() }
+        // 切换其他标签页时不挂断实时通话，仅解绑界面气泡回调
+        onDispose { DoubaoRealtimeCallManager.unbindUiCallbacks() }
     }
     val listState = rememberLazyListState()
     var recognizerRef by remember { mutableStateOf<SpeechRecognizer?>(null) }
@@ -798,7 +800,7 @@ fun AiAssistantScreen(
                         .border(1.dp, if (rtActive) Color(0xFF16A34A) else accent.copy(alpha = 0.55f), RoundedCornerShape(999.dp))
                         .bubbleClickable {
                             if (rtActive) {
-                                rtClient.stop()
+                                DoubaoRealtimeCallManager.stop()
                             } else if (!micGranted) {
                                 micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
                             } else if (!rtConfig.isConfigured) {
@@ -807,7 +809,7 @@ fun AiAssistantScreen(
                                 CockpitBannerBus.show("请先填写豆包实时语音 API Key（官方 Duplex 协议）", CockpitBannerTone.INFO)
                             } else {
                                 endContinuousSession("正在切换实时通话...")
-                                rtClient.start(rtConfig, context)
+                                DoubaoRealtimeCallManager.start(rtConfig, context)
                             }
                         }
                         .padding(horizontal = 10.dp, vertical = 4.dp)
@@ -876,7 +878,7 @@ fun AiAssistantScreen(
                         .clip(RoundedCornerShape(999.dp))
                         .background(bgCard)
                         .border(1.dp, border, RoundedCornerShape(999.dp))
-                        .bubbleClickable { rtClient.stop(); endContinuousSession("已静音待机") }
+                        .bubbleClickable { DoubaoRealtimeCallManager.stop(); endContinuousSession("已静音待机") }
                         .padding(horizontal = 9.dp, vertical = 4.dp)
                 ) {
                     Text("停止", color = textSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
