@@ -807,7 +807,7 @@ fun AiAssistantScreen(
                                 CockpitBannerBus.show("请先填写豆包实时语音 API Key（官方 Duplex 协议）", CockpitBannerTone.INFO)
                             } else {
                                 endContinuousSession("正在切换实时通话...")
-                                rtClient.start(rtConfig)
+                                rtClient.start(rtConfig, context)
                             }
                         }
                         .padding(horizontal = 10.dp, vertical = 4.dp)

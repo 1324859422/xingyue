@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
@@ -20,8 +21,11 @@ import java.io.OutputStream
 import java.net.URI
 import java.security.SecureRandom
 import java.util.UUID
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 import kotlin.concurrent.thread
@@ -56,7 +60,6 @@ object DoubaoRealtimeConfigStore {
     fun load(context: Context): DoubaoRealtimeConfig {
         val p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val savedUrl = p.getString("ws_url", null)?.trim().orEmpty()
-        // 自动迁移 V15.77 的旧端点到官方 Duplex 端点
         val resolvedUrl = if (savedUrl.isEmpty() || savedUrl == "wss://openspeech.bytedance.com/api/v3/realtime/dialogue") {
             DoubaoRealtimeConfig.DEFAULT_WS_URL
         } else {
@@ -92,9 +95,7 @@ enum class RealtimeCallState {
 
 /**
  * 豆包端到端实时语音大模型（官方 V3 JSON Duplex 全双工协议）客户端。
- * 零额外第三方依赖：基于 JDK SSLSocket 实现 RFC-6455 JSON 文本帧 WebSocket + AudioRecord/AudioTrack 流式音频。
- * 上行：16kHz / 16bit / 单声道 PCM（Base64 封装在 input_audio_buffer.append）
- * 下行：24kHz / 16bit / 单声道 pcm_s16le（Base64 位于 response.output_audio.delta 的 delta 字段）
+ * 零额外第三方依赖：基于 JDK SSLSocket 实现 RFC-6455 JSON 文本帧 WebSocket + AudioRecord/AudioTrack 独立播放队列。
  */
 class DoubaoRealtimeVoiceClient(
     private val onStateChange: (RealtimeCallState, String) -> Unit,
@@ -106,6 +107,8 @@ class DoubaoRealtimeVoiceClient(
     private val running = AtomicBoolean(false)
     private val sessionReady = AtomicBoolean(false)
     private val eventSeq = AtomicInteger(0)
+    private val audioBytesReceived = AtomicLong(0L)
+    private val playQueue = LinkedBlockingQueue<ByteArray>(400)
     private val writeLock = Any()
     private val rng = SecureRandom()
 
@@ -115,6 +118,10 @@ class DoubaoRealtimeVoiceClient(
     @Volatile private var audioTrack: AudioTrack? = null
     @Volatile private var echoCanceler: AcousticEchoCanceler? = null
     @Volatile private var noiseSuppressor: NoiseSuppressor? = null
+    @Volatile private var audioManager: AudioManager? = null
+    @Volatile private var prevAudioMode: Int = AudioManager.MODE_NORMAL
+    @Volatile private var prevSpeakerOn: Boolean = false
+    @Volatile private var audioModeChanged: Boolean = false
     @Volatile private var activeCfg: DoubaoRealtimeConfig = DoubaoRealtimeConfig()
     @Volatile private var currentSessionId: String = ""
 
@@ -128,11 +135,14 @@ class DoubaoRealtimeVoiceClient(
         mainHandler.post { onError(msg) }
     }
 
-    fun start(cfg: DoubaoRealtimeConfig) {
+    fun start(cfg: DoubaoRealtimeConfig, context: Context? = null) {
         if (running.getAndSet(true)) return
         sessionReady.set(false)
         eventSeq.set(0)
+        audioBytesReceived.set(0L)
+        playQueue.clear()
         activeCfg = cfg
+        audioManager = context?.applicationContext?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         currentSessionId = UUID.randomUUID().toString()
         postState(RealtimeCallState.CONNECTING, "正在连接豆包实时语音...")
 
@@ -168,16 +178,29 @@ class DoubaoRealtimeVoiceClient(
                 out.flush()
 
                 val statusLine = readHttpLine(input)
-                if (!statusLine.contains("101")) {
-                    throw IllegalStateException("握手失败：$statusLine")
-                }
+                var logId = ""
+                var contentLen = 0
                 while (true) {
                     val line = readHttpLine(input)
                     if (line.isEmpty()) break
+                    val lower = line.lowercase()
+                    if (lower.startsWith("x-tt-logid:")) logId = line.substringAfter(":").trim()
+                    if (lower.startsWith("content-length:")) contentLen = line.substringAfter(":").trim().toIntOrNull() ?: 0
+                }
+                if (!statusLine.contains("101")) {
+                    val extra = if (contentLen in 1..2048) {
+                        val b = ByteArray(contentLen)
+                        runCatching { input.readFully(b); String(b, Charsets.UTF_8).trim() }.getOrDefault("")
+                    } else ""
+                    val detail = listOf(statusLine, if (logId.isNotBlank()) "logid=$logId" else "", extra)
+                        .filter { it.isNotBlank() }.joinToString(" | ")
+                    throw IllegalStateException("握手失败：$detail")
                 }
 
-                // 2. 初始化 24kHz 单声道 16bit PCM 播放
+                // 2. 配置外放路由 + 初始化 24kHz 单声道 16bit PCM 播放线程（与接收线程解耦）
+                applyAudioRouting()
                 initAudioTrack()
+                thread(name = "doubao-rt-play") { runPlayLoop() }
 
                 // 3. 发送官方 session.create
                 val createEvent = JSONObject().apply {
@@ -216,7 +239,7 @@ class DoubaoRealtimeVoiceClient(
                 }
                 sendJson(createEvent)
 
-                // 4. 读取下行 JSON 事件循环
+                // 4. 读取下行 JSON 事件循环（非阻塞）
                 val textBuffer = StringBuilder()
                 val fragBuffer = ByteArrayOutputStream()
                 var fragOpcode = 0
@@ -255,7 +278,7 @@ class DoubaoRealtimeVoiceClient(
                         }
                     }
                 }
-            } catch (e: Exception) {
+            } catch (e: Throwable) {
                 if (running.get()) {
                     val msg = e.message ?: e.javaClass.simpleName
                     postError("实时语音异常：$msg")
@@ -275,6 +298,7 @@ class DoubaoRealtimeVoiceClient(
     fun stop() {
         val wasRunning = running.getAndSet(false)
         sessionReady.set(false)
+        playQueue.clear()
         if (!wasRunning) return
         thread(name = "doubao-rt-stop") {
             try {
@@ -286,7 +310,7 @@ class DoubaoRealtimeVoiceClient(
                     sendJson(closeEvent)
                     sendControlFrame(0x8, ByteArray(0))
                 }
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
             } finally {
                 cleanupResources()
                 postState(RealtimeCallState.IDLE, "已挂断")
@@ -294,29 +318,50 @@ class DoubaoRealtimeVoiceClient(
         }
     }
 
+    private fun sendGreeting() {
+        runCatching {
+            val speechId = UUID.randomUUID().toString()
+            sendJson(JSONObject().apply {
+                put("type", "speech_text_buffer.append")
+                put("event_id", nextEventId())
+                put("speech_id", speechId)
+                put("text", "你好，我是Binz，")
+            })
+            sendJson(JSONObject().apply {
+                put("type", "speech_text_buffer.commit")
+                put("event_id", nextEventId())
+                put("speech_id", speechId)
+                put("text", "可以开始说话了。")
+            })
+        }
+    }
+
     private fun handleServerEvent(jsonStr: String, assistantBuf: StringBuilder): Boolean {
         val obj = try {
             JSONObject(jsonStr)
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             return false
         }
         when (obj.optString("type")) {
             "session.created" -> {
                 if (!sessionReady.getAndSet(true)) {
-                    postState(RealtimeCallState.ACTIVE, "实时通话中 · 边说边听")
+                    postState(RealtimeCallState.ACTIVE, "已接通 · 正在开场...")
+                    sendGreeting()
                     thread(name = "doubao-rt-mic") { runMicLoop() }
                 }
             }
             "session.closed" -> return true
             "conversation.item.input_audio_transcription.started" -> {
-                // 用户开口打断：清空当前播音队列，实现自然打断
-                clearAudioPlayback()
+                // 非阻塞打断：只清空待播队列，不反复 pause/flush 防止 AudioTrack 卡静音
+                playQueue.clear()
+                postState(RealtimeCallState.ACTIVE, "正在听你说话...")
             }
             "conversation.item.input_audio_transcription.completed" -> {
                 val transcript = obj.optString("transcript").ifBlank { obj.optString("text") }.trim()
                 if (transcript.isNotEmpty()) {
                     mainHandler.post { onUserTranscript(transcript) }
                 }
+                postState(RealtimeCallState.ACTIVE, "思考回复中...")
             }
             "response.output_text.delta" -> {
                 val delta = obj.optString("delta")
@@ -329,15 +374,30 @@ class DoubaoRealtimeVoiceClient(
                     mainHandler.post { onAssistantText(finalText) }
                 }
             }
+            "response.output_audio.started" -> {
+                postState(RealtimeCallState.ACTIVE, "正在播报语音回复...")
+            }
             "response.output_audio.delta" -> {
                 val b64 = obj.optString("delta")
                 if (b64.isNotEmpty()) {
                     try {
                         val pcm = Base64.decode(b64, Base64.DEFAULT)
-                        writeAudioPlayback(pcm)
-                    } catch (_: Exception) {
+                        if (pcm.isNotEmpty()) {
+                            val total = audioBytesReceived.addAndGet(pcm.size.toLong())
+                            if (total == pcm.size.toLong()) {
+                                postState(RealtimeCallState.ACTIVE, "已收到语音流，正在播放...")
+                            }
+                            if (!playQueue.offer(pcm)) {
+                                playQueue.poll()
+                                playQueue.offer(pcm)
+                            }
+                        }
+                    } catch (_: Throwable) {
                     }
                 }
+            }
+            "response.output_audio.done" -> {
+                postState(RealtimeCallState.ACTIVE, "实时通话中 · 边说边听")
             }
             "error" -> {
                 val errObj = obj.optJSONObject("error")
@@ -350,6 +410,31 @@ class DoubaoRealtimeVoiceClient(
             }
         }
         return false
+    }
+
+    @Suppress("DEPRECATION")
+    private fun applyAudioRouting() {
+        val am = audioManager ?: return
+        runCatching {
+            if (activeCfg.voiceCommPlayback) {
+                prevAudioMode = am.mode
+                prevSpeakerOn = am.isSpeakerphoneOn
+                audioModeChanged = true
+                am.mode = AudioManager.MODE_IN_COMMUNICATION
+                am.isSpeakerphoneOn = true
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun restoreAudioRouting() {
+        val am = audioManager ?: return
+        if (!audioModeChanged) return
+        audioModeChanged = false
+        runCatching {
+            am.isSpeakerphoneOn = prevSpeakerOn
+            am.mode = prevAudioMode
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -367,7 +452,7 @@ class DoubaoRealtimeVoiceClient(
                 AudioFormat.ENCODING_PCM_16BIT,
                 minBuf
             )
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             postError("麦克风初始化失败：${e.message}")
             return
         }
@@ -378,17 +463,15 @@ class DoubaoRealtimeVoiceClient(
         }
         audioRecord = rec
         if (activeCfg.hardwareAecEnabled) {
-            try {
+            runCatching {
                 if (AcousticEchoCanceler.isAvailable()) {
                     echoCanceler = AcousticEchoCanceler.create(rec.audioSessionId)?.apply { enabled = true }
                 }
-            } catch (_: Exception) {
             }
-            try {
+            runCatching {
                 if (NoiseSuppressor.isAvailable()) {
                     noiseSuppressor = NoiseSuppressor.create(rec.audioSessionId)?.apply { enabled = true }
                 }
-            } catch (_: Exception) {
             }
         }
         val buf = ByteArray(MIC_CHUNK_BYTES)
@@ -396,8 +479,9 @@ class DoubaoRealtimeVoiceClient(
             rec.startRecording()
             while (running.get() && sessionReady.get()) {
                 val n = rec.read(buf, 0, buf.size)
-                if (n > 0) {
-                    val b64 = Base64.encodeToString(buf, 0, n, Base64.NO_WRAP)
+                val evenLen = n and 1.inv()
+                if (evenLen > 0) {
+                    val b64 = Base64.encodeToString(buf, 0, evenLen, Base64.NO_WRAP)
                     val ev = JSONObject().apply {
                         put("type", "input_audio_buffer.append")
                         put("audio", b64)
@@ -405,10 +489,10 @@ class DoubaoRealtimeVoiceClient(
                     sendJson(ev)
                 }
             }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
         } finally {
-            try { rec.stop() } catch (_: Exception) {}
-            try { rec.release() } catch (_: Exception) {}
+            runCatching { rec.stop() }
+            runCatching { rec.release() }
             if (audioRecord === rec) audioRecord = null
         }
     }
@@ -418,7 +502,7 @@ class DoubaoRealtimeVoiceClient(
             OUTPUT_SAMPLE_RATE,
             AudioFormat.CHANNEL_OUT_MONO,
             AudioFormat.ENCODING_PCM_16BIT
-        ).coerceAtLeast(OUTPUT_SAMPLE_RATE / 5 * 2)
+        ).coerceAtLeast(OUTPUT_SAMPLE_RATE / 4 * 2)
         val track = AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
@@ -443,37 +527,36 @@ class DoubaoRealtimeVoiceClient(
         audioTrack = track
     }
 
-    private fun writeAudioPlayback(pcm: ByteArray) {
-        val track = audioTrack ?: return
-        try {
-            if (track.playState != AudioTrack.PLAYSTATE_PLAYING) track.play()
-            track.write(pcm, 0, pcm.size)
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun clearAudioPlayback() {
-        val track = audioTrack ?: return
-        try {
-            track.pause()
-            track.flush()
-            track.play()
-        } catch (_: Exception) {
+    private fun runPlayLoop() {
+        while (running.get()) {
+            val pcm = try {
+                playQueue.poll(120, TimeUnit.MILLISECONDS)
+            } catch (_: InterruptedException) {
+                break
+            } ?: continue
+            val track = audioTrack ?: continue
+            try {
+                if (track.playState != AudioTrack.PLAYSTATE_PLAYING) track.play()
+                track.write(pcm, 0, pcm.size)
+            } catch (_: Throwable) {
+            }
         }
     }
 
     private fun cleanupResources() {
-        try { echoCanceler?.release() } catch (_: Exception) {}
+        playQueue.clear()
+        runCatching { echoCanceler?.release() }
         echoCanceler = null
-        try { noiseSuppressor?.release() } catch (_: Exception) {}
+        runCatching { noiseSuppressor?.release() }
         noiseSuppressor = null
-        try { audioRecord?.stop() } catch (_: Exception) {}
-        try { audioRecord?.release() } catch (_: Exception) {}
+        runCatching { audioRecord?.stop() }
+        runCatching { audioRecord?.release() }
         audioRecord = null
-        try { audioTrack?.stop() } catch (_: Exception) {}
-        try { audioTrack?.release() } catch (_: Exception) {}
+        runCatching { audioTrack?.stop() }
+        runCatching { audioTrack?.release() }
         audioTrack = null
-        try { socket?.close() } catch (_: Exception) {}
+        restoreAudioRouting()
+        runCatching { socket?.close() }
         socket = null
         outStream = null
     }
@@ -560,7 +643,6 @@ class DoubaoRealtimeVoiceClient(
     companion object {
         private const val INPUT_SAMPLE_RATE = 16000
         private const val OUTPUT_SAMPLE_RATE = 24000
-        // 官方 demo MIC_CHUNK = 320 samples * 2 bytes = 640 bytes (20ms @ 16kHz)
         private const val MIC_CHUNK_BYTES = 640
     }
 }

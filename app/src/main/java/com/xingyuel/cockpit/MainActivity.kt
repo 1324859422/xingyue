@@ -1087,7 +1087,11 @@ private fun CockpitApp(
     val fbDisplayId by rememberUpdatedState(selectedDisplayId)
     val fbSkin by rememberUpdatedState(activeSkin)
     val fbSnapshot by rememberUpdatedState(snapshot)
+    LaunchedEffect(snapshot) {
+        CarPhoneLinkManager.updateSnapshot(snapshot)
+    }
     LaunchedEffect(Unit) {
+        CarPhoneLinkManager.updateSnapshot(fbSnapshot)
         CarPhoneLinkManager.init(context) { fbSnapshot }
     }
     // V15.60 手机接收端收到车机实时数据后，直接注入全局 snapshot（首页看板 / 实时监控 / 数据曲线 / 仪表投射 同步实时刷新）
