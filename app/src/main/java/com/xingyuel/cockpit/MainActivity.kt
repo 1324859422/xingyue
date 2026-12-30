@@ -4184,7 +4184,7 @@ private fun CockpitApp(
     if (showThemeImagePickerOverlay) {
         InAppFilePickerOverlay(
             title = "导入皮肤包(.zip)或背景图片",
-            filter = PickerMediaFilter.ALL,
+            filter = PickerMediaFilter.ALL_FILES,
             bgPanel = ui.bgPanel,
             bgCard = ui.bgCard,
             border = ui.border,
@@ -7663,7 +7663,6 @@ private fun ThemePreviewDialog(
     snapshot: VehicleSnapshot,
     clockText: String,
     layoutTick: Int = 0,
-    dragLocked: Boolean = false,
     ui: UiPalette,
     onDismiss: () -> Unit,
     onEditSkin: () -> Unit = {},
@@ -7852,6 +7851,7 @@ private fun ClusterCastScreen(
     onOpenSkinPicker: () -> Unit = {},
     onOpenEditor: () -> Unit = {},
     layoutTick: Int = 0,
+    dragLocked: Boolean = false,
     ui: UiPalette
 ) {
     var diagText by remember { mutableStateOf<String?>(null) }

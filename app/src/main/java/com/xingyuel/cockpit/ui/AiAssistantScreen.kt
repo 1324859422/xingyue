@@ -628,19 +628,21 @@ fun AiAssistantScreen(
     }
 
     fun toggleVoiceButton() {
-        if (isListening || isSpeaking || continuousActive) {
-            if (isSpeaking && continuousActive) {
-                isSpeaking = false
-                aecEngine.stopBargeInMonitor()
-                aecEngine.exitCommunicationMode()
-                onStopSpeaking()
-                scope.launch {
-                    delay(220L)
-                    if (continuousActive && !isListening && !isSending) startVoiceInputNow()
-                }
+        // V15.76 清晰可预期的按键逻辑：说话/播报/连续对话中再点一次，永远立即干净停止（不再死循环重听）
+        if (isSpeaking) {
+            isSpeaking = false
+            aecEngine.stopBargeInMonitor()
+            aecEngine.exitCommunicationMode()
+            onStopSpeaking()
+            if (continuousActive) {
+                endContinuousSession("已停止播报并结束连续对话")
             } else {
-                endContinuousSession("已结束语音对话")
+                voiceStatusHint = "已停止播报"
             }
+            return
+        }
+        if (isListening || continuousActive) {
+            endContinuousSession("已结束语音对话")
             return
         }
         if (micGranted) {
@@ -748,6 +750,35 @@ fun AiAssistantScreen(
                 )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                // V15.76 顶栏一键静音/自动播报切换（不用钻进设置里找）
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(if (config.autoSpeakReply) accentSoft else bgCard)
+                        .border(1.dp, if (config.autoSpeakReply) accent.copy(alpha = 0.5f) else border, RoundedCornerShape(999.dp))
+                        .bubbleClickable {
+                            val next = !config.autoSpeakReply
+                            config = config.copy(autoSpeakReply = next)
+                            AiConfigStore.save(context, config)
+                            if (!next && isSpeaking) {
+                                isSpeaking = false
+                                aecEngine.stopBargeInMonitor()
+                                aecEngine.exitCommunicationMode()
+                                onStopSpeaking()
+                            }
+                            CockpitBannerBus.show(if (next) "已开启回复自动语音播报" else "已静音（仍可点气泡右下角「朗读」）")
+                        }
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        if (config.autoSpeakReply) "🔊 播报" else "🔇 静音",
+                        color = if (config.autoSpeakReply) accent else textSecondary,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(999.dp))
@@ -912,24 +943,58 @@ fun AiAssistantScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             val activeRed = isListening || continuousActive
+            val activeOrange = isSpeaking && !activeRed
+            val btnBg = when {
+                activeRed -> Color(0xFFEF4444)
+                activeOrange -> Color(0xFFF59E0B)
+                else -> accentSoft
+            }
+            val btnFg = if (activeRed || activeOrange) Color.White else accent
             val btnLabel = when {
-                isSpeaking && continuousActive -> "⚡ 打断说话"
-                isListening -> "■ 结束对话"
-                continuousActive -> "■ 结束连续"
-                config.continuousMode -> "🎤 连续对话"
-                else -> "🎤 语音说话"
+                isSpeaking -> "⏹ 停播"
+                isListening || continuousActive -> "■ 结束"
+                else -> "🎤 说话"
             }
             Box(
                 modifier = Modifier
                     .height(40.dp)
                     .clip(RoundedCornerShape(999.dp))
-                    .background(if (activeRed) Color(0xFFEF4444) else accentSoft)
-                    .border(1.dp, if (activeRed) Color(0xFFEF4444) else accent.copy(alpha = 0.55f), RoundedCornerShape(999.dp))
+                    .background(btnBg)
+                    .border(1.dp, if (activeRed || activeOrange) btnBg else accent.copy(alpha = 0.55f), RoundedCornerShape(999.dp))
                     .bubbleClickable { toggleVoiceButton() }
-                    .padding(horizontal = 13.dp),
+                    .padding(horizontal = 12.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Text(btnLabel, color = if (activeRed) Color.White else accent, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false)
+                Text(btnLabel, color = btnFg, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false)
+            }
+
+            // V15.76 独立「连续」开关胶囊：直接在底栏切换单次/连续模式，逻辑一目了然
+            Box(
+                modifier = Modifier
+                    .height(40.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(if (config.continuousMode) accent else bgCard)
+                    .border(1.dp, if (config.continuousMode) accent else border, RoundedCornerShape(999.dp))
+                    .bubbleClickable {
+                        val next = !config.continuousMode
+                        config = config.copy(continuousMode = next)
+                        AiConfigStore.save(context, config)
+                        if (!next && continuousActive) {
+                            continuousActive = false
+                        }
+                        CockpitBannerBus.show(if (next) "已开启连续对话模式" else "已切回单次语音模式")
+                    }
+                    .padding(horizontal = 10.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    "🔁 连续",
+                    color = if (config.continuousMode) Color.White else textSecondary,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false
+                )
             }
 
             Box(
@@ -996,11 +1061,8 @@ fun AiAssistantScreen(
         }
     }
 
-        // 悬浮模型 / 配置切换条（点击输入栏旁「模型 ▾」弹出，选完或 3.5 秒自动消失）
+        // V15.74 悬浮配置切换条：只显示已保存的模型配置（不再混入全部未保存的内置预设）
         if (showModelPopup) {
-            val allQuickModels = remember(config.providerId, customModels) {
-                AiModelPresets.builtInFor(config.provider) + customModels
-            }
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -1025,28 +1087,38 @@ fun AiAssistantScreen(
                                     applySavedProfile(prof)
                                     showModelPopup = false
                                 }
-                                .padding(horizontal = 11.dp, vertical = 6.dp)
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
                         ) {
-                            Text(prof.name, color = if (isActive) Color.White else textPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                            Text(
+                                prof.name,
+                                color = if (isActive) Color.White else textPrimary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
                         }
                     }
-                }
-                allQuickModels.forEach { preset ->
-                    val isCur = config.model.trim() == preset.modelId
+                } else {
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
-                            .background(if (isCur) accentSoft else bgCard)
-                            .border(1.dp, if (isCur) accent else border, RoundedCornerShape(999.dp))
+                            .background(bgCard)
+                            .border(1.dp, border, RoundedCornerShape(999.dp))
                             .bubbleClickable {
-                                config = config.copy(model = preset.modelId)
-                                AiConfigStore.save(context, config)
-                                CockpitBannerBus.show("已切换模型：${preset.label}")
                                 showModelPopup = false
+                                settingsExpanded = true
                             }
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
                     ) {
-                        Text(preset.label, color = if (isCur) accent else textPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                        Text(
+                            "暂无已保存配置，点「设置」添加",
+                            color = textSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
                 }
             }
