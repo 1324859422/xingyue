@@ -752,7 +752,72 @@ private fun SteeringWheelLiveCard(
             Text("点击查看转角曲线 ↗", color = accent, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
         }
 
-        Box(modifier = Modifier.size(92.dp), contentAlignment = Alignment.Center) {
+        // V15.43.0 前轮转向俯视建模（左右前轮按约 15:1 转向比随方向盘同步偏转）
+        Box(modifier = Modifier.width(66.dp).height(88.dp), contentAlignment = Alignment.Center) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val cx = size.width / 2f
+                val wheelDeg = (-animatedAngle / 15f).coerceIn(-35f, 35f)
+                val axleY = size.height * 0.42f
+                val trackHalf = size.width * 0.34f
+                val tireW = 10.dp.toPx()
+                val tireH = 22.dp.toPx()
+
+                // 车身前部轮廓底影
+                drawRoundRect(
+                    color = border.copy(alpha = 0.25f),
+                    topLeft = Offset(cx - trackHalf + 3.dp.toPx(), size.height * 0.14f),
+                    size = Size((trackHalf - 3.dp.toPx()) * 2f, size.height * 0.72f),
+                    cornerRadius = CornerRadius(12.dp.toPx(), 12.dp.toPx())
+                )
+                // 转向拉杆与中线
+                drawLine(
+                    color = textSecondary.copy(alpha = 0.55f),
+                    start = Offset(cx - trackHalf, axleY),
+                    end = Offset(cx + trackHalf, axleY),
+                    strokeWidth = 2.5.dp.toPx(),
+                    cap = StrokeCap.Round
+                )
+                drawLine(
+                    color = accent.copy(alpha = 0.45f),
+                    start = Offset(cx, size.height * 0.10f),
+                    end = Offset(cx, size.height * 0.88f),
+                    strokeWidth = 1.dp.toPx()
+                )
+                // 左右前轮随转向角同步偏转
+                listOf(cx - trackHalf, cx + trackHalf).forEach { wx ->
+                    val pivot = Offset(wx, axleY)
+                    rotate(degrees = wheelDeg, pivot = pivot) {
+                        // 胎纹与轮框
+                        drawRoundRect(
+                            color = textPrimary.copy(alpha = 0.88f),
+                            topLeft = Offset(wx - tireW / 2f, axleY - tireH / 2f),
+                            size = Size(tireW, tireH),
+                            cornerRadius = CornerRadius(3.5.dp.toPx(), 3.5.dp.toPx())
+                        )
+                        drawLine(
+                            color = wheelColor,
+                            start = Offset(wx, axleY - tireH * 0.45f),
+                            end = Offset(wx, axleY - tireH * 0.12f),
+                            strokeWidth = 2.dp.toPx(),
+                            cap = StrokeCap.Round
+                        )
+                    }
+                    // 方向引导虚线
+                    val rad = (wheelDeg - 90f) * PI / 180.0
+                    drawLine(
+                        color = wheelColor.copy(alpha = 0.55f),
+                        start = pivot,
+                        end = Offset(wx + (cos(rad) * 20.dp.toPx()).toFloat(), axleY + (sin(rad) * 20.dp.toPx()).toFloat()),
+                        strokeWidth = 1.5.dp.toPx(),
+                        cap = StrokeCap.Round
+                    )
+                }
+                // 中心差速器圆点
+                drawCircle(color = wheelColor, radius = 3.5.dp.toPx(), center = Offset(cx, axleY))
+            }
+        }
+
+        Box(modifier = Modifier.size(86.dp), contentAlignment = Alignment.Center) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val center = Offset(size.width / 2f, size.height / 2f)
                 val outerR = size.minDimension * 0.46f

@@ -1,6 +1,8 @@
 package com.xingyuel.cockpit.ui
 
+import android.content.Intent
 import android.graphics.BitmapFactory
+import android.provider.Settings
 import android.view.Gravity
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -34,7 +36,16 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.xingyuel.cockpit.wallpaper.EcarxWallpaperBridge
 import com.xingyuel.cockpit.wallpaper.MediaScreenController
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
+import com.xingyuel.cockpit.adb.LocalAdbClient
+import com.xingyuel.cockpit.wallpaper.ScreensaverHijackManager
 import com.xingyuel.cockpit.wallpaper.WallpaperStore
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 import java.io.File
 import java.text.SimpleDateFormat
@@ -75,6 +86,9 @@ fun WallpaperCenterScreen(
     var dimFestVal by remember { mutableStateOf(EcarxWallpaperBridge.readFestivalPaperValue()) }
     var wallSyncOn by remember { mutableStateOf(false) }
     var passengerShowing by remember { mutableStateOf(MediaScreenController.isPassengerShowing()) }
+    var hijackEnabled by remember { mutableStateOf(ScreensaverHijackManager.isEnabled(context)) }
+    var hijackKeywords by remember { mutableStateOf(ScreensaverHijackManager.getKeywordsRaw(context)) }
+    val coroutineScope = rememberCoroutineScope()
 
     var pendingSlot by remember { mutableStateOf<String?>(null) }
     var showInAppPickerForSlot by remember { mutableStateOf<String?>(null) }
@@ -205,7 +219,24 @@ fun WallpaperCenterScreen(
             }
         }
 
-        // 2. 自定义图片 / 动态 MP4 视频壁纸（4 大独立槽位）
+        // 2. 壁纸与原厂屏保设置（横屏 2×2 精致网格，告别丑陋长条）
+        val openOemScreensaver: () -> Unit = {
+            val okDream = runCatching {
+                context.startActivity(Intent(Settings.ACTION_DREAM_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                true
+            }.getOrDefault(false)
+            if (!okDream) {
+                val okDisp = runCatching {
+                    context.startActivity(Intent(Settings.ACTION_DISPLAY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    true
+                }.getOrDefault(false)
+                onToast(if (okDisp) "已打开系统显示设置（可在里面切换原厂屏保）" else "当前车机未开放原生屏保入口")
+            } else {
+                onToast("已打开系统原厂屏保设置（熄屏时自动触发原厂屏保）")
+            }
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Box(modifier = Modifier.weight(1f)) {
         WallpaperSlotCard(
             title = "主驾仪表盘背景（图 / MP4 动态视频）",
             subtitle = "投射仪表时铺在最底层循环静音播放，保留原厂车速与导航卡片",
@@ -233,6 +264,8 @@ fun WallpaperCenterScreen(
             }
         )
 
+        }
+        Box(modifier = Modifier.weight(1f)) {
         WallpaperSlotCard(
             title = "副驾屏动态壁纸 / 屏保（图 / MP4 视频）",
             subtitle = "通过副驾独立屏幕 ID 全屏展示，轻点副驾屏任意位置即可退出",
@@ -271,6 +304,10 @@ fun WallpaperCenterScreen(
             }
         )
 
+        }
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Box(modifier = Modifier.weight(1f)) {
         WallpaperSlotCard(
             title = "中控桌面壁纸（静态图）",
             subtitle = "优先走系统 WallpaperManager，若原车桌面不刷新可用下方屏保模式",
@@ -302,9 +339,11 @@ fun WallpaperCenterScreen(
             }
         )
 
+        }
+        Box(modifier = Modifier.weight(1f)) {
         WallpaperSlotCard(
-            title = "自定义屏保（图 / MP4 视频 / 默认时钟）",
-            subtitle = "不选素材时默认极简大字时钟屏保，点任意位置随时退出",
+            title = "原厂屏保设置（熄屏自动弹出）",
+            subtitle = "直接调用车机系统原厂屏保设置与素材替换入口，不覆盖原厂熄屏逻辑",
             path = saverPath,
             accent = accent,
             accentSoft = accentSoft,
@@ -313,24 +352,119 @@ fun WallpaperCenterScreen(
             border = border,
             textPrimary = textPrimary,
             textSecondary = textSecondary,
-            primaryBtnText = "换屏保图/视频",
+            primaryBtnText = "选素材图/视频",
             onPick = {
-                showInAppPickerTitle = "选择自定义屏保（图/视频）"
+                showInAppPickerTitle = "选择屏保素材（图/视频）"
                 showInAppPickerFilter = PickerMediaFilter.IMAGE_AND_VIDEO
                 showInAppPickerMimes = arrayOf("image/*", "video/mp4", "video/*")
                 showInAppPickerForSlot = saverSlot
             },
-            secondaryBtnText = "预览屏保",
-            onSecondary = {
-                val p = if (saverPath.isNotBlank()) saverPath else WallpaperStore.getActiveScreensaverPath(context, appDarkMode)
-                onShowScreensaver(p)
-            },
+            secondaryBtnText = "打开原厂屏保",
+            onSecondary = openOemScreensaver,
             onClear = {
                 WallpaperStore.clearSlot(context, saverSlot)
                 tick++
-                onToast("已恢复默认时钟屏保")
+                onToast("已清除本地屏保素材")
             }
         )
+        }
+        }
+
+        // 2.5 注入接管原厂屏保（无障碍窗口拦截 + 原生 DreamService ADB 一键替换）
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .background(bgPanel)
+                .border(1.dp, border, RoundedCornerShape(18.dp))
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text("注入接管原厂屏保（点原厂关屏自动换图/视频）", color = textPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.Bold)
+                    Text("方式A：无障碍监听原厂屏保窗口并立刻盖上素材  ·  方式B：ADB 替换为系统 DreamService", color = textSecondary, fontSize = 10.sp)
+                }
+                Switch(
+                    checked = hijackEnabled,
+                    onCheckedChange = {
+                        hijackEnabled = it
+                        ScreensaverHijackManager.setEnabled(context, it)
+                        onToast(if (it) "已开启原厂屏保注入接管（需开启无障碍+悬浮窗权限）" else "已关闭原厂屏保接管")
+                    }
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(bgCard)
+                        .border(1.dp, border, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 10.dp, vertical = 7.dp)
+                ) {
+                    BasicTextField(
+                        value = hijackKeywords,
+                        onValueChange = {
+                            hijackKeywords = it
+                            ScreensaverHijackManager.setKeywordsRaw(context, it)
+                        },
+                        singleLine = true,
+                        textStyle = TextStyle(color = textPrimary, fontSize = 10.5.sp),
+                        cursorBrush = SolidColor(accent),
+                        modifier = Modifier.fillMaxWidth(),
+                        decorationBox = { inner ->
+                            if (hijackKeywords.isEmpty()) {
+                                Text("输入原厂屏保包名或关键词，逗号分隔", color = textSecondary.copy(alpha = 0.7f), fontSize = 10.sp)
+                            }
+                            inner()
+                        }
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(accent)
+                        .bubbleClickable {
+                            coroutineScope.launch {
+                                val res = runCatching {
+                                    LocalAdbClient(context).execShell(ScreensaverHijackManager.ADB_SET_DREAM_CMD)
+                                }.getOrNull()
+                                if (res != null && res.ok) {
+                                    onToast("已通过 ADB 将系统屏保替换为 Binz 自定义屏保")
+                                } else {
+                                    onToast("ADB 未连接，可先开启「注入接管」开关或去 ADB 终端手动执行")
+                                }
+                            }
+                        }
+                        .padding(horizontal = 11.dp, vertical = 7.dp)
+                ) {
+                    Text("ADB 设为系统屏保", color = Color.White, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(bgCard)
+                        .border(1.dp, border, RoundedCornerShape(999.dp))
+                        .bubbleClickable {
+                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                            cm?.setPrimaryClip(ClipData.newPlainText("detect_oem_saver", ScreensaverHijackManager.ADB_DETECT_OEM_CMD))
+                            onToast("已复制探测命令：上车弹屏保后到 ADB 终端粘贴运行即可拿到真实包名")
+                        }
+                        .padding(horizontal = 10.dp, vertical = 7.dp)
+                ) {
+                    Text("复制探测命令", color = textPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                }
+            }
+        }
 
         // 3. 原车壁纸直控（dimprotocol IDIMProtocolService）
         Column(

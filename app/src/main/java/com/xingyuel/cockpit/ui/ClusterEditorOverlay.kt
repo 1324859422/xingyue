@@ -88,7 +88,7 @@ data class ClusterWidgetItem(
 
 object CustomClusterLayoutStore {
     private const val LEGACY_KEY = "custom_cluster_layout_v1"
-    private const val SKIN_KEY_PREFIX = "custom_cluster_layout_v3_"
+    private const val SKIN_KEY_PREFIX = "custom_cluster_layout_v4_"
 
     @Volatile
     var revision: Int = 0
@@ -107,26 +107,26 @@ object CustomClusterLayoutStore {
 
         // V15.42.0 经 2021 星越L 1920x720 16个原厂元素像素级实测校验：全部 6 套内置仪表 OEM=0px / 自重叠=0px
         val rpmX = when {
-            isGuochao -> 0.165f
+            isGuochao -> 0.176f
             isMechaBlueprint -> 0.180f
             isMechaOther -> 0.190f
             else -> 0.185f
         }
         val rpmY = when {
-            isGuochao -> 0.415f
+            isGuochao -> 0.555f
             isMechaBlueprint -> 0.595f
             isMechaOther -> 0.410f
             else -> 0.405f
         }
         val spdX = when {
-            isGuochao -> 0.775f
+            isGuochao -> 0.778f
             isMechaBlueprint -> 0.765f
             isMechaOther -> 0.770f
             else -> 0.770f
         }
         val spdY = rpmY
         val dialScale = when {
-            isGuochao -> 0.78f
+            isGuochao -> 0.80f
             isMechaBlueprint -> 0.84f
             isMechaOther -> 0.82f
             else -> 0.84f

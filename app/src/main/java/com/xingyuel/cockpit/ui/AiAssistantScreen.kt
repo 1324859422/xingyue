@@ -681,25 +681,13 @@ fun AiAssistantScreen(
                             maxLines = 1,
                             softWrap = false
                         )
-                        Text(
-                            text = "×",
-                            color = if (isActive) Color.White.copy(alpha = 0.8f) else textSecondary,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.clickable {
-                                val wasActive = prof.id == activeProfileId
-                                savedProfiles = AiProfileStore.removeProfile(context, prof.id)
-                                val nextId = AiProfileStore.getActiveId(context)
-                                activeProfileId = nextId
-                                if (wasActive) {
-                                    val nextProf = savedProfiles.firstOrNull { it.id == nextId }
-                                    if (nextProf != null) {
-                                        applySavedProfile(nextProf)
-                                    }
-                                }
-                                CockpitBannerBus.show("已删除配置「${prof.name}」")
-                            }
-                        )
+                        if (isActive) {
+                            Text(
+                                text = "●",
+                                color = Color.White.copy(alpha = 0.9f),
+                                fontSize = 7.sp
+                            )
+                        }
                     }
                 }
             }
@@ -714,12 +702,13 @@ fun AiAssistantScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 260.dp)
+                    .heightIn(max = if (LocalCompactLayout.current) 240.dp else 186.dp)
+                    .verticalScroll(rememberScrollState())
                     .clip(RoundedCornerShape(14.dp))
                     .background(bgCard)
                     .border(1.dp, border, RoundedCornerShape(14.dp))
                     .padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(7.dp)
             ) {
                 // 3 个子标签页切换
                 Row(
@@ -885,17 +874,7 @@ fun AiAssistantScreen(
                                             maxLines = 1,
                                             softWrap = false
                                         )
-                                        if (preset.isCustom) {
-                                            Text(
-                                                "×",
-                                                color = textSecondary,
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                modifier = Modifier.clickable {
-                                                    customModels = AiConfigStore.removeCustomModel(context, config.providerId, preset.modelId)
-                                                }
-                                            )
-                                        }
+                                        // V15.43.0 移除快捷切换标签上的误触 ×，统一在设置管理区安全删除
                                     }
                                 }
                             }
@@ -1007,6 +986,36 @@ fun AiAssistantScreen(
                                     }.padding(horizontal = 12.dp, vertical = 7.dp)
                                 ) {
                                     Text("保存并收起", color = Color.White, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                }
+                            }
+                            if (savedProfiles.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("管理配置:", color = textSecondary, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold)
+                                    savedProfiles.forEach { prof ->
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .background(bgPanel)
+                                                .border(1.dp, Color(0x55EF4444), RoundedCornerShape(999.dp))
+                                                .bubbleClickable {
+                                                    val wasActive = prof.id == activeProfileId
+                                                    savedProfiles = AiProfileStore.removeProfile(context, prof.id)
+                                                    val nextId = AiProfileStore.getActiveId(context)
+                                                    activeProfileId = nextId
+                                                    if (wasActive) {
+                                                        savedProfiles.firstOrNull { it.id == nextId }?.let { applySavedProfile(it) }
+                                                    }
+                                                    CockpitBannerBus.show("已删除配置「${prof.name}」")
+                                                }
+                                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                                        ) {
+                                            Text("删除 ${prof.name}", color = Color(0xFFEF4444), fontSize = 9.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                        }
+                                    }
                                 }
                             }
                         }

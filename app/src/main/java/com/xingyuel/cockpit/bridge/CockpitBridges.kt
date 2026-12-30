@@ -989,6 +989,13 @@ class CockpitAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event != null) {
             ApiCallTracker.markCalled("a11y_window")
+            if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+                com.xingyuel.cockpit.wallpaper.ScreensaverHijackManager.onWindowChanged(
+                    this,
+                    event.packageName?.toString(),
+                    event.className?.toString()
+                )
+            }
         }
     }
 
