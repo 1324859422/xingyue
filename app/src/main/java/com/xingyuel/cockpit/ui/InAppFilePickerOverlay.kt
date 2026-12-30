@@ -1,12 +1,13 @@
 package com.xingyuel.cockpit.ui
 
+import android.content.ContentUris
+import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
-import android.content.Intent
 import android.os.Build
 import android.os.Environment
+import android.provider.MediaStore
 import android.provider.Settings
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -25,10 +26,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import java.io.File
 import java.util.Locale
 
@@ -38,11 +41,19 @@ enum class PickerMediaFilter {
     ALL_FILES
 }
 
+private data class RecentMediaEntry(
+    val uri: Uri,
+    val name: String,
+    val sizeBytes: Long,
+    val isVideo: Boolean,
+    val modifiedSec: Long
+)
+
 /**
- * V15.41.0 内置文件与相册浏览器（替代车机上丑陋难返回的 Android 9 系统 DocumentsUI）
- * - 一键切换：相册(DCIM) / 图片(Pictures) / 下载(Download) / 视频(Movies) / 根目录
- * - 支持逐级浏览文件夹、图片缩略图预览、文件大小显示、← 上一级、右上角 ✕ 随时关闭返回
- * - 右上角保留「系统选择」兜底（供读取 U 盘等外部路径）
+ * V15.66 内置文件与相册浏览器
+ * - 一键切换：最近媒体 / Binz传输 / 下载 / 图片 / 相册 / 视频 / 根目录
+ * - 支持逐级浏览文件夹、图片缩略图预览、文件类型识别、← 上一级、右上角 ✕ 随时关闭返回
+ * - 右上角与空目录均提供「系统选文件」兜底（直调小米/系统文件管理与相册，免一层层翻目录）
  */
 @Composable
 fun InAppFilePickerOverlay(
@@ -64,9 +75,27 @@ fun InAppFilePickerOverlay(
     val needsAllFilesGrant = remember(permRefreshTick) {
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()
     }
+
+    // 从系统设置页开启「所有文件访问」返回后自动刷新，无需手动点刷新
+    LaunchedEffect(needsAllFilesGrant) {
+        if (needsAllFilesGrant) {
+            while (true) {
+                delay(1200L)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager()) {
+                    permRefreshTick++
+                    break
+                }
+            }
+        }
+    }
+
     val rootDir = remember { Environment.getExternalStorageDirectory() }
-    val quickDirs = remember(rootDir) {
+    val binzTransferDir = remember(rootDir) {
+        File(File(rootDir, Environment.DIRECTORY_DOWNLOADS), "Binz传输").apply { runCatching { mkdirs() } }
+    }
+    val quickDirs = remember(rootDir, binzTransferDir) {
         listOf(
+            "Binz传输" to binzTransferDir,
             "下载" to File(rootDir, Environment.DIRECTORY_DOWNLOADS),
             "图片" to File(rootDir, Environment.DIRECTORY_PICTURES),
             "相册" to File(rootDir, Environment.DIRECTORY_DCIM),
@@ -75,15 +104,61 @@ fun InAppFilePickerOverlay(
         )
     }
 
+    var showRecentMedia by remember { mutableStateOf(false) }
+
     var currentDir by remember {
         mutableStateOf(
-            quickDirs.firstOrNull { (_, d) -> d.exists() && d.isDirectory && !d.listFiles().isNullOrEmpty() }?.second
+            quickDirs.drop(1).firstOrNull { (_, d) -> d.exists() && d.isDirectory && !d.listFiles().isNullOrEmpty() }?.second
                 ?: File(rootDir, Environment.DIRECTORY_DOWNLOADS).takeIf { it.exists() }
                 ?: rootDir
         )
     }
 
-    val entries = remember(currentDir, filter, permRefreshTick) {
+    val recentMediaEntries = remember(showRecentMedia, filter, permRefreshTick) {
+        if (!showRecentMedia) return@remember emptyList<RecentMediaEntry>()
+        val list = mutableListOf<RecentMediaEntry>()
+        val cr = pickerCtx.contentResolver
+        fun queryMedia(contentUri: Uri, isVideo: Boolean) {
+            runCatching {
+                val projection = arrayOf(
+                    MediaStore.MediaColumns._ID,
+                    MediaStore.MediaColumns.DISPLAY_NAME,
+                    MediaStore.MediaColumns.SIZE,
+                    MediaStore.MediaColumns.DATE_MODIFIED
+                )
+                cr.query(
+                    contentUri,
+                    projection,
+                    null,
+                    null,
+                    "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
+                )?.use { c ->
+                    val idIdx = c.getColumnIndex(MediaStore.MediaColumns._ID)
+                    val nameIdx = c.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                    val sizeIdx = c.getColumnIndex(MediaStore.MediaColumns.SIZE)
+                    val modIdx = c.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+                    var count = 0
+                    while (c.moveToNext() && count < 80) {
+                        val id = if (idIdx >= 0) c.getLong(idIdx) else continue
+                        val name = if (nameIdx >= 0) c.getString(nameIdx) ?: "media_$id" else "media_$id"
+                        val size = if (sizeIdx >= 0) c.getLong(sizeIdx) else 0L
+                        val mod = if (modIdx >= 0) c.getLong(modIdx) else 0L
+                        val itemUri = ContentUris.withAppendedId(contentUri, id)
+                        list.add(RecentMediaEntry(itemUri, name, size, isVideo, mod))
+                        count++
+                    }
+                }
+            }
+        }
+        queryMedia(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, false)
+        if (filter != PickerMediaFilter.IMAGE_ONLY) {
+            queryMedia(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true)
+        }
+        list.sortedByDescending { it.modifiedSec }.take(100)
+    }
+
+    val entries = remember(currentDir, filter, permRefreshTick, showRecentMedia) {
+        if (showRecentMedia) return@remember emptyList<File>()
         val raw = runCatching { currentDir.listFiles()?.toList().orEmpty() }.getOrDefault(emptyList())
         val dirs = raw.filter { it.isDirectory && !it.name.startsWith(".") }.sortedBy { it.name.lowercase(Locale.US) }
         val files = raw.filter { f ->
@@ -104,6 +179,19 @@ fun InAppFilePickerOverlay(
         bytes >= 1024L * 1024L -> String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
         bytes >= 1024L -> "${bytes / 1024L} KB"
         else -> "$bytes B"
+    }
+
+    fun fileTypeMeta(name: String): Pair<String, String> {
+        val lower = name.lowercase(Locale.US)
+        return when {
+            lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".png") || lower.endsWith(".webp") -> "图" to "静态图片"
+            lower.endsWith(".mp4") || lower.endsWith(".webm") || lower.endsWith(".mkv") || lower.endsWith(".mov") -> "视频" to "动态视频"
+            lower.endsWith(".apk") -> "APK" to "安装包"
+            lower.endsWith(".zip") || lower.endsWith(".rar") || lower.endsWith(".7z") -> "ZIP" to "压缩包"
+            lower.endsWith(".txt") || lower.endsWith(".log") || lower.endsWith(".json") || lower.endsWith(".pdf") -> "文档" to "文档/日志"
+            lower.endsWith(".mp3") || lower.endsWith(".wav") || lower.endsWith(".flac") -> "音频" to "音频文件"
+            else -> "文件" to "普通文件"
+        }
     }
 
     Box(
@@ -132,21 +220,27 @@ fun InAppFilePickerOverlay(
             ) {
                 Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                     Text(title, color = textPrimary, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(currentDir.absolutePath, color = textSecondary, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        if (showRecentMedia) "最近照片与视频（按时间倒序）" else currentDir.absolutePath,
+                        color = textSecondary,
+                        fontSize = 10.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (onFallbackSystemPicker != null) {
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(999.dp))
-                                .background(bgCard)
-                                .border(1.dp, border, RoundedCornerShape(999.dp))
+                                .background(accentSoft)
+                                .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(999.dp))
                                 .bubbleClickable {
                                     onDismiss()
                                     onFallbackSystemPicker()
                                 }
                                 .padding(horizontal = 10.dp, vertical = 5.dp)
-                        ) { Text("系统选文件", color = textSecondary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold) }
+                        ) { Text("系统选文件", color = accent, fontSize = 10.5.sp, fontWeight = FontWeight.Bold) }
                     }
                     Box(
                         modifier = Modifier
@@ -158,14 +252,14 @@ fun InAppFilePickerOverlay(
                 }
             }
 
-            // 2. 常用目录快捷条 + 上一级按钮
+            // 2. 常用目录快捷条 + 最近媒体 + 上一级按钮
             Row(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 val parent = currentDir.parentFile
-                if (parent != null && parent.canRead() && currentDir.absolutePath != rootDir.absolutePath) {
+                if (!showRecentMedia && parent != null && parent.canRead() && currentDir.absolutePath != rootDir.absolutePath) {
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
@@ -175,20 +269,31 @@ fun InAppFilePickerOverlay(
                             .padding(horizontal = 10.dp, vertical = 5.dp)
                     ) { Text("← 上一级", color = accent, fontSize = 10.5.sp, fontWeight = FontWeight.Bold) }
                 }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(if (showRecentMedia) accent else bgCard)
+                        .border(1.dp, if (showRecentMedia) accent else border, RoundedCornerShape(999.dp))
+                        .bubbleClickable { showRecentMedia = true }
+                        .padding(horizontal = 11.dp, vertical = 5.dp)
+                ) { Text("最近媒体", color = if (showRecentMedia) Color.White else textPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold) }
                 quickDirs.forEach { (label, dir) ->
-                    val active = currentDir.absolutePath == dir.absolutePath
+                    val active = !showRecentMedia && currentDir.absolutePath == dir.absolutePath
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
                             .background(if (active) accent else bgCard)
                             .border(1.dp, if (active) accent else border, RoundedCornerShape(999.dp))
-                            .bubbleClickable { if (dir.exists()) currentDir = dir }
+                            .bubbleClickable {
+                                showRecentMedia = false
+                                if (dir.exists()) currentDir = dir
+                            }
                             .padding(horizontal = 11.dp, vertical = 5.dp)
                     ) { Text(label, color = if (active) Color.White else textPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold) }
                 }
             }
 
-            if (needsAllFilesGrant) {
+            if (needsAllFilesGrant && !showRecentMedia) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -200,7 +305,7 @@ fun InAppFilePickerOverlay(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        "Android 11+ 需要「所有文件访问」权限才能浏览手机里的图片、视频与文件",
+                        "Android 11+ 需要「所有文件访问」权限才能浏览全部目录，或直接点「最近媒体 / 系统选文件」",
                         color = textPrimary,
                         fontSize = 10.5.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -249,15 +354,87 @@ fun InAppFilePickerOverlay(
                     .padding(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                if (entries.isEmpty()) {
+                if (showRecentMedia) {
+                    if (recentMediaEntries.isEmpty()) {
+                        item {
+                            Box(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 36.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text("暂未读取到最近照片或视频", color = textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                    if (onFallbackSystemPicker != null) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .background(accent)
+                                                .bubbleClickable {
+                                                    onDismiss()
+                                                    onFallbackSystemPicker()
+                                                }
+                                                .padding(horizontal = 16.dp, vertical = 7.dp)
+                                        ) { Text("打开系统文件管理选择", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold) }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        items(recentMediaEntries, key = { it.uri.toString() }) { item ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(bgPanel)
+                                    .border(1.dp, border.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
+                                    .bubbleClickable { onSelectUri(item.uri) }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier.size(44.dp).clip(RoundedCornerShape(8.dp)).background(if (item.isVideo) bgCard else accentSoft),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(if (item.isVideo) "视频" else "图", color = if (item.isVideo) textPrimary else accent, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(item.name, color = textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        "${if (item.isVideo) "动态视频" else "静态图片"} · ${formatSize(item.sizeBytes)}",
+                                        color = textSecondary,
+                                        fontSize = 10.sp
+                                    )
+                                }
+                                Text("选用", color = accent, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(end = 4.dp))
+                            }
+                        }
+                    }
+                } else if (entries.isEmpty()) {
                     item {
                         Box(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 36.dp),
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
                             contentAlignment = Alignment.Center
                         ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("这个目录里暂时没有可选的图片/视频", color = textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                Text("可切换上方「下载 / 图片 / 相册 / 视频」，或点右上角「系统选文件」", color = textSecondary.copy(alpha = 0.7f), fontSize = 10.sp)
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    if (filter == PickerMediaFilter.ALL_FILES) "这个目录里暂时没有可选文件" else "这个目录里暂时没有可选的图片/视频",
+                                    color = textSecondary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text("可点上方「最近媒体 / 下载 / 相册」，或直接用系统文件管理选择", color = textSecondary.copy(alpha = 0.75f), fontSize = 10.sp)
+                                if (onFallbackSystemPicker != null) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(accent)
+                                            .bubbleClickable {
+                                                onDismiss()
+                                                onFallbackSystemPicker()
+                                            }
+                                            .padding(horizontal = 16.dp, vertical = 7.dp)
+                                    ) { Text("打开系统文件管理选择", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold) }
+                                }
                             }
                         }
                     }
@@ -265,7 +442,8 @@ fun InAppFilePickerOverlay(
                     items(entries, key = { it.absolutePath }) { f ->
                         val isDir = f.isDirectory
                         val lower = f.name.lowercase(Locale.US)
-                        val isVid = !isDir && (lower.endsWith(".mp4") || lower.endsWith(".webm") || lower.endsWith(".mkv") || lower.endsWith(".mov"))
+                        val isImg = !isDir && (lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".png") || lower.endsWith(".webp"))
+                        val (badgeText, typeLabel) = if (isDir) "目录" to "点击进入文件夹" else fileTypeMeta(f.name)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -283,7 +461,7 @@ fun InAppFilePickerOverlay(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            if (!isDir && !isVid) {
+                            if (isImg) {
                                 val thumb = remember(f.absolutePath) {
                                     runCatching {
                                         val opts = BitmapFactory.Options().apply { inSampleSize = 8 }
@@ -308,13 +486,13 @@ fun InAppFilePickerOverlay(
                                     modifier = Modifier.size(44.dp).clip(RoundedCornerShape(8.dp)).background(if (isDir) accentSoft else bgCard),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Text(if (isDir) "目录" else "MP4", color = if (isDir) accent else textPrimary, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                                    Text(badgeText, color = if (isDir) accent else textPrimary, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
                                 }
                             }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(f.name, color = textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(
-                                    if (isDir) "点击进入文件夹" else "${if (isVid) "动态视频" else "静态图片"} · ${formatSize(f.length())}",
+                                    if (isDir) typeLabel else "$typeLabel · ${formatSize(f.length())}",
                                     color = textSecondary,
                                     fontSize = 10.sp
                                 )

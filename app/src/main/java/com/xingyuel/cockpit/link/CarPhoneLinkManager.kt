@@ -529,8 +529,7 @@ object CarPhoneLinkManager {
                 }
                 val sent = runCatching {
                     synchronized(sock) {
-                        sock.outputStream.write("OFFER:$offerJson
-".toByteArray(Charsets.UTF_8))
+                        sock.outputStream.write("OFFER:$offerJson\n".toByteArray(Charsets.UTF_8))
                         sock.outputStream.flush()
                     }
                     true
@@ -561,8 +560,7 @@ object CarPhoneLinkManager {
                     if (s.isConnected) {
                         runCatching {
                             synchronized(s) {
-                                s.outputStream.write("OFFER_REPLY:$replyJson
-".toByteArray(Charsets.UTF_8))
+                                s.outputStream.write("OFFER_REPLY:$replyJson\n".toByteArray(Charsets.UTF_8))
                                 s.outputStream.flush()
                             }
                         }
@@ -1126,24 +1124,26 @@ object CarPhoneLinkManager {
         </script></body></html>
     """.trimIndent()
 
-    private fun pingWifiWithReason(ip: String): Pair<Boolean, String> = try {
+    private fun pingWifiWithReason(ip: String): Pair<Boolean, String> {
         if (ip in getAllLocalIps()) return false to "不能连接本机自己的 IP"
-        val conn = (URL("http://$ip:$HTTP_PORT/api/ping").openConnection() as HttpURLConnection).apply {
-            connectTimeout = 1800
-            readTimeout = 1800
-            requestMethod = "GET"
+        return try {
+            val conn = (URL("http://$ip:$HTTP_PORT/api/ping").openConnection() as HttpURLConnection).apply {
+                connectTimeout = 1800
+                readTimeout = 1800
+                requestMethod = "GET"
+            }
+            val code = conn.responseCode
+            val body = if (code == 200) runCatching { conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() } }.getOrDefault("") else ""
+            conn.disconnect()
+            if (code == 200) {
+                val peerId = runCatching { JSONObject(body).optString("id") }.getOrDefault("")
+                if (peerId == instanceId) false to "这是本机自己的地址，请填对端 IP" else true to "OK"
+            } else {
+                false to "HTTP $code"
+            }
+        } catch (e: Exception) {
+            false to (e.message ?: e.javaClass.simpleName)
         }
-        val code = conn.responseCode
-        val body = if (code == 200) runCatching { conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() } }.getOrDefault("") else ""
-        conn.disconnect()
-        if (code == 200) {
-            val peerId = runCatching { JSONObject(body).optString("id") }.getOrDefault("")
-            if (peerId == instanceId) false to "这是本机自己的地址，请填对端 IP" else true to "OK"
-        } else {
-            false to "HTTP $code"
-        }
-    } catch (e: Exception) {
-        false to (e.message ?: e.javaClass.simpleName)
     }
 
     private fun pushTelemetryWifi(ip: String, json: String): Boolean = runCatching {

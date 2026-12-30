@@ -67,6 +67,7 @@ fun CarPhoneLinkOverlay(
     var ip3 by remember(st.targetIp, st.localIp) { mutableStateOf(initOctets[2]) }
     var ip4 by remember(st.targetIp, st.localIp) { mutableStateOf(initOctets[3]) }
     var showManualIpModal by remember { mutableStateOf(false) }
+    var roleExpanded by remember { mutableStateOf(false) }
 
     val btPermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -191,54 +192,79 @@ fun CarPhoneLinkOverlay(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // 1. 身份切换（我是车机端 / 我是手机端）
+                // 1. 身份切换（选好后自动折叠成紧凑小条，点「切换」展开修改）
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(12.dp))
                         .background(bgPanel)
-                        .border(1.dp, border, RoundedCornerShape(14.dp))
-                        .padding(12.dp),
+                        .border(1.dp, border, RoundedCornerShape(12.dp))
+                        .clickable { roleExpanded = !roleExpanded }
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text("设备身份确认", color = textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        listOf(
-                            LinkRole.CAR_SENDER to "我是车机端",
-                            LinkRole.PHONE_RECEIVER to "我是手机端"
-                        ).forEach { (role, label) ->
-                            val sel = st.role == role
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("当前身份", color = textSecondary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
                             Box(
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .height(38.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (sel) accent else bgCard)
-                                    .border(1.dp, if (sel) accent else border, RoundedCornerShape(10.dp))
-                                    .clickable { CarPhoneLinkManager.setRole(context, role) },
-                                contentAlignment = Alignment.Center
+                                    .clip(RoundedCornerShape(50))
+                                    .background(accentSoft)
+                                    .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(50))
+                                    .padding(horizontal = 10.dp, vertical = 2.dp)
                             ) {
                                 Text(
-                                    label,
-                                    color = if (sel) Color.White else textPrimary,
-                                    fontSize = 12.5.sp,
+                                    if (st.role == LinkRole.CAR_SENDER) "我是车机端" else "我是手机端",
+                                    color = accent,
+                                    fontSize = 11.5.sp,
                                     fontWeight = FontWeight.ExtraBold
                                 )
                             }
                         }
+                        Text(
+                            if (roleExpanded) "收起 ▲" else "切换 ▾",
+                            color = textSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
-                    Text(
-                        if (st.role == LinkRole.CAR_SENDER) {
-                            "当前为车机端：通道联通后自动发送下方勾选的车内信息，并支持与手机双向互传文件。"
-                        } else {
-                            "当前为手机端：自动接收并显示车机发来的实时车况，也可直接给车机传壁纸/视频/安装包。"
-                        },
-                        color = textSecondary,
-                        fontSize = 11.sp
-                    )
+                    if (roleExpanded) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf(
+                                LinkRole.CAR_SENDER to "我是车机端",
+                                LinkRole.PHONE_RECEIVER to "我是手机端"
+                            ).forEach { (role, label) ->
+                                val sel = st.role == role
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(34.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (sel) accent else bgCard)
+                                        .border(1.dp, if (sel) accent else border, RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            CarPhoneLinkManager.setRole(context, role)
+                                            roleExpanded = false
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        label,
+                                        color = if (sel) Color.White else textPrimary,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
 
                 if (!st.enabled) {

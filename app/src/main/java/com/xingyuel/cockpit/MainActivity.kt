@@ -976,6 +976,62 @@ private fun CockpitApp(
         if (uri != null) pendingImportUri = uri
     }
 
+    fun sendPickedUriToLink(uri: Uri) {
+        if (uri.scheme == "file") {
+            val path = uri.path
+            if (!path.isNullOrBlank()) {
+                val f = java.io.File(path)
+                if (f.exists()) {
+                    CarPhoneLinkManager.sendFile(context, f)
+                    CockpitBannerBus.show("正在请求发送：${f.name}")
+                    return
+                }
+            }
+            CockpitBannerBus.show("无法读取该文件路径", CockpitBannerTone.ERROR)
+            return
+        }
+        CockpitBannerBus.show("正在准备发送文件...")
+        Thread {
+            val copied = runCatching {
+                var displayName = "shared_file_${System.currentTimeMillis()}"
+                context.contentResolver.query(
+                    uri,
+                    arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                    null,
+                    null,
+                    null
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val idx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0) {
+                            val n = cursor.getString(idx)
+                            if (!n.isNullOrBlank()) displayName = n
+                        }
+                    }
+                }
+                val safeName = displayName.replace(Regex("[\\\\/:*?\"<>|]"), "_")
+                val tmpDir = java.io.File(context.cacheDir, "link_send_tmp").apply { mkdirs() }
+                val outFile = java.io.File(tmpDir, safeName)
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    outFile.outputStream().use { output -> input.copyTo(output) }
+                } ?: error("无法打开文件流")
+                outFile
+            }.getOrNull()
+            if (copied != null && copied.exists()) {
+                CarPhoneLinkManager.sendFile(context, copied)
+                CockpitBannerBus.show("正在请求发送：${copied.name}")
+            } else {
+                CockpitBannerBus.show("读取选中文件失败，请重试", CockpitBannerTone.ERROR)
+            }
+        }.start()
+    }
+
+    val linkSystemFilePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            sendPickedUriToLink(uri)
+        }
+    }
+
     // 曲线勾选持久化
     var selectedCurves by remember { mutableStateOf(historyStore.loadSelectedCurves()) }
     var retentionDays by remember { mutableStateOf(historyStore.retentionDays) }
@@ -3954,17 +4010,9 @@ private fun CockpitApp(
             textSecondary = ui.textSecondary,
             onSelectUri = { uri ->
                 showLinkFilePickerOverlay = false
-                val path = uri.path
-                if (!path.isNullOrBlank()) {
-                    val f = java.io.File(path)
-                    if (f.exists()) {
-                        CarPhoneLinkManager.sendFile(context, f)
-                        CockpitBannerBus.show("正在发送：${f.name}")
-                    } else {
-                        CockpitBannerBus.show("无法读取该文件路径", CockpitBannerTone.ERROR)
-                    }
-                }
+                sendPickedUriToLink(uri)
             },
+            onFallbackSystemPicker = { linkSystemFilePicker.launch(arrayOf("*/*")) },
             onDismiss = { showLinkFilePickerOverlay = false }
         )
     }
