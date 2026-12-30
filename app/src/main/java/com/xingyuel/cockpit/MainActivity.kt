@@ -155,6 +155,8 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectDragGestures
 import com.xingyuel.cockpit.ui.AiAssistantScreen
 import com.xingyuel.cockpit.ui.ClusterEditorOverlay
+import com.xingyuel.cockpit.link.CarPhoneLinkManager
+import com.xingyuel.cockpit.ui.CarPhoneLinkOverlay
 import com.xingyuel.cockpit.ui.InAppFilePickerOverlay
 import com.xingyuel.cockpit.ui.PickerMediaFilter
 import com.xingyuel.cockpit.ui.CompactTopMenuOverlay
@@ -739,6 +741,9 @@ private fun CockpitApp(
     var updateStatusText by remember { mutableStateOf("") }
     var updateDialogVisible by remember { mutableStateOf(true) }
     var castToggleBusy by remember { mutableStateOf(false) }
+    var showLinkOverlay by remember { mutableStateOf(false) }
+    var showLinkFilePickerOverlay by remember { mutableStateOf(false) }
+    val linkState by CarPhoneLinkManager.state.collectAsState()
     var permTick by remember { mutableStateOf(0) }
     var sensorProbeText by remember { mutableStateOf<String?>(null) }
     var unifiedProbeReport by remember { mutableStateOf<UnifiedProbeReport?>(null) }
@@ -996,6 +1001,9 @@ private fun CockpitApp(
     val fbDisplayId by rememberUpdatedState(selectedDisplayId)
     val fbSkin by rememberUpdatedState(activeSkin)
     val fbSnapshot by rememberUpdatedState(snapshot)
+    LaunchedEffect(Unit) {
+        CarPhoneLinkManager.init(context) { fbSnapshot }
+    }
     DisposableEffect(Unit) {
         FloatingBallActions.isCasting = { fbCastState || ClusterOverlayConfig.activePresentation?.get() != null }
         FloatingBallActions.onToggleCast = {
@@ -1871,6 +1879,41 @@ private fun CockpitApp(
                             color = if (quickSvcOk) v8Palette.green else ui.textSecondary,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold
+                        )
+                    }
+                    // V15.55 手机⇄车机双通道状态胶囊（点开弹出 Wi-Fi + 蓝牙 + 文件互传 + 车况同步）
+                    val linkColor = when {
+                        !linkState.enabled -> ui.textSecondary
+                        linkState.isAnyConnected -> v8Palette.green
+                        else -> v8Palette.orange
+                    }
+                    val linkLabel = when {
+                        !linkState.enabled -> "通道"
+                        linkState.activeChannelLabel != null -> "通道·${linkState.activeChannelLabel}"
+                        else -> "通道待连"
+                    }
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(if (linkState.isAnyConnected) v8Palette.greenSoft else ui.bgCard)
+                            .bubbleClickable { showLinkOverlay = true }
+                            .padding(horizontal = 9.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(linkColor)
+                        )
+                        Text(
+                            text = linkLabel,
+                            color = if (linkState.isAnyConnected) v8Palette.green else if (linkState.enabled) v8Palette.orange else ui.textSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                     if (casting) {
@@ -3787,6 +3830,53 @@ private fun CockpitApp(
                     }
                 }
             } else null
+        )
+    }
+
+    if (showLinkOverlay) {
+        CarPhoneLinkOverlay(
+            bgMain = ui.bgMain,
+            bgPanel = ui.bgPanel,
+            bgCard = ui.bgCard,
+            border = ui.border,
+            textPrimary = ui.textPrimary,
+            textSecondary = ui.textSecondary,
+            accent = ui.accent,
+            accentSoft = ui.accentSoft,
+            green = v8Palette.green,
+            greenSoft = v8Palette.greenSoft,
+            orange = v8Palette.orange,
+            danger = ui.danger,
+            onPickFileToSend = { showLinkFilePickerOverlay = true },
+            onDismiss = { showLinkOverlay = false }
+        )
+    }
+
+    if (showLinkFilePickerOverlay) {
+        InAppFilePickerOverlay(
+            title = "选择要发送的文件",
+            filter = com.xingyuel.cockpit.ui.PickerMediaFilter.ALL_FILES,
+            bgPanel = ui.bgPanel,
+            bgCard = ui.bgCard,
+            border = ui.border,
+            accent = ui.accent,
+            accentSoft = ui.accentSoft,
+            textPrimary = ui.textPrimary,
+            textSecondary = ui.textSecondary,
+            onSelectUri = { uri ->
+                showLinkFilePickerOverlay = false
+                val path = uri.path
+                if (!path.isNullOrBlank()) {
+                    val f = java.io.File(path)
+                    if (f.exists()) {
+                        CarPhoneLinkManager.sendFile(context, f)
+                        CockpitBannerBus.show("正在发送：${f.name}")
+                    } else {
+                        CockpitBannerBus.show("无法读取该文件路径", CockpitBannerTone.WARN)
+                    }
+                }
+            },
+            onDismiss = { showLinkFilePickerOverlay = false }
         )
     }
 

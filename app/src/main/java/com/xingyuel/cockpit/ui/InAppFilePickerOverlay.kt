@@ -30,7 +30,8 @@ import java.util.Locale
 
 enum class PickerMediaFilter {
     IMAGE_ONLY,
-    IMAGE_AND_VIDEO
+    IMAGE_AND_VIDEO,
+    ALL_FILES
 }
 
 /**
@@ -84,6 +85,7 @@ fun InAppFilePickerOverlay(
             when (filter) {
                 PickerMediaFilter.IMAGE_ONLY -> isImg
                 PickerMediaFilter.IMAGE_AND_VIDEO -> isImg || isVid
+                PickerMediaFilter.ALL_FILES -> true
             }
         }.sortedByDescending { it.lastModified() }
         dirs + files
