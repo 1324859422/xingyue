@@ -53,6 +53,7 @@ import com.xingyuel.cockpit.ai.AiProfileStore
 import com.xingyuel.cockpit.ai.AiProvider
 import com.xingyuel.cockpit.ai.AiSavedProfile
 import com.xingyuel.cockpit.ai.AiUsageStore
+import com.xingyuel.cockpit.ai.CarApiKnowledgeStore
 import com.xingyuel.cockpit.ai.CloudAsrClient
 import com.xingyuel.cockpit.ai.CloudAsrConfig
 import com.xingyuel.cockpit.ai.CloudAsrConfigStore
@@ -71,13 +72,18 @@ private val STOP_DIALOG_KEYWORDS = listOf("退下", "结束对话", "停止对�
  * - 展开面板内分 3 个清晰标签：「秘钥与模型」 / 「Token 额度」 / 「功能与按键」
  * - 首次未填 API Key 时自动展开「秘钥与模型」，填好后默认收起，省空间又利落
  */
+data class AiCommandBatchResult(
+    val summary: String? = null,
+    val toolFeedback: String? = null
+)
+
 @Composable
 fun AiAssistantScreen(
     snapshot: VehicleSnapshot,
     voiceTriggerToken: Int,
     onSpeakTextWithCallback: (text: String, useCommAudio: Boolean, onDone: (() -> Unit)?) -> Boolean,
     onStopSpeaking: () -> Unit,
-    onExecuteCarCommands: (List<String>) -> String?,
+    onExecuteCarCommands: suspend (List<String>) -> AiCommandBatchResult,
     onJumpKeyMapping: () -> Unit,
     bgPanel: Color,
     bgCard: Color,
@@ -174,6 +180,7 @@ fun AiAssistantScreen(
     var permRetryUsed by remember { mutableStateOf(false) }
     var asrConfig by remember { mutableStateOf(CloudAsrConfigStore.load(context)) }
     val vadRecorder = remember(context) { MicVadRecorder(context) }
+    var knowledgeCount by remember { mutableIntStateOf(CarApiKnowledgeStore.loadAll(context).size) }
 
     fun applySavedProfile(p: AiSavedProfile) {
         val nextCfg = config.copy(
@@ -227,23 +234,67 @@ fun AiAssistantScreen(
         voiceStatusHint = "AI 思考中..."
 
         scope.launch {
-            val res = AiAssistantClient.sendChat(config, historyBefore, text, snapshot)
-            isSending = false
-            res.onSuccess { reply ->
+            var workingHistory = historyBefore
+            var nextPrompt = text
+            var round = 0
+            val maxRounds = 3
+            var finalSpeakText = ""
+            var lastOk = false
+
+            while (round < maxRounds) {
+                round++
+                voiceStatusHint = if (round == 1) "AI 思考中..." else "分析车机回传数据（第${round}轮）..."
+                val knowledgeBlock = CarApiKnowledgeStore.buildPromptSummary(context)
+                val res = AiAssistantClient.sendChat(config, workingHistory, nextPrompt, snapshot, knowledgeBlock)
+                if (res.isFailure) {
+                    val errMsg = res.exceptionOrNull()?.message ?: "请求失败，请检查网络或 API Key"
+                    messages = messages + AiChatMessage(
+                        id = System.currentTimeMillis() + round,
+                        isUser = false,
+                        content = "调用失败：$errMsg"
+                    )
+                    continuousActive = false
+                    aecEngine.stopBargeInMonitor()
+                    aecEngine.exitCommunicationMode()
+                    voiceStatusHint = "调用失败"
+                    break
+                }
+                val reply = res.getOrThrow()
+                lastOk = true
                 if (reply.usage.totalTokens > 0) {
                     usageStats = AiUsageStore.recordTurn(context, config.providerId, reply.usage)
                 }
-                val actionSummary = if (reply.commands.isNotEmpty() && config.carControlEnabled) {
-                    onExecuteCarCommands(reply.commands)
-                } else null
+                val cmdResult = if (reply.commands.isNotEmpty() && config.carControlEnabled) {
+                    voiceStatusHint = "正在执行车机指令与检测..."
+                    val r = onExecuteCarCommands(reply.commands)
+                    knowledgeCount = CarApiKnowledgeStore.loadAll(context).size
+                    r
+                } else {
+                    AiCommandBatchResult()
+                }
                 val aiMsg = AiChatMessage(
-                    id = System.currentTimeMillis() + 1L,
+                    id = System.currentTimeMillis() + round,
                     isUser = false,
                     content = reply.displayText,
-                    actionNote = actionSummary
+                    actionNote = cmdResult.summary
                 )
                 messages = messages + aiMsg
+                finalSpeakText = reply.displayText
 
+                val fb = cmdResult.toolFeedback
+                if (fb.isNullOrBlank() || round >= maxRounds) {
+                    break
+                }
+                workingHistory = workingHistory + AiChatMessage(
+                    id = System.currentTimeMillis() + round * 10L,
+                    isUser = true,
+                    content = nextPrompt
+                ) + aiMsg
+                nextPrompt = "【系统自动回传执行结果】\n$fb\n请直接根据真实车机输出用简洁中文总结；若需进一步排查可继续输出诊断标签。"
+            }
+
+            isSending = false
+            if (lastOk && finalSpeakText.isNotBlank()) {
                 if (wantsStop) continuousActive = false
 
                 if (config.autoSpeakReply) {
@@ -256,14 +307,13 @@ fun AiAssistantScreen(
                         "正在语音播报..."
                     }
 
-                    val spokenOk = onSpeakTextWithCallback(reply.displayText, useCommAec) {
+                    val spokenOk = onSpeakTextWithCallback(finalSpeakText, useCommAec) {
                         aecEngine.stopBargeInMonitor()
                         aecEngine.exitCommunicationMode()
                         isSpeaking = false
                         if (continuousActive && config.continuousMode && !wantsStop) {
                             voiceStatusHint = "播报完毕，准备继续聆听..."
                             scope.launch {
-                                // 先彻底退出通话模式并释放麦克风，避免 HyperOS/Android 拒绝系统语音识别录音
                                 delay(420L)
                                 if (continuousActive && !isSending && !isListening && !isSpeaking) {
                                     startVoiceInputNow()
@@ -304,17 +354,6 @@ fun AiAssistantScreen(
                         voiceStatusHint = "回复完成"
                     }
                 }
-            }.onFailure { err ->
-                val errMsg = err.message ?: "请求失败，请检查网络或 API Key"
-                messages = messages + AiChatMessage(
-                    id = System.currentTimeMillis() + 1L,
-                    isUser = false,
-                    content = "调用失败：$errMsg"
-                )
-                continuousActive = false
-                aecEngine.stopBargeInMonitor()
-                aecEngine.exitCommunicationMode()
-                voiceStatusHint = "调用失败"
             }
         }
     }
@@ -1330,6 +1369,51 @@ fun AiAssistantScreen(
                                             cursorBrush = SolidColor(accent),
                                             modifier = Modifier.fillMaxWidth()
                                         )
+                                    }
+                                }
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(bgPanel)
+                                    .border(1.dp, border, RoundedCornerShape(10.dp))
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("实车接口经验本（已记 $knowledgeCount 条）", color = textPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                                    Text("AI 实测验证后自动记住，每次对话共享", color = textSecondary, fontSize = 9.sp)
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(accentSoft)
+                                            .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+                                            .bubbleClickable {
+                                                val txt = CarApiKnowledgeStore.exportText(context)
+                                                val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                                cm?.setPrimaryClip(android.content.ClipData.newPlainText("car_api_knowledge", txt))
+                                                CockpitBannerBus.show("已复制实车接口经验本（$knowledgeCount 条）")
+                                            }
+                                            .padding(horizontal = 9.dp, vertical = 4.dp)
+                                    ) {
+                                        Text("复制导出", color = accent, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(bgCard)
+                                            .border(1.dp, border, RoundedCornerShape(999.dp))
+                                            .bubbleClickable {
+                                                knowledgeCount = CarApiKnowledgeStore.resetToDefaults(context).size
+                                                CockpitBannerBus.show("已恢复星越L预置接口经验本")
+                                            }
+                                            .padding(horizontal = 9.dp, vertical = 4.dp)
+                                    ) {
+                                        Text("重置", color = textSecondary, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                                     }
                                 }
                             }

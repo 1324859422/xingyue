@@ -2556,6 +2556,7 @@ private fun CockpitApp(
                                 onStopSpeaking = { soundManager.stopSpeaking() },
                                 onExecuteCarCommands = { cmds ->
                                     val executed = mutableListOf<String>()
+                                    val feedbacks = mutableListOf<String>()
                                     cmds.forEach { rawCmd ->
                                         val firstColon = rawCmd.indexOf(':')
                                         val op = (if (firstColon >= 0) rawCmd.substring(0, firstColon) else rawCmd).trim().uppercase()
@@ -2565,7 +2566,9 @@ private fun CockpitApp(
                                             "ADB_SHELL" -> {
                                                 val shellCmd = rawArg.removePrefix("adb shell ").trim()
                                                 if (!com.xingyuel.cockpit.ui.AdbTerminalStore.isAiAllowed(context)) {
-                                                    executed.add("ADB 权限未开启（请在「ADB终端」打开允许豆包执行）")
+                                                    val msg = "ADB 权限未开启（请在「ADB终端」打开允许豆包执行）"
+                                                    executed.add(msg)
+                                                    feedbacks.add("ADB($shellCmd): $msg")
                                                 } else if (shellCmd.isBlank()) {
                                                     executed.add("ADB 命令为空")
                                                 } else if (com.xingyuel.cockpit.ui.AdbTerminalStore.isDangerousCommand(shellCmd)) {
@@ -2576,26 +2579,78 @@ private fun CockpitApp(
                                                         output = "【安全拦截】高危命令已被阻止执行"
                                                     )).takeLast(120)
                                                     executed.add("已拦截高危 ADB 命令")
+                                                    feedbacks.add("ADB($shellCmd): 【安全拦截】高危命令已被阻止执行")
                                                 } else {
-                                                    executed.add("已在 ADB 终端下发：$shellCmd")
-                                                    scope.launch {
-                                                        val res = runCatching { adbClient.execShell(shellCmd) }
+                                                    val res = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                                        runCatching { adbClient.execShell(shellCmd) }
                                                             .getOrElse { e ->
                                                                 com.xingyuel.cockpit.adb.AdbExecResult(
                                                                     ok = false,
                                                                     output = "执行异常：${e.javaClass.simpleName}: ${e.message ?: "请先连接无线 ADB"}"
                                                                 )
                                                             }
-                                                        val outTxt = res.output.ifBlank { if (res.ok) "（执行成功，无文本输出）" else "（执行失败）" }
-                                                        adbLogs = (adbLogs + com.xingyuel.cockpit.ui.AdbLogEntry(
-                                                            source = "豆包AI",
-                                                            command = shellCmd,
-                                                            ok = res.ok,
-                                                            output = outTxt
-                                                        )).takeLast(120)
-                                                        onToast("ADB ${if (res.ok) "成功" else "失败"}: ${outTxt.lineSequence().firstOrNull().orEmpty().take(40)}")
                                                     }
+                                                    val outTxt = res.output.ifBlank { if (res.ok) "（执行成功，无文本输出）" else "（执行失败）" }
+                                                    adbLogs = (adbLogs + com.xingyuel.cockpit.ui.AdbLogEntry(
+                                                        source = "豆包AI",
+                                                        command = shellCmd,
+                                                        ok = res.ok,
+                                                        output = outTxt
+                                                    )).takeLast(120)
+                                                    executed.add("ADB ${if (res.ok) "成功" else "失败"}: $shellCmd")
+                                                    feedbacks.add("ADB($shellCmd) [${if (res.ok) "OK" else "FAIL"}]:\n${outTxt.take(1200)}")
                                                 }
+                                            }
+                                            "SCAN_SENSORS" -> {
+                                                val report = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                                    runCatching { onBridge.probeRealCarSensors() }
+                                                        .getOrElse { e -> "扫传感器异常：${e.message}" }
+                                                }
+                                                executed.add("已完成实车传感器扫描")
+                                                feedbacks.add("SCAN_SENSORS 实车扫描结果:\n${report.take(1200)}")
+                                            }
+                                            "TEST_HVAC" -> {
+                                                val report = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                                    val st = onBridge.readHvacLiveState()
+                                                    val psd = com.xingyuel.cockpit.automation.AdvancedVhalBridge.getFunctionValue(
+                                                        com.xingyuel.cockpit.automation.AdvancedVhalBridge.FUNC_PASSENGER_SCREEN,
+                                                        com.xingyuel.cockpit.automation.AdvancedVhalBridge.ZONE_GLOBAL
+                                                    ) ?: com.xingyuel.cockpit.automation.AdvancedVhalBridge.getFunctionValue(
+                                                        com.xingyuel.cockpit.automation.AdvancedVhalBridge.FUNC_PASSENGER_SCREEN, 0
+                                                    )
+                                                    "power=${st.powerOn}, ac=${st.acOn}, auto=${st.autoOn}, fan=${st.fanLevel}, driverTemp=${st.driverTempC}, passTemp=${st.passTempC}, frontDefrost=${st.frontDefrostOn}, rearDefrost=${st.rearDefrostOn}, recirc=${st.recirculationOn}, passengerScreen=$psd"
+                                                }
+                                                executed.add("已读取空调与副驾屏实时状态")
+                                                feedbacks.add("TEST_HVAC 实车状态: $report")
+                                            }
+                                            "TEST_DIM" -> {
+                                                val pm = context.packageManager
+                                                fun hasPkg(pkg: String): Boolean = runCatching { pm.getPackageInfo(pkg, 0); true }.getOrDefault(false)
+                                                val dm = context.getSystemService(Context.DISPLAY_SERVICE) as? android.hardware.display.DisplayManager
+                                                val dispStr = dm?.displays?.joinToString("; ") { "#${it.displayId}:${it.name}(${it.mode.physicalWidth}x${it.mode.physicalHeight})" } ?: "无"
+                                                val report = "dimMode=${GeelyDimProjection.currentMode}, casting=$casting, displays=[$dispStr], geelySaver=${hasPkg("com.geely.screensaver")}, geelyMap=${hasPkg("com.geely.map")}, amapAuto=${hasPkg("com.autonavi.amapauto")}"
+                                                executed.add("已完成 DIM 与原厂包名检测")
+                                                feedbacks.add("TEST_DIM 检测结果: $report")
+                                            }
+                                            "SAVE_NOTE" -> {
+                                                val parts = rawArg.split("|", limit = 3)
+                                                val noteName = parts.getOrNull(0).orEmpty()
+                                                val noteStatus = parts.getOrNull(1).orEmpty().ifBlank { "INFO" }
+                                                val noteDetail = parts.getOrNull(2).orEmpty()
+                                                val saved = com.xingyuel.cockpit.ai.CarApiKnowledgeStore.upsertNote(
+                                                    context, noteName, noteStatus, noteDetail
+                                                )
+                                                if (saved != null) {
+                                                    executed.add("已记入经验本：${saved.name} [${saved.status}]")
+                                                    feedbacks.add("SAVE_NOTE 成功：[${saved.status}] ${saved.name} = ${saved.detail}")
+                                                } else {
+                                                    feedbacks.add("SAVE_NOTE 格式错误，请用 名称|OK/FAIL/INFO|具体结论")
+                                                }
+                                            }
+                                            "READ_NOTES" -> {
+                                                val allTxt = com.xingyuel.cockpit.ai.CarApiKnowledgeStore.exportText(context)
+                                                executed.add("已读取实车接口经验本")
+                                                feedbacks.add(allTxt.take(1400))
                                             }
                                             "OPEN_TAB" -> {
                                                 when (arg) {
@@ -2687,7 +2742,10 @@ private fun CockpitApp(
                                             }
                                         }
                                     }
-                                    if (executed.isEmpty()) null else executed.joinToString(" · ")
+                                    com.xingyuel.cockpit.ui.AiCommandBatchResult(
+                                        summary = if (executed.isEmpty()) null else executed.joinToString(" · "),
+                                        toolFeedback = if (feedbacks.isEmpty()) null else feedbacks.joinToString("\n\n")
+                                    )
                                 },
                                 onJumpKeyMapping = {
                                     activeTab = CockpitTab.TOOLS

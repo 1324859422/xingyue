@@ -77,7 +77,7 @@ object ScreensaverHijackManager {
     private const val PREFS = "xyl_prefs"
     private const val KEY_ENABLED = "screensaver_hijack_enabled"
     private const val KEY_KEYWORDS = "screensaver_hijack_keywords"
-    const val DEFAULT_KEYWORDS = "screensaver,standby,offscreen,screenoff,dream,ecarx.clock,geely.clock,dim.saver"
+    const val DEFAULT_KEYWORDS = "com.geely.screensaver,screensaver,standby,offscreen,screenoff,dream,ecarx.clock,geely.clock,dim.saver"
     const val ADB_SET_DREAM_CMD =
         "settings put secure screensaver_components com.xingyuel.cockpit/.wallpaper.BinzDreamService && settings put secure screensaver_enabled 1"
     const val ADB_DETECT_OEM_CMD =

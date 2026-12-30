@@ -2114,45 +2114,86 @@ fun CarProfileScreen(
                 }
             }
             if (editingFieldKey != null) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(palette.bgCard)
+                        .border(1.dp, palette.accent.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(palette.bgCard)
-                            .border(1.dp, palette.accent.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
-                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                    Text(
+                        "正在编辑：$editingFieldLabel",
+                        color = palette.accent,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        androidx.compose.foundation.text.BasicTextField(
-                            value = editingFieldValue,
-                            onValueChange = { editingFieldValue = it },
-                            singleLine = true,
-                            textStyle = androidx.compose.ui.text.TextStyle(color = palette.textPrimary, fontSize = 12.sp),
-                            cursorBrush = androidx.compose.ui.graphics.SolidColor(palette.accent),
-                            modifier = Modifier.fillMaxWidth(),
-                            decorationBox = { inner ->
-                                if (editingFieldValue.isEmpty()) Text("输入$editingFieldLabel", color = palette.textSecondary.copy(alpha = 0.7f), fontSize = 11.sp)
-                                inner()
-                            }
-                        )
-                    }
-                    ProfileActionChip("保存", palette.accent, Color.White) {
-                        val k = editingFieldKey!!
-                        val v = editingFieldValue.trim().ifBlank { if (k == "tire_note") "未记录" else "未填写" }
-                        extraPrefs.edit().putString(k, v).apply()
-                        when (k) {
-                            "plate_no" -> plateNo = v
-                            "car_trim" -> carTrim = v
-                            "car_color" -> carColor = v
-                            "tire_note" -> tireNote = v
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(38.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(palette.bgPanel)
+                                .border(1.dp, palette.border, RoundedCornerShape(10.dp))
+                                .padding(horizontal = 10.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            androidx.compose.foundation.text.BasicTextField(
+                                value = editingFieldValue,
+                                onValueChange = { editingFieldValue = it },
+                                singleLine = true,
+                                textStyle = androidx.compose.ui.text.TextStyle(color = palette.textPrimary, fontSize = 12.5.sp),
+                                cursorBrush = androidx.compose.ui.graphics.SolidColor(palette.accent),
+                                modifier = Modifier.fillMaxWidth(),
+                                decorationBox = { inner ->
+                                    if (editingFieldValue.isEmpty()) Text("请输入$editingFieldLabel", color = palette.textSecondary.copy(alpha = 0.7f), fontSize = 11.5.sp)
+                                    inner()
+                                }
+                            )
                         }
-                        editingFieldKey = null
+                        Box(
+                            modifier = Modifier
+                                .height(38.dp)
+                                .widthIn(min = 66.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(palette.accent)
+                                .bubbleClickable {
+                                    val k = editingFieldKey!!
+                                    val v = editingFieldValue.trim().ifBlank { if (k == "tire_note") "未记录" else "未填写" }
+                                    extraPrefs.edit().putString(k, v).apply()
+                                    when (k) {
+                                        "plate_no" -> plateNo = v
+                                        "car_trim" -> carTrim = v
+                                        "car_color" -> carColor = v
+                                        "tire_note" -> tireNote = v
+                                    }
+                                    editingFieldKey = null
+                                }
+                                .padding(horizontal = 16.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("保存", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .height(38.dp)
+                                .widthIn(min = 66.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(palette.bgPanel)
+                                .border(1.dp, palette.border, RoundedCornerShape(10.dp))
+                                .bubbleClickable { editingFieldKey = null }
+                                .padding(horizontal = 16.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("取消", color = palette.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                        }
                     }
-                    ProfileActionChip("取消", palette.bgCard, palette.textSecondary) { editingFieldKey = null }
                 }
             }
         }

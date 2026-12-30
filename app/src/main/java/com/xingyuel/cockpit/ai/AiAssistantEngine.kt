@@ -440,7 +440,8 @@ object AiAssistantClient {
         config: AiConfig,
         history: List<AiChatMessage>,
         userText: String,
-        snapshot: VehicleSnapshot
+        snapshot: VehicleSnapshot,
+        knowledgeText: String = ""
     ): Result<AiReply> = withContext(Dispatchers.IO) {
         val key = config.apiKey.trim()
         if (key.isBlank()) {
@@ -453,7 +454,7 @@ object AiAssistantClient {
             val messages = JSONArray()
             messages.put(JSONObject().apply {
                 put("role", "system")
-                put("content", buildSystemPrompt(config, snapshot))
+                put("content", buildSystemPrompt(config, snapshot, knowledgeText))
             })
             history.takeLast(8).forEach { msg ->
                 messages.put(JSONObject().apply {
@@ -579,7 +580,7 @@ object AiAssistantClient {
         }
     }
 
-    private fun buildSystemPrompt(config: AiConfig, s: VehicleSnapshot): String {
+    private fun buildSystemPrompt(config: AiConfig, s: VehicleSnapshot, knowledgeText: String = ""): String {
         val sb = StringBuilder()
         sb.append("你是「Binz小助手」内置的 2021 款吉利星越L 车载 AI 语音助手。回答简洁、自然、口语化，适合在开车时语音朗读（尽量控制在 2~4 句话内，不要输出 Markdown 星号或复杂符号）。\n")
         if (config.customPrompt.isNotBlank()) {
@@ -609,11 +610,21 @@ object AiAssistantClient {
                 - 高德导航：[[CMD:NAVI_HOME]] / [[CMD:NAVI_COMPANY]] / [[CMD:NAVI_GAS]]
                 - 仪表投射：[[CMD:CLUSTER_CAST:ON]] / [[CMD:CLUSTER_CAST:OFF]]
                 - 音乐控制：[[CMD:PLAY_PAUSE]] / [[CMD:NEXT_TRACK]] / [[CMD:PREV_TRACK]]
-                - 本机 ADB Shell（仅在用户明确要求执行 ADB/查屏幕/分辨率/亮度/包名等时使用，不要带 adb shell 前缀）：[[CMD:ADB_SHELL:命令内容]]
+                - 本机 ADB Shell（支持自动回传输出并多步排查；查端口/屏幕/包名/焦点窗口时直接输出，不要带 adb shell 前缀）：[[CMD:ADB_SHELL:命令内容]]
+                - 实车接口与诊断（会自动回传真实数据给你总结）：
+                  * 扫描实车传感器 ID：[[CMD:SCAN_SENSORS]]
+                  * 读取空调全分区实时状态与副驾屏开关状态：[[CMD:TEST_HVAC]]
+                  * 检测 DIM 仪表投射通道、屏幕列表与原厂包名(com.geely.screensaver/com.geely.map)：[[CMD:TEST_DIM]]
+                  * 保存新验证的接口/包名/端口结论到经验本（格式 名称|OK或FAIL或INFO|结论）：[[CMD:SAVE_NOTE:名称|OK|具体结论]]
+                  * 读取全部已保存经验本：[[CMD:READ_NOTES]]
                 - 打开壁纸屏保/ADB终端页面：[[CMD:OPEN_TAB:WALLPAPER]] / [[CMD:OPEN_TAB:ADB]]
                 仅在用户确实发出控制请求时输出标签，闲聊或查车况不要输出标签。
                 """.trimIndent()
             )
+        }
+        if (knowledgeText.isNotBlank()) {
+            sb.appendLine()
+            sb.appendLine(knowledgeText)
         }
         return sb.toString()
     }
