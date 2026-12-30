@@ -10,7 +10,9 @@ import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.Build
 import android.os.Handler
+import android.os.Binder
 import android.os.IBinder
+import android.os.Parcel
 import android.os.Looper
 import android.view.KeyEvent
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -32,7 +34,31 @@ object OneOsWheelKeyController {
     const val KEY_WECHAT = 200400
 
     private const val PKG_ONEOS = "com.geely.service.oneosapi"
-    private const val ACTION_ONEOS = "com.geely.service.oneosapi.OneOSApiService"
+    private const val CLS_ONEOS = "com.geely.service.oneosapi.OneOSApiService"
+
+    // V15.91 反编译核验的 OneOS 原生 AIDL 协议参数（零反射 / 零外部依赖）
+    private const val DESCRIPTOR_SM = "com.geely.lib.oneosapi.IServiceManager"
+    private const val TX_SM_GET_SERVICE = 2
+    private const val SERVICE_ID_INPUT = 8
+
+    private const val DESCRIPTOR_IM = "com.geely.lib.oneosapi.input.IInputManager"
+    private const val TX_IM_REGISTER_LISTENER = 3
+    private const val TX_IM_UNREGISTER_LISTENER = 4
+
+    private const val DESCRIPTOR_LISTENER = "com.geely.lib.oneosapi.input.IInputListener"
+    private const val TX_ON_KEY_EVENT = 1
+    private const val TX_ON_SHORT_CLICK = 2
+    private const val TX_ON_HOLDING_START = 3
+    private const val TX_ON_HOLDING_STOP = 4
+    private const val TX_ON_LONG_PRESS = 5
+    private const val TX_ON_DOUBLE_CLICK = 6
+
+    private val ONEOS_KEYCODES = intArrayOf(
+        // 主列表：微信/Mode、电源、方控与组合键、旋钮
+        200400, 26, 200600, 200176, 210004, 200231, 200003, 210020, 200110, 200082, 300001, 300002,
+        // 媒体键补充
+        200085, 200087, 200088
+    )
 
     private val _connected = MutableStateFlow(false)
     val connected: StateFlow<Boolean> = _connected.asStateFlow()
@@ -49,8 +75,8 @@ object OneOsWheelKeyController {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var appContext: Context? = null
     private var serviceConn: ServiceConnection? = null
-    private var inputManagerObj: Any? = null
-    private var inputListenerProxy: Any? = null
+    private var inputManagerBinder: IBinder? = null
+    private var inputListenerBinder: Binder? = null
     private var mediaSession: MediaSession? = null
     private var wheelBroadcastReceiver: BroadcastReceiver? = null
     private var actionCallback: ((ModeKeyAction) -> Unit)? = null
@@ -177,40 +203,49 @@ object OneOsWheelKeyController {
         if (serviceConn != null) return
         val conn = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-                if (service == null) return
-                runCatching {
-                    val smStub = Class.forName("com.geely.lib.oneosapi.IServiceManager\$Stub")
-                    val sm = smStub.getMethod("asInterface", IBinder::class.java).invoke(null, service)
-                    val inputBinder = sm?.javaClass?.getMethod("getService", Int::class.javaPrimitiveType)
-                        ?.invoke(sm, 8) as? IBinder
-                    if (inputBinder != null) {
-                        val imStub = Class.forName("com.geely.lib.oneosapi.input.IInputManager\$Stub")
-                        val im = imStub.getMethod("asInterface", IBinder::class.java).invoke(null, inputBinder)
-                        inputManagerObj = im
-                        registerKeyListener(im)
-                        _connected.value = true
-                        _lastEventText.value = "已连接 OneOS + 银河OS 双通道方控"
-                    }
-                }.onFailure {
-                    _connected.value = true
-                    _lastEventText.value = "银河OS 多通道监听已就绪"
+                if (service == null) {
+                    _connected.value = false
+                    _lastEventText.value = "OneOS 服务返回空 Binder"
+                    return
+                }
+                val inputBinder = queryOneOsInputBinder(service)
+                if (inputBinder == null) {
+                    _connected.value = false
+                    _lastEventText.value = "OneOS getService(8) 返回空（权限或服务未就绪）"
+                    return
+                }
+                inputManagerBinder = inputBinder
+                val regOk = registerRawOneOsListener(inputBinder)
+                _connected.value = regOk
+                _lastEventText.value = if (regOk) {
+                    "已接通 OneOS 原生方控（已注册 ${ONEOS_KEYCODES.size} 个键码）"
+                } else {
+                    "OneOS registerListener 注册失败"
                 }
             }
 
             override fun onServiceDisconnected(name: ComponentName?) {
-                inputManagerObj = null
-                _lastEventText.value = "银河OS 多通道监听中"
+                inputManagerBinder = null
+                _connected.value = false
+                _lastEventText.value = "OneOS 服务已断开，等待重连"
             }
         }
         serviceConn = conn
         runCatching {
-            val intent = Intent(ACTION_ONEOS).apply { setPackage(PKG_ONEOS) }
+            val intent = Intent().apply {
+                component = ComponentName(PKG_ONEOS, CLS_ONEOS)
+                action = CLS_ONEOS
+            }
             val ok = appContext!!.bindService(intent, conn, Context.BIND_AUTO_CREATE)
-            _connected.value = true
-            if (!ok) _lastEventText.value = "银河OS 多通道监听已就绪"
-        }.onFailure {
-            _connected.value = true
-            _lastEventText.value = "银河OS 多通道监听已就绪"
+            if (!ok) {
+                _connected.value = false
+                _lastEventText.value = "绑定 OneOSApiService 返回 false"
+            } else {
+                _lastEventText.value = "正在绑定 OneOSApiService..."
+            }
+        }.onFailure { err ->
+            _connected.value = false
+            _lastEventText.value = "绑定 OneOS 异常：${err.javaClass.simpleName}: ${err.message}"
         }
     }
 
@@ -320,55 +355,161 @@ object OneOsWheelKeyController {
         runCatching { mediaSession?.release() }
         mediaSession = null
         serviceConn = null
-        inputManagerObj = null
-        inputListenerProxy = null
+        inputManagerBinder = null
+        inputListenerBinder = null
         _connected.value = false
         _captureMode.value = false
         _lastEventText.value = "已关闭"
     }
 
-    private fun registerKeyListener(im: Any?) {
-        if (im == null) return
-        runCatching {
-            val lCls = Class.forName("com.geely.lib.oneosapi.input.IKeyCodeEventListener")
-            val proxy = java.lang.reflect.Proxy.newProxyInstance(
-                lCls.classLoader,
-                arrayOf(lCls)
-            ) { _, method, args ->
-                if (method.name == "onKeyCodeEvent" && args != null && args.size >= 2) {
-                    val keyCode = (args[0] as? Int) ?: -1
-                    val event = (args[1] as? Int) ?: -1
-                    mainHandler.post { onWheelKeyEvent(keyCode, event) }
+    private fun queryOneOsInputBinder(smBinder: IBinder): IBinder? {
+        val data = Parcel.obtain()
+        val reply = Parcel.obtain()
+        return try {
+            data.writeInterfaceToken(DESCRIPTOR_SM)
+            data.writeInt(SERVICE_ID_INPUT)
+            smBinder.transact(TX_SM_GET_SERVICE, data, reply, 0)
+            reply.readException()
+            reply.readStrongBinder()
+        } catch (_: Throwable) {
+            null
+        } finally {
+            data.recycle()
+            reply.recycle()
+        }
+    }
+
+    private fun buildRawInputListener(): Binder = object : Binder() {
+        override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
+            if (code == INTERFACE_TRANSACTION) {
+                reply?.writeString(DESCRIPTOR_LISTENER)
+                return true
+            }
+            return when (code) {
+                TX_ON_KEY_EVENT -> {
+                    data.enforceInterface(DESCRIPTOR_LISTENER)
+                    val keyCode = data.readInt()
+                    val arg = data.readInt()
+                    val arg2 = data.readInt()
+                    reply?.writeNoException()
+                    mainHandler.post {
+                        recordKeyCapture("OneOS-事件($arg/$arg2)", keyCode, arg)
+                        onWheelKeyEvent(keyCode, arg)
+                    }
+                    true
                 }
-                null
+                TX_ON_SHORT_CLICK -> {
+                    data.enforceInterface(DESCRIPTOR_LISTENER)
+                    val keyCode = data.readInt()
+                    val arg = data.readInt()
+                    reply?.writeNoException()
+                    mainHandler.post {
+                        recordKeyCapture("OneOS-短按", keyCode, KeyEvent.ACTION_DOWN)
+                        onWheelKeyEvent(keyCode, KeyEvent.ACTION_DOWN)
+                        onWheelKeyEvent(keyCode, KeyEvent.ACTION_UP)
+                    }
+                    true
+                }
+                TX_ON_HOLDING_START -> {
+                    data.enforceInterface(DESCRIPTOR_LISTENER)
+                    val keyCode = data.readInt()
+                    val arg = data.readInt()
+                    reply?.writeNoException()
+                    mainHandler.post {
+                        recordKeyCapture("OneOS-按住开始", keyCode, KeyEvent.ACTION_DOWN)
+                        onWheelKeyEvent(keyCode, KeyEvent.ACTION_DOWN)
+                    }
+                    true
+                }
+                TX_ON_HOLDING_STOP -> {
+                    data.enforceInterface(DESCRIPTOR_LISTENER)
+                    val keyCode = data.readInt()
+                    val arg = data.readInt()
+                    reply?.writeNoException()
+                    mainHandler.post {
+                        recordKeyCapture("OneOS-按住松开", keyCode, KeyEvent.ACTION_UP)
+                        onWheelKeyEvent(keyCode, KeyEvent.ACTION_UP)
+                    }
+                    true
+                }
+                TX_ON_LONG_PRESS -> {
+                    data.enforceInterface(DESCRIPTOR_LISTENER)
+                    val keyCode = data.readInt()
+                    val arg = data.readInt()
+                    reply?.writeNoException()
+                    mainHandler.post {
+                        recordKeyCapture("OneOS-长按", keyCode, KeyEvent.ACTION_DOWN)
+                        onWheelKeyEvent(keyCode, KeyEvent.ACTION_DOWN)
+                    }
+                    true
+                }
+                TX_ON_DOUBLE_CLICK -> {
+                    data.enforceInterface(DESCRIPTOR_LISTENER)
+                    val keyCode = data.readInt()
+                    val arg = data.readInt()
+                    reply?.writeNoException()
+                    mainHandler.post {
+                        recordKeyCapture("OneOS-双击", keyCode, KeyEvent.ACTION_DOWN)
+                    }
+                    true
+                }
+                else -> super.onTransact(code, data, reply, flags)
             }
-            inputListenerProxy = proxy
-            val reg = im.javaClass.getMethod("interceptKeyCode", Int::class.javaPrimitiveType, lCls)
-            val cfg = AutomationPrefs.current()
-            if (cfg.oneOsWheelEnabled) {
-                reg.invoke(im, KEY_NEXT, proxy)
-                reg.invoke(im, KEY_PREVIOUS, proxy)
-                reg.invoke(im, KEY_PLAY_PAUSE, proxy)
-            }
-            if (cfg.modeKeyCustomEnabled) {
-                reg.invoke(im, KEY_MODE, proxy)
-            }
+        }
+    }
+
+    private fun registerRawOneOsListener(imBinder: IBinder): Boolean {
+        val ctx = appContext ?: return false
+        val listener = buildRawInputListener()
+        inputListenerBinder = listener
+        val data = Parcel.obtain()
+        val reply = Parcel.obtain()
+        return try {
+            data.writeInterfaceToken(DESCRIPTOR_IM)
+            data.writeStrongBinder(listener)
+            data.writeString(ctx.packageName)
+            data.writeIntArray(ONEOS_KEYCODES)
+            imBinder.transact(TX_IM_REGISTER_LISTENER, data, reply, 0)
+            reply.readException()
+            true
+        } catch (err: Throwable) {
+            _lastEventText.value = "registerListener 失败：${err.javaClass.simpleName}: ${err.message}"
+            false
+        } finally {
+            data.recycle()
+            reply.recycle()
         }
     }
 
     private fun releaseInterceptedKeys() {
-        val im = inputManagerObj ?: return
-        val proxy = inputListenerProxy ?: return
-        runCatching {
-            val lCls = Class.forName("com.geely.lib.oneosapi.input.IKeyCodeEventListener")
-            val rel = im.javaClass.getMethod("releaseKeyCode", Int::class.javaPrimitiveType, lCls)
-            intArrayOf(KEY_NEXT, KEY_PREVIOUS, KEY_PLAY_PAUSE, KEY_MODE, KEY_WECHAT).forEach { code ->
-                runCatching { rel.invoke(im, code, proxy) }
-            }
+        val imBinder = inputManagerBinder ?: return
+        val listener = inputListenerBinder ?: return
+        val ctx = appContext ?: return
+        val data = Parcel.obtain()
+        val reply = Parcel.obtain()
+        try {
+            data.writeInterfaceToken(DESCRIPTOR_IM)
+            data.writeStrongBinder(listener)
+            data.writeString(ctx.packageName)
+            imBinder.transact(TX_IM_UNREGISTER_LISTENER, data, reply, 0)
+            reply.readException()
+        } catch (_: Throwable) {
+        } finally {
+            data.recycle()
+            reply.recycle()
+            inputListenerBinder = null
+            inputManagerBinder = null
         }
     }
 
     fun onWheelKeyEvent(keyCode: Int, action: Int) {
+        if ((keyCode == KnobModeController.KEY_KNOB_LEFT || keyCode == KnobModeController.KEY_KNOB_RIGHT) && action == KeyEvent.ACTION_DOWN) {
+            val ctx = appContext
+            if (ctx != null && KnobModeController.handleKnobTurn(ctx, keyCode)) {
+                _lastEventText.value = if (keyCode == KnobModeController.KEY_KNOB_LEFT) "旋钮：左旋" else "旋钮：右旋"
+                return
+            }
+        }
         val cfg = AutomationPrefs.current()
         if (_captureMode.value && action == KeyEvent.ACTION_DOWN) {
             recordKeyCapture("方控", keyCode, action)

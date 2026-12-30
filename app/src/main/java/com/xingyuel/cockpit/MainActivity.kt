@@ -141,6 +141,13 @@ import com.xingyuel.cockpit.ui.MonitorDetailKind
 import com.xingyuel.cockpit.ui.MonitorDetailOverlay
 import com.xingyuel.cockpit.ui.MusicDetailOverlay
 import com.xingyuel.cockpit.automation.OneOsWheelKeyController
+import com.xingyuel.cockpit.automation.GeelyNaviBridge
+import com.xingyuel.cockpit.automation.KnobModeController
+import com.xingyuel.cockpit.automation.SteeringAngle360Controller
+import com.xingyuel.cockpit.automation.TrafficLightVoiceNotifier
+import com.xingyuel.cockpit.ui.DualSeatModelingSection
+import com.xingyuel.cockpit.ui.KnobModeFloatingOverlay
+import com.xingyuel.cockpit.ui.SmartDrivingAssistSection
 import com.xingyuel.cockpit.ui.SoundCenterScreen
 import com.xingyuel.cockpit.automation.AutomationCallbacks
 import com.xingyuel.cockpit.automation.AutomationEngine
@@ -957,6 +964,41 @@ private fun CockpitApp(
     var wheelVersion by remember { mutableStateOf(SteeringWheelKeyBridge.versionCounter) }
 
     var activeTab by remember { mutableStateOf(CockpitTab.HOME) }
+    val knobOverlayState by KnobModeController.overlayState.collectAsState()
+    val geelyNaviSnap by GeelyNaviBridge.snapshot.collectAsState()
+    LaunchedEffect(geelyNaviSnap.trafficLightStatus, geelyNaviSnap.trafficLightCountdown) {
+        if (geelyNaviSnap.trafficLightStatus != 0) {
+            TrafficLightVoiceNotifier.onTrafficLightUpdate(
+                context = context,
+                status = geelyNaviSnap.trafficLightStatus,
+                countdownSec = geelyNaviSnap.trafficLightCountdown
+            ) { msg -> soundManager.speakTextWithCallback(msg, false) {} }
+        }
+    }
+    DisposableEffect(context) {
+        KnobModeController.ensureLoaded(context)
+        SteeringAngle360Controller.ensureLoaded(context)
+        TrafficLightVoiceNotifier.ensureLoaded(context)
+        KnobModeController.onAdjustTemp = { deltaHalf ->
+            val curTemp = (onBridge.readHvacLiveState().driverTempC ?: 22.0f)
+            val next = (curTemp + deltaHalf * 0.5f).coerceIn(16.0f, 30.0f)
+            onBridge.setHvacTemp(1, next)
+            onBridge.setHvacTemp(4, next)
+        }
+        KnobModeController.onAdjustFan = { delta ->
+            val curFan = (onBridge.readHvacLiveState().fanLevel ?: 1)
+            val next = (curFan + delta).coerceIn(0, 7)
+            onBridge.setHvacFanLevel(next)
+        }
+        KnobModeController.onOpenDriveMode = {
+            CockpitBannerBus.show("旋钮模式：已切换至驾驶模式调节")
+        }
+        onDispose {
+            KnobModeController.onAdjustTemp = null
+            KnobModeController.onAdjustFan = null
+            KnobModeController.onOpenDriveMode = null
+        }
+    }
     DisposableEffect(context) {
         AiVoiceSessionManager.ensureLoaded(context)
         AiVoiceSessionManager.globalCommandHandler = { intent ->
@@ -1763,6 +1805,9 @@ private fun CockpitApp(
             historyStore.append(sample)
             if (roundSamples.size >= 3600) roundSamples.removeAt(0)
             roundSamples.add(sample)
+
+            // V15.92 方向盘转角自学习自动弹 360 AVM
+            SteeringAngle360Controller.onTelemetry(context, snapshot.steeringAngleRaw, curSpeed)
 
             // 急加速 / 急刹车去抖计数
             if (hardAccelCooldown > 0) hardAccelCooldown--
@@ -3938,6 +3983,11 @@ private fun CockpitApp(
     }
 
     SafetyConfirmBus.pending?.let { req -> SafetyConfirmOverlay(req, ui) { SafetyConfirmBus.pending = null } }
+    KnobModeFloatingOverlay(
+        state = knobOverlayState,
+        accent = ui.accent,
+        onDismiss = { KnobModeController.hideNow() }
+    )
     CockpitTopFeedbackBanner(ui = ui)
 
     if (showSkinPickerOverlay) {
@@ -6391,6 +6441,52 @@ private fun ControlScreen(
                 }
             }
         }
+
+        // V15.92 主/副驾座椅可视化建模与副驾四轴电动调节
+        DualSeatModelingSection(
+            driverHeat = snapshot.driverSeatHeat,
+            driverVent = snapshot.driverSeatVent,
+            passHeat = snapshot.passengerSeatHeat,
+            passVent = snapshot.passengerSeatVent,
+            onSetDriverHeat = { lv ->
+                onBridge.setSeatLevel(CarProperties.SEAT_HEATING, CarProperties.AREA_SEAT_DRIVER, lv)
+                onUpdate(snapshot.copy(driverSeatHeat = lv))
+            },
+            onSetDriverVent = { lv ->
+                onBridge.setSeatLevel(CarProperties.SEAT_VENTILATION, CarProperties.AREA_SEAT_DRIVER, lv)
+                onUpdate(snapshot.copy(driverSeatVent = lv))
+            },
+            onSetPassHeat = { lv ->
+                onBridge.setSeatLevel(CarProperties.SEAT_HEATING, CarProperties.AREA_SEAT_PASSENGER, lv)
+                onUpdate(snapshot.copy(passengerSeatHeat = lv))
+            },
+            onSetPassVent = { lv ->
+                onBridge.setSeatLevel(CarProperties.SEAT_VENTILATION, CarProperties.AREA_SEAT_PASSENGER, lv)
+                onUpdate(snapshot.copy(passengerSeatVent = lv))
+            },
+            onRecallDriverMemory = { idx ->
+                val ok = onBridge.setSeatMemory(CarProperties.AREA_SEAT_DRIVER, idx)
+                CockpitBannerBus.show(
+                    if (ok) "主驾座椅记忆：已切换至位置 ${idx + 1}" else "主驾座椅记忆：位置 ${idx + 1} 未响应（请确认在 P 挡）"
+                )
+            },
+            bgPanel = ui.bgPanel,
+            bgCard = ui.bgCard,
+            border = ui.border,
+            textPrimary = ui.textPrimary,
+            textSecondary = ui.textSecondary,
+            accent = ui.accent
+        )
+
+        // V15.92 智能辅助三合一（红绿灯语音播报 + 方向盘转角 360 + 多功能旋钮接管）
+        SmartDrivingAssistSection(
+            bgPanel = ui.bgPanel,
+            bgCard = ui.bgCard,
+            border = ui.border,
+            textPrimary = ui.textPrimary,
+            textSecondary = ui.textSecondary,
+            accent = ui.accent
+        )
     }
 
     // V14.9.0 车模点击渐显复用控制浮层（纯应用内 Compose 浮层，无 Dialog，关闭即零开销释放）
