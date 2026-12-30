@@ -518,7 +518,7 @@ private fun ModelSettingsTabContent(
                         .border(1.dp, accent.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
                         .clickable(enabled = !testBusy) {
                             val testKey = keyDraft.trim().ifEmpty { config.apiKey.trim() }
-                            val ep = config.resolvedEndpoint().trim()
+                            val ep = config.endpointUrl.trim().ifBlank { config.provider.defaultEndpoint }
                             val modelName = config.model.trim()
                             if (testKey.isEmpty()) {
                                 testResultOk = false
