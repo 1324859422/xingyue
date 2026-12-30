@@ -260,6 +260,7 @@ fun InterfaceStatusCenterDialog(
     channelStatusTextMap: Map<String, String>,
     onChannelAction: (String) -> Unit,
     onLaunchUnifiedProbe: (() -> Unit)? = null,
+    onProbeSensors: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -320,6 +321,18 @@ fun InterfaceStatusCenterDialog(
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (onProbeSensors != null) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(palette.modalItemBg)
+                                .border(1.dp, palette.accent.copy(alpha = 0.5f), RoundedCornerShape(999.dp))
+                                .bubbleClickable { onProbeSensors() }
+                                .padding(horizontal = 11.dp, vertical = 6.dp)
+                        ) {
+                            Text("扫传感器", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = palette.accent)
+                        }
+                    }
                     if (onLaunchUnifiedProbe != null) {
                         Box(
                             modifier = Modifier

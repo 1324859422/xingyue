@@ -3714,6 +3714,14 @@ private fun CockpitApp(
                 showApiCenter = false
                 launchUnifiedProbe(0)
             },
+            onProbeSensors = {
+                showApiCenter = false
+                sensorProbeText = "正在扫描实车传感器 ID..."
+                scope.launch {
+                    val result = withContext(Dispatchers.IO) { onBridge.probeRealCarSensors() }
+                    sensorProbeText = result
+                }
+            },
             onChannelAction = { chId ->
                 when (chId) {
                     "fuel_maint" -> {
@@ -6512,6 +6520,7 @@ private fun ToolsScreen(
                     SmallToggle("关系统更新", false, ui, Modifier.weight(1f)) { onRunAdbAction("禁用系统 OTA 更新") { adbClient.setOtaEnabled(false) } }
                     SmallToggle("开系统更新", false, ui, Modifier.weight(1f)) { onRunAdbAction("恢复系统 OTA 更新") { adbClient.setOtaEnabled(true) } }
                 }
+                // V15.46.0 已移除重复的「检查更新」（保留侧边栏底部版本卡入口），「扫传感器」已移至顶部「接口 X/10」中心
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     SmallToggle("吉利工程模式", false, ui, Modifier.weight(1f)) {
                         val launchedDirect = launchGeelyEngineeringModeDirect(context)
@@ -6521,7 +6530,7 @@ private fun ToolsScreen(
                             onRunAdbAction("通过 ADB 唤起吉利工程模式") { adbClient.openEngineeringMode() }
                         }
                     }
-                    SmallToggle("扫传感器数值", false, ui, Modifier.weight(1f)) { onProbeSensors() }
+                    SmallToggle("恢复默认布局", false, ui, Modifier.weight(1f), onResetHomeLayout)
                 }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     SmallToggle("清除保养提醒", false, ui, Modifier.weight(1f)) {
@@ -6532,8 +6541,6 @@ private fun ToolsScreen(
                             onConfirm = onClearMaintReminder
                         )
                     }
-                    SmallToggle("恢复默认布局", false, ui, Modifier.weight(1f), onResetHomeLayout)
-                    SmallToggle("检查更新", false, ui, Modifier.weight(1f), onCheckUpdate)
                     SmallToggle(if (simDriving) "停止模拟" else "试驾模拟", simDriving, ui, Modifier.weight(1f), onToggleSimDriving)
                 }
             }
