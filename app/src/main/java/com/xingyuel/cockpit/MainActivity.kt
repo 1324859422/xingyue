@@ -3470,7 +3470,7 @@ private fun CockpitApp(
                 linkStatusText = when {
                     linkState.wifiConnected && linkState.btConnected -> "已连 Wi-Fi + 蓝牙"
                     linkState.wifiConnected -> "已连 Wi-Fi (${linkState.targetIp})"
-                    linkState.btConnected -> "已连蓝牙 (${linkState.btPeerName.ifBlank { "对端" }})"
+                    linkState.btConnected -> "已连蓝牙 (${linkState.btSelectedName.ifBlank { "对端" }})"
                     linkState.enabled -> "通道已开启 · 等待连接"
                     else -> "未开启 · 点击连接 Wi-Fi/蓝牙"
                 },
@@ -7891,7 +7891,7 @@ private fun ClusterCastScreen(
                             onDragStart = {
                                 dragAcc = 0f
                                 swappedThisDrag = false
-                                onToast("按住左右拖动即可交换两块面板")
+                                CockpitBannerBus.show("按住左右拖动即可交换两块面板")
                             },
                             onDrag = { change, dragAmount ->
                                 change.consume()
@@ -8035,7 +8035,7 @@ private fun ClusterCastScreen(
                             onDragStart = {
                                 dragAcc = 0f
                                 swappedThisDrag = false
-                                onToast("按住左右拖动即可交换两块面板")
+                                CockpitBannerBus.show("按住左右拖动即可交换两块面板")
                             },
                             onDrag = { change, dragAmount ->
                                 change.consume()
