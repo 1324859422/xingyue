@@ -1940,99 +1940,246 @@ private fun RealtimeVoiceSettingsTab(
     border: Color,
     accent: Color
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("豆包实时语音大模型（官方 JSON Duplex 全双工）", color = textPrimary, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
-        Text("已按官方接入示例升级为 JSON Duplex 协议（X-Api-Key 鉴权，16kHz 上行 / 24kHz 下行，支持随时开口打断）。凭证仅保存在本地。", color = textSecondary, fontSize = 10.sp)
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Box(Modifier.weight(1.4f)) {
-                RtConfigInputField("API Key（X-Api-Key）", rtConfig.apiKey, "填写火山语音实时对话 API Key", textPrimary, textSecondary, bgCard, border, accent) {
-                    onRtConfigChange(rtConfig.copy(apiKey = it))
-                }
+    var showProSettings by remember { mutableStateOf(false) }
+    var showApiKey by remember { mutableStateOf(false) }
+    val voices = DoubaoRealtimeConfig.OFFICIAL_VOICES
+
+    Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+        // 小白模式标题 + 专业模式切换胶囊
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("豆包实时语音（电话模式）", color = textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.ExtraBold)
+                Text("填好 Key、点选音色，顶栏点「📞 实时通话」就能开聊", color = textSecondary, fontSize = 10.sp)
             }
-            Box(Modifier.weight(0.6f)) {
-                RtConfigInputField("Model", rtConfig.model, "默认 1.2.6.1", textPrimary, textSecondary, bgCard, border, accent) {
-                    onRtConfigChange(rtConfig.copy(model = it))
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(if (showProSettings) accent else bgCard)
+                    .border(1.dp, if (showProSettings) accent else border, RoundedCornerShape(50))
+                    .bubbleClickable { showProSettings = !showProSettings }
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    if (showProSettings) "收起专业 ▴" else "专业设置 ▾",
+                    color = if (showProSettings) Color.White else textSecondary,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
+
+        // API Key（带显示/隐藏保护）
+        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("API Key（火山实时语音钥匙）", color = textSecondary, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    if (showApiKey) "隐藏" else "显示",
+                    color = accent,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.bubbleClickable { showApiKey = !showApiKey }
+                )
+            }
+            RtConfigInputField(
+                label = "",
+                value = rtConfig.apiKey,
+                hint = "粘贴你的 API Key",
+                textPrimary = textPrimary,
+                textSecondary = textSecondary,
+                bgCard = bgCard,
+                border = border,
+                accent = accent,
+                maskText = !showApiKey
+            ) {
+                onRtConfigChange(rtConfig.copy(apiKey = it))
+            }
+        }
+
+        // 一键点选官方 5 大音色（小白模式，不用手打英文 ID）
+        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            val activeLabel = voices.firstOrNull { it.id == rtConfig.speaker }?.label ?: "自定义音色"
+            Text("选择音色（当前：$activeLabel）", color = textSecondary, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                voices.forEach { v ->
+                    val sel = rtConfig.speaker == v.id
+                    Column(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (sel) accent else bgCard)
+                            .border(1.dp, if (sel) accent else border, RoundedCornerShape(12.dp))
+                            .bubbleClickable {
+                                val updated = rtConfig.copy(speaker = v.id)
+                                onSaveAndApply(updated)
+                                CockpitBannerBus.show("已切换音色：${v.label}（重连通话生效）", CockpitBannerTone.INFO)
+                            }
+                            .padding(horizontal = 11.dp, vertical = 6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(v.label, color = if (sel) Color.White else textPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                        Text(v.desc, color = if (sel) Color.White.copy(alpha = 0.85f) else textSecondary, fontSize = 8.5.sp, maxLines = 1, softWrap = false)
+                    }
                 }
             }
         }
+
+        // 官方常用功能一键开关（2x2）
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Box(Modifier.weight(1f)) {
-                RtConfigInputField("音色 Speaker", rtConfig.speaker, "默认 zh_female_xiaohe_jupiter_bigtts", textPrimary, textSecondary, bgCard, border, accent) {
-                    onRtConfigChange(rtConfig.copy(speaker = it))
-                }
+            RtQuickTogglePill(
+                label = if (rtConfig.enableMusic) "🎵 允许唱歌：开" else "🎵 允许唱歌：关",
+                active = rtConfig.enableMusic,
+                activeColor = Color(0xFFEC4899),
+                bgCard = bgCard,
+                border = border,
+                textSecondary = textSecondary,
+                modifier = Modifier.weight(1f)
+            ) {
+                val updated = rtConfig.copy(enableMusic = !rtConfig.enableMusic)
+                onSaveAndApply(updated)
+                CockpitBannerBus.show(
+                    if (updated.enableMusic) "已开启唱歌功能（重连通话生效）" else "已关闭唱歌功能",
+                    CockpitBannerTone.INFO
+                )
             }
-            Box(Modifier.weight(1f)) {
+            RtQuickTogglePill(
+                label = if (rtConfig.enableLoudnessNorm) "✓ 音量均衡：开" else "音量均衡：关",
+                active = rtConfig.enableLoudnessNorm,
+                activeColor = Color(0xFF16A34A),
+                bgCard = bgCard,
+                border = border,
+                textSecondary = textSecondary,
+                modifier = Modifier.weight(1f)
+            ) {
+                val updated = rtConfig.copy(enableLoudnessNorm = !rtConfig.enableLoudnessNorm)
+                onSaveAndApply(updated)
+            }
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            RtQuickTogglePill(
+                label = if (rtConfig.hardwareAecEnabled) "✓ 回声消除：开" else "回声消除：关",
+                active = rtConfig.hardwareAecEnabled,
+                activeColor = Color(0xFF16A34A),
+                bgCard = bgCard,
+                border = border,
+                textSecondary = textSecondary,
+                modifier = Modifier.weight(1f)
+            ) {
+                val updated = rtConfig.copy(hardwareAecEnabled = !rtConfig.hardwareAecEnabled)
+                onSaveAndApply(updated)
+                CockpitBannerBus.show(
+                    if (updated.hardwareAecEnabled) "已开启硬件回声消除+降噪（重连通话生效）" else "已关闭硬件回声消除+降噪",
+                    CockpitBannerTone.INFO
+                )
+            }
+            RtQuickTogglePill(
+                label = if (rtConfig.voiceCommPlayback) "🔊 喇叭：通话防回声" else "🔊 喇叭：媒体外放",
+                active = rtConfig.voiceCommPlayback,
+                activeColor = accent,
+                bgCard = bgCard,
+                border = border,
+                textSecondary = textSecondary,
+                modifier = Modifier.weight(1f)
+            ) {
+                val updated = rtConfig.copy(voiceCommPlayback = !rtConfig.voiceCommPlayback)
+                onSaveAndApply(updated)
+                CockpitBannerBus.show(
+                    if (updated.voiceCommPlayback) "喇叭已切换为「通话防回声模式」（重连通话生效）" else "喇叭已切换为「媒体外放模式」（响度更足）",
+                    CockpitBannerTone.INFO
+                )
+            }
+        }
+
+        // 可展开的专业设置（小白平时不用看）
+        if (showProSettings) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(bgCard.copy(alpha = 0.65f))
+                    .border(1.dp, border, RoundedCornerShape(12.dp))
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                Text("专业参数（一般保持默认即可）", color = textSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box(Modifier.weight(0.7f)) {
+                        RtConfigInputField("Model 版本", rtConfig.model, "默认 1.2.6.1", textPrimary, textSecondary, bgCard, border, accent) {
+                            onRtConfigChange(rtConfig.copy(model = it))
+                        }
+                    }
+                    Box(Modifier.weight(1.3f)) {
+                        RtConfigInputField("自定义音色 ID", rtConfig.speaker, "可填克隆音色 ID", textPrimary, textSecondary, bgCard, border, accent) {
+                            onRtConfigChange(rtConfig.copy(speaker = it))
+                        }
+                    }
+                }
                 RtConfigInputField("WebSocket 地址", rtConfig.wsUrl, DoubaoRealtimeConfig.DEFAULT_WS_URL, textPrimary, textSecondary, bgCard, border, accent) {
                     onRtConfigChange(rtConfig.copy(wsUrl = it))
                 }
+                RtConfigInputField("人设提示词（Instructions）", rtConfig.systemRole, "如：你是星越L车载语音助手Binz...", textPrimary, textSecondary, bgCard, border, accent) {
+                    onRtConfigChange(rtConfig.copy(systemRole = it))
+                }
             }
         }
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(34.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(if (rtConfig.hardwareAecEnabled) Color(0xFF16A34A).copy(alpha = 0.14f) else bgCard)
-                    .border(1.dp, if (rtConfig.hardwareAecEnabled) Color(0xFF16A34A) else border, RoundedCornerShape(10.dp))
-                    .bubbleClickable {
-                        val updated = rtConfig.copy(hardwareAecEnabled = !rtConfig.hardwareAecEnabled)
-                        onSaveAndApply(updated)
-                        CockpitBannerBus.show(
-                            if (updated.hardwareAecEnabled) "已开启硬件回声消除 + 降噪（重连通话生效）"
-                            else "已关闭硬件回声消除 + 降噪（重连通话生效）",
-                            CockpitBannerTone.INFO
-                        )
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    if (rtConfig.hardwareAecEnabled) "✓ 硬件回声消除+降噪：开" else "硬件回声消除+降噪：关",
-                    color = if (rtConfig.hardwareAecEnabled) Color(0xFF16A34A) else textSecondary,
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(34.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(if (rtConfig.voiceCommPlayback) accent.copy(alpha = 0.14f) else bgCard)
-                    .border(1.dp, if (rtConfig.voiceCommPlayback) accent else border, RoundedCornerShape(10.dp))
-                    .bubbleClickable {
-                        val updated = rtConfig.copy(voiceCommPlayback = !rtConfig.voiceCommPlayback)
-                        onSaveAndApply(updated)
-                        CockpitBannerBus.show(
-                            if (updated.voiceCommPlayback) "喇叭已切换为「通话防回声模式」（重连通话生效）"
-                            else "喇叭已切换为「媒体外放模式」（响度更足）",
-                            CockpitBannerTone.INFO
-                        )
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    if (rtConfig.voiceCommPlayback) "🔊 喇叭：通话防回声" else "🔊 喇叭：媒体外放",
-                    color = if (rtConfig.voiceCommPlayback) accent else textPrimary,
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-        }
+
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             Box(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(50))
                     .background(Color(0xFF16A34A))
                     .bubbleClickable {
                         onSaveAndApply(rtConfig)
-                        CockpitBannerBus.show("已保存豆包 Duplex 实时语音配置，点顶栏「📞 实时通话」即可开聊")
+                        CockpitBannerBus.show("已保存实时语音配置，点顶栏「📞 实时通话」即可开聊")
                     }
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .padding(horizontal = 18.dp, vertical = 8.dp)
             ) {
-                Text("保存实时语音配置", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
+                Text("保存实时语音配置", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false)
             }
         }
+    }
+}
+
+@Composable
+private fun RtQuickTogglePill(
+    label: String,
+    active: Boolean,
+    activeColor: Color,
+    bgCard: Color,
+    border: Color,
+    textSecondary: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = modifier
+            .height(34.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (active) activeColor.copy(alpha = 0.14f) else bgCard)
+            .border(1.dp, if (active) activeColor else border, RoundedCornerShape(10.dp))
+            .bubbleClickable { onClick() }
+            .padding(horizontal = 6.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            label,
+            color = if (active) activeColor else textSecondary,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            softWrap = false
+        )
     }
 }
 
@@ -2046,10 +2193,13 @@ private fun RtConfigInputField(
     bgCard: Color,
     border: Color,
     accent: Color,
+    maskText: Boolean = false,
     onChange: (String) -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        Text(label, color = textSecondary, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+        if (label.isNotBlank()) {
+            Text(label, color = textSecondary, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+        }
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2066,6 +2216,7 @@ private fun RtConfigInputField(
                 singleLine = true,
                 textStyle = TextStyle(color = textPrimary, fontSize = 11.sp),
                 cursorBrush = SolidColor(accent),
+                visualTransformation = if (maskText) androidx.compose.ui.text.input.PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
                 modifier = Modifier.fillMaxWidth(),
                 decorationBox = { inner ->
                     if (value.isEmpty()) Text(hint, color = textSecondary.copy(alpha = 0.6f), fontSize = 10.5.sp)

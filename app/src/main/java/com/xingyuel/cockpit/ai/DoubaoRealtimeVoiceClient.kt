@@ -35,6 +35,12 @@ import kotlin.concurrent.thread
  * 端点：wss://openspeech.bytedance.com/api/v3/duplex/realtime/dialogue
  * 鉴权：X-Api-Key: <apiKey>（UTF-8 JSON 文本帧）
  */
+data class DoubaoVoiceOption(
+    val id: String,
+    val label: String,
+    val desc: String
+)
+
 data class DoubaoRealtimeConfig(
     val wsUrl: String = DEFAULT_WS_URL,
     val apiKey: String = "",
@@ -42,6 +48,8 @@ data class DoubaoRealtimeConfig(
     val speaker: String = DEFAULT_SPEAKER,
     val hardwareAecEnabled: Boolean = true,
     val voiceCommPlayback: Boolean = false,
+    val enableMusic: Boolean = false,
+    val enableLoudnessNorm: Boolean = true,
     val systemRole: String = "你是星越L车载语音助手Binz，请用自然简短、亲切的口语中文回复驾驶员。"
 ) {
     val isConfigured: Boolean
@@ -51,6 +59,15 @@ data class DoubaoRealtimeConfig(
         const val DEFAULT_WS_URL = "wss://openspeech.bytedance.com/api/v3/duplex/realtime/dialogue"
         const val DEFAULT_MODEL = "1.2.6.1"
         const val DEFAULT_SPEAKER = "zh_female_xiaohe_jupiter_bigtts"
+
+        // 来自官方 web_duplex_demo/static/index.html 的全部内置音色
+        val OFFICIAL_VOICES = listOf(
+            DoubaoVoiceOption("zh_female_xiaohe_jupiter_bigtts", "小荷女声", "温柔自然（默认）"),
+            DoubaoVoiceOption("zh_female_vv_jupiter_bigtts", "VV 女声", "活力甜美"),
+            DoubaoVoiceOption("zh_male_yunzhou_jupiter_bigtts", "云舟男声", "沉稳磁性"),
+            DoubaoVoiceOption("zh_male_xiaotian_jupiter_bigtts", "小天男声", "阳光清朗"),
+            DoubaoVoiceOption("saturn_zh_female_aojiaonvyou_tob", "傲娇女友", "精品克隆音色")
+        )
     }
 }
 
@@ -73,7 +90,11 @@ object DoubaoRealtimeConfigStore {
             speaker = p.getString("speaker", DoubaoRealtimeConfig.DEFAULT_SPEAKER)
                 ?.takeIf { it.isNotBlank() } ?: DoubaoRealtimeConfig.DEFAULT_SPEAKER,
             hardwareAecEnabled = p.getBoolean("hw_aec", true),
-            voiceCommPlayback = p.getBoolean("voice_comm_playback", false)
+            voiceCommPlayback = p.getBoolean("voice_comm_playback", false),
+            enableMusic = p.getBoolean("enable_music", false),
+            enableLoudnessNorm = p.getBoolean("enable_loudness_norm", true),
+            systemRole = p.getString("system_role", null)?.takeIf { it.isNotBlank() }
+                ?: "你是星越L车载语音助手Binz，请用自然简短、亲切的口语中文回复驾驶员。"
         )
     }
 
@@ -85,6 +106,9 @@ object DoubaoRealtimeConfigStore {
             .putString("speaker", cfg.speaker.trim().ifBlank { DoubaoRealtimeConfig.DEFAULT_SPEAKER })
             .putBoolean("hw_aec", cfg.hardwareAecEnabled)
             .putBoolean("voice_comm_playback", cfg.voiceCommPlayback)
+            .putBoolean("enable_music", cfg.enableMusic)
+            .putBoolean("enable_loudness_norm", cfg.enableLoudnessNorm)
+            .putString("system_role", cfg.systemRole.trim().ifBlank { "你是星越L车载语音助手Binz，请用自然简短、亲切的口语中文回复驾驶员。" })
             .apply()
     }
 }
@@ -231,8 +255,8 @@ class DoubaoRealtimeVoiceClient(
                         put("tts", JSONObject().apply { put("extra", JSONObject()) })
                         put("dialog", JSONObject().apply {
                             put("extra", JSONObject().apply {
-                                put("enable_loudness_norm", true)
-                                put("enable_music", false)
+                                put("enable_loudness_norm", cfg.enableLoudnessNorm)
+                                put("enable_music", cfg.enableMusic)
                             })
                         })
                     })
