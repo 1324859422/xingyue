@@ -2,7 +2,11 @@ package com.xingyuel.cockpit.ui
 
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.content.Intent
+import android.os.Build
 import android.os.Environment
+import android.provider.Settings
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -55,6 +59,11 @@ fun InAppFilePickerOverlay(
     onFallbackSystemPicker: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
+    val pickerCtx = LocalContext.current
+    var permRefreshTick by remember { mutableIntStateOf(0) }
+    val needsAllFilesGrant = remember(permRefreshTick) {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()
+    }
     val rootDir = remember { Environment.getExternalStorageDirectory() }
     val quickDirs = remember(rootDir) {
         listOf(
@@ -74,7 +83,7 @@ fun InAppFilePickerOverlay(
         )
     }
 
-    val entries = remember(currentDir, filter) {
+    val entries = remember(currentDir, filter, permRefreshTick) {
         val raw = runCatching { currentDir.listFiles()?.toList().orEmpty() }.getOrDefault(emptyList())
         val dirs = raw.filter { it.isDirectory && !it.name.startsWith(".") }.sortedBy { it.name.lowercase(Locale.US) }
         val files = raw.filter { f ->
@@ -176,6 +185,56 @@ fun InAppFilePickerOverlay(
                             .bubbleClickable { if (dir.exists()) currentDir = dir }
                             .padding(horizontal = 11.dp, vertical = 5.dp)
                     ) { Text(label, color = if (active) Color.White else textPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold) }
+                }
+            }
+
+            if (needsAllFilesGrant) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(accentSoft)
+                        .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "Android 11+ 需要「所有文件访问」权限才能浏览手机里的图片、视频与文件",
+                        color = textPrimary,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f).padding(end = 8.dp)
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(accent)
+                                .bubbleClickable {
+                                    runCatching {
+                                        val i = Intent(
+                                            Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                            Uri.parse("package:${pickerCtx.packageName}")
+                                        )
+                                        pickerCtx.startActivity(i)
+                                    }.onFailure {
+                                        runCatching {
+                                            pickerCtx.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                                        }
+                                    }
+                                }
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        ) { Text("去授权", color = Color.White, fontSize = 10.5.sp, fontWeight = FontWeight.Bold) }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(bgCard)
+                                .border(1.dp, border, RoundedCornerShape(999.dp))
+                                .bubbleClickable { permRefreshTick++ }
+                                .padding(horizontal = 9.dp, vertical = 4.dp)
+                        ) { Text("刷新", color = textPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold) }
+                    }
                 }
             }
 
