@@ -703,7 +703,6 @@ fun AiAssistantScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(max = if (LocalCompactLayout.current) 240.dp else 186.dp)
-                    .verticalScroll(rememberScrollState())
                     .clip(RoundedCornerShape(14.dp))
                     .background(bgCard)
                     .border(1.dp, border, RoundedCornerShape(14.dp))
@@ -752,6 +751,7 @@ fun AiAssistantScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .weight(1f, fill = false)
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
