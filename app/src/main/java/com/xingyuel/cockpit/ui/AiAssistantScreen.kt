@@ -57,6 +57,7 @@ import com.xingyuel.cockpit.ai.CarApiKnowledgeStore
 import com.xingyuel.cockpit.ai.CloudAsrClient
 import com.xingyuel.cockpit.ai.DoubaoRealtimeConfig
 import com.xingyuel.cockpit.ai.DoubaoRealtimeConfigStore
+import com.xingyuel.cockpit.ai.AiVoiceSessionManager
 import com.xingyuel.cockpit.ai.DoubaoRealtimeCallManager
 import com.xingyuel.cockpit.ai.DoubaoRealtimeVoiceClient
 import com.xingyuel.cockpit.ai.RealtimeCallState
@@ -168,16 +169,13 @@ fun AiAssistantScreen(
         runCatching { SpeechRecognizer.isRecognitionAvailable(context) }.getOrDefault(false)
     }
 
-    var messages by remember {
-        mutableStateOf(
-            listOf(
-                AiChatMessage(
-                    id = 1L,
-                    isUser = false,
-                    content = "你好！我是 Binz AI 副驾助手。点上方「⚙ 设置」可管理多组密钥与模型、查看 Token 额度或开关 AEC 回声消除与连续对话。"
-                )
-            )
-        )
+    LaunchedEffect(context) {
+        AiVoiceSessionManager.ensureLoaded(context)
+    }
+    val messages by AiVoiceSessionManager.messages.collectAsState()
+    LaunchedEffect(continuousActive, isListening, voiceStatusHint) {
+        AiVoiceSessionManager.setContinuousActive(continuousActive, voiceStatusHint)
+        AiVoiceSessionManager.setListening(isListening, voiceStatusHint)
     }
     // V15.77 豆包端到端实时语音通话（WebSocket 全双工音频流，官方 JSON Duplex 协议）
     var rtConfig by remember { mutableStateOf(DoubaoRealtimeConfigStore.load(context)) }
@@ -192,19 +190,25 @@ fun AiAssistantScreen(
         DoubaoRealtimeCallManager.bindUiCallbacks(
             onUserTranscript = { txt ->
                 if (txt.isNotBlank()) {
-                    messages = messages + AiChatMessage(
-                        id = System.currentTimeMillis(),
-                        isUser = true,
-                        content = txt
+                    AiVoiceSessionManager.appendMessage(
+                        context,
+                        AiChatMessage(
+                            id = System.currentTimeMillis(),
+                            isUser = true,
+                            content = txt
+                        )
                     )
                 }
             },
             onAssistantText = { txt ->
                 if (txt.isNotBlank()) {
-                    messages = messages + AiChatMessage(
-                        id = System.currentTimeMillis() + 1L,
-                        isUser = false,
-                        content = txt
+                    AiVoiceSessionManager.appendMessage(
+                        context,
+                        AiChatMessage(
+                            id = System.currentTimeMillis() + 1L,
+                            isUser = false,
+                            content = txt
+                        )
                     )
                 }
             },
@@ -213,7 +217,12 @@ fun AiAssistantScreen(
             }
         )
         // 切换其他标签页时不挂断实时通话，仅解绑界面气泡回调
-        onDispose { DoubaoRealtimeCallManager.unbindUiCallbacks() }
+        AiVoiceSessionManager.globalStopContinuousCallback = {
+            endContinuousSession("已关闭连续对话")
+        }
+        onDispose {
+            DoubaoRealtimeCallManager.unbindUiCallbacks()
+        }
     }
     val listState = rememberLazyListState()
     var recognizerRef by remember { mutableStateOf<SpeechRecognizer?>(null) }
@@ -265,10 +274,53 @@ fun AiAssistantScreen(
     fun sendUserMessage(rawText: String, fromVoice: Boolean = false) {
         val text = rawText.trim()
         if (text.isBlank() || isSending) return
+        // V15.88 全局语音/文本指令拦截（打开实时通话 / 挂断 / 切回连续对话 / 切页面），并执行严格互斥
+        val globalIntent = AiVoiceSessionManager.parseGlobalIntent(text)
+        if (globalIntent == AiVoiceSessionManager.GlobalVoiceIntent.OpenRealtimeCall) {
+            AiVoiceSessionManager.appendMessage(context, AiChatMessage(id = System.currentTimeMillis(), isUser = true, content = text))
+            inputText = ""
+            if (!rtConfig.isConfigured) {
+                settingsTab = 3
+                settingsExpanded = true
+                AiVoiceSessionManager.appendMessage(
+                    context,
+                    AiChatMessage(id = System.currentTimeMillis() + 1L, isUser = false, content = "还没有配置豆包实时语音 API Key，已为你打开配置页。")
+                )
+            } else if (!micGranted) {
+                micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            } else {
+                val ok = DoubaoRealtimeCallManager.start(rtConfig, context)
+                if (ok) {
+                    endContinuousSession("已切换至实时通话")
+                    AiVoiceSessionManager.appendMessage(
+                        context,
+                        AiChatMessage(id = System.currentTimeMillis() + 1L, isUser = false, content = "已开启实时通话，并自动关闭连续对话模式。", actionNote = "实时通话已接通 · 互斥切换")
+                    )
+                }
+            }
+            return
+        } else if (globalIntent == AiVoiceSessionManager.GlobalVoiceIntent.HangupRealtimeCall) {
+            DoubaoRealtimeCallManager.stop()
+            AiVoiceSessionManager.appendMessage(context, AiChatMessage(id = System.currentTimeMillis(), isUser = true, content = text))
+            AiVoiceSessionManager.appendMessage(context, AiChatMessage(id = System.currentTimeMillis() + 1L, isUser = false, content = "已为你挂断实时通话。", actionNote = "已挂断"))
+            inputText = ""
+            return
+        } else if (globalIntent == AiVoiceSessionManager.GlobalVoiceIntent.StopContinuous) {
+            endContinuousSession("已关闭连续对话")
+            AiVoiceSessionManager.appendMessage(context, AiChatMessage(id = System.currentTimeMillis(), isUser = true, content = text))
+            AiVoiceSessionManager.appendMessage(context, AiChatMessage(id = System.currentTimeMillis() + 1L, isUser = false, content = "已关闭连续对话模式。"))
+            inputText = ""
+            return
+        } else if (globalIntent is AiVoiceSessionManager.GlobalVoiceIntent.OpenTab && fromVoice) {
+            AiVoiceSessionManager.dispatchGlobalIntentIfMatched(text)
+            AiVoiceSessionManager.appendMessage(context, AiChatMessage(id = System.currentTimeMillis(), isUser = true, content = text, actionNote = "已切换页面"))
+            inputText = ""
+            return
+        }
         val wantsStop = STOP_DIALOG_KEYWORDS.any { text.contains(it) }
         val userMsg = AiChatMessage(id = System.currentTimeMillis(), isUser = true, content = text)
         val historyBefore = messages
-        messages = messages + userMsg
+        AiVoiceSessionManager.appendMessage(context, userMsg)
         inputText = ""
         isSending = true
         consecutiveSilenceCount = 0
@@ -289,11 +341,11 @@ fun AiAssistantScreen(
                 val res = AiAssistantClient.sendChat(config, workingHistory, nextPrompt, snapshot, knowledgeBlock)
                 if (res.isFailure) {
                     val errMsg = res.exceptionOrNull()?.message ?: "请求失败，请检查网络或 API Key"
-                    messages = messages + AiChatMessage(
+                    AiVoiceSessionManager.appendMessage(context, AiChatMessage(
                         id = System.currentTimeMillis() + round,
                         isUser = false,
                         content = "调用失败：$errMsg"
-                    )
+                    ))
                     continuousActive = false
                     aecEngine.stopBargeInMonitor()
                     aecEngine.exitCommunicationMode()
@@ -319,7 +371,7 @@ fun AiAssistantScreen(
                     content = reply.displayText,
                     actionNote = cmdResult.summary
                 )
-                messages = messages + aiMsg
+                AiVoiceSessionManager.appendMessage(context, aiMsg)
                 finalSpeakText = reply.displayText
 
                 val fb = cmdResult.toolFeedback
@@ -791,42 +843,7 @@ fun AiAssistantScreen(
                 )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                // V15.77 豆包端到端实时语音通话按钮
-                val rtActive = rtCallState == RealtimeCallState.CONNECTING || rtCallState == RealtimeCallState.ACTIVE
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(if (rtActive) Color(0xFF16A34A) else accentSoft)
-                        .border(1.dp, if (rtActive) Color(0xFF16A34A) else accent.copy(alpha = 0.55f), RoundedCornerShape(999.dp))
-                        .bubbleClickable {
-                            if (rtActive) {
-                                DoubaoRealtimeCallManager.stop()
-                            } else if (!micGranted) {
-                                micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                            } else if (!rtConfig.isConfigured) {
-                                settingsTab = 3
-                                settingsExpanded = true
-                                CockpitBannerBus.show("请先填写豆包实时语音 API Key（官方 Duplex 协议）", CockpitBannerTone.INFO)
-                            } else {
-                                endContinuousSession("正在切换实时通话...")
-                                DoubaoRealtimeCallManager.start(rtConfig, context)
-                            }
-                        }
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
-                ) {
-                    Text(
-                        when (rtCallState) {
-                            RealtimeCallState.CONNECTING -> "连接中..."
-                            RealtimeCallState.ACTIVE -> "● 挂断通话"
-                            else -> "📞 实时通话"
-                        },
-                        color = if (rtActive) Color.White else accent,
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
+
                 // V15.76 顶栏一键静音/自动播报切换（不用钻进设置里找）
                 Box(
                     modifier = Modifier
@@ -889,13 +906,7 @@ fun AiAssistantScreen(
                         .background(bgCard)
                         .border(1.dp, border, RoundedCornerShape(999.dp))
                         .bubbleClickable {
-                            messages = listOf(
-                                AiChatMessage(
-                                    id = System.currentTimeMillis(),
-                                    isUser = false,
-                                    content = "对话已清空，随时可以开启连续语音对话或打字找我。"
-                                )
-                            )
+                            AiVoiceSessionManager.clearHistory(context)
                         }
                         .padding(horizontal = 9.dp, vertical = 4.dp)
                 ) {
@@ -904,28 +915,37 @@ fun AiAssistantScreen(
             }
         }
 
-        // 2. 顶栏下方极简状态灯：麦克风授权 / AEC / 语音识别就绪（一眼可见，不占设置）
+        // 2. V15.88 四项必备配置就绪灯（点未配置项一键直达对应设置页）
+        val llmReady = config.apiKey.isNotBlank() || savedProfiles.any { it.apiKey.isNotBlank() }
+        val voiceReady = asrConfig.isReady || speechAvailable
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             AiStatusPill(
-                label = if (micGranted) "麦克风已授权" else "点此授权麦克风",
-                ok = micGranted,
-                onClick = if (!micGranted) { { micPermLauncher.launch(Manifest.permission.RECORD_AUDIO) } } else null
-            )
-            AiStatusPill(
-                label = aecEngine.statusLabel(),
-                ok = config.aecEnabled && aecEngine.aecHardwareAvailable
+                label = if (llmReady) "对话模型已配置" else "对话模型待填写",
+                ok = llmReady,
+                onClick = { settingsTab = 0; settingsExpanded = true }
             )
             AiStatusPill(
                 label = when {
-                    asrConfig.isReady -> "云端语音就绪"
-                    speechAvailable -> "系统语音就绪"
-                    else -> "待填语音Key"
+                    asrConfig.isReady -> "语音识别已启用"
+                    speechAvailable -> "系统识别就绪"
+                    else -> "语音识别待填Key"
                 },
-                ok = asrConfig.isReady || speechAvailable
+                ok = voiceReady,
+                onClick = { settingsTab = 2; settingsExpanded = true }
+            )
+            AiStatusPill(
+                label = if (rtConfig.isConfigured) "实时通话已配置" else "实时通话待填Key",
+                ok = rtConfig.isConfigured,
+                onClick = { settingsTab = 3; settingsExpanded = true }
+            )
+            AiStatusPill(
+                label = if (micGranted) "麦克风已授权" else "点此授权麦克风",
+                ok = micGranted,
+                onClick = if (!micGranted) { { micPermLauncher.launch(Manifest.permission.RECORD_AUDIO) } } else null
             )
         }
 
@@ -949,11 +969,21 @@ fun AiAssistantScreen(
                 ) {
                     Column(
                         modifier = Modifier
-                            .widthIn(max = 560.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(if (msg.isUser) accent else bgPanel)
-                            .border(1.dp, if (msg.isUser) accent else border, RoundedCornerShape(14.dp))
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                            .widthIn(max = 520.dp)
+                            .clip(
+                                if (msg.isUser) RoundedCornerShape(topStart = 16.dp, topEnd = 4.dp, bottomEnd = 16.dp, bottomStart = 16.dp)
+                                else RoundedCornerShape(topStart = 4.dp, topEnd = 16.dp, bottomEnd = 16.dp, bottomStart = 16.dp)
+                            )
+                            .background(
+                                if (msg.isUser) Color(0xFF0284C7) else bgPanel.copy(alpha = 0.92f)
+                            )
+                            .border(
+                                1.dp,
+                                if (msg.isUser) Color(0xFF38BDF8).copy(alpha = 0.65f) else accent.copy(alpha = 0.24f),
+                                if (msg.isUser) RoundedCornerShape(topStart = 16.dp, topEnd = 4.dp, bottomEnd = 16.dp, bottomStart = 16.dp)
+                                else RoundedCornerShape(topStart = 4.dp, topEnd = 16.dp, bottomEnd = 16.dp, bottomStart = 16.dp)
+                            )
+                            .padding(horizontal = 13.dp, vertical = 9.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
@@ -994,24 +1024,7 @@ fun AiAssistantScreen(
             }
         }
 
-        // 5. 快捷指令条
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            listOf("查一下胎压和剩余续航", "关闭副驾屏", "主驾座椅通风开2档", "帮我导航回家", "空调调到23度").forEach { quick ->
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(bgCard)
-                        .border(1.dp, border, RoundedCornerShape(999.dp))
-                        .bubbleClickable { sendUserMessage(quick, fromVoice = false) }
-                        .padding(horizontal = 10.dp, vertical = 5.dp)
-                ) {
-                    Text(quick, color = textSecondary, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
-                }
-            }
-        }
+
 
         // 6. 底部全宽输入栏
         Row(
@@ -1032,43 +1045,138 @@ fun AiAssistantScreen(
                 isListening || continuousActive -> "■ 结束"
                 else -> "🎤 说话"
             }
+            // V15.88 一体化分段胶囊：未配置时提示去开通；已配置时把「🎤 说话 | 单次 / 连续」清晰框在一起
+            if (!voiceReady) {
+                Box(
+                    modifier = Modifier
+                        .height(40.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color(0x33F59E0B))
+                        .border(1.dp, Color(0xFFD97706), RoundedCornerShape(999.dp))
+                        .bubbleClickable {
+                            settingsTab = 2
+                            settingsExpanded = true
+                            CockpitBannerBus.show("请先填写云端语音识别 Key（硅基流动免费可用）", CockpitBannerTone.INFO)
+                        }
+                        .padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("⚡ 未配置语音 · 去开通", color = Color(0xFFFDE68A), fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false)
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .height(40.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(bgCard)
+                        .border(1.dp, if (activeRed || activeOrange) btnBg else accent.copy(alpha = 0.5f), RoundedCornerShape(999.dp))
+                        .padding(3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(btnBg)
+                            .bubbleClickable {
+                                if (DoubaoRealtimeCallManager.isActive) DoubaoRealtimeCallManager.stop()
+                                toggleVoiceButton()
+                            }
+                            .padding(horizontal = 11.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(btnLabel, color = btnFg, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false)
+                    }
+                    Box(modifier = Modifier.width(1.dp).height(18.dp).background(border.copy(alpha = 0.7f)))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(if (!config.continuousMode) accentSoft else Color.Transparent)
+                            .bubbleClickable {
+                                config = config.copy(continuousMode = false)
+                                AiConfigStore.save(context, config)
+                                if (continuousActive) endContinuousSession("已切回单次模式")
+                                CockpitBannerBus.show("已切回单次语音模式")
+                            }
+                            .padding(horizontal = 9.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("单次", color = if (!config.continuousMode) accent else textSecondary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(if (config.continuousMode) Color(0xFFF59E0B) else Color.Transparent)
+                            .bubbleClickable {
+                                if (DoubaoRealtimeCallManager.isActive) DoubaoRealtimeCallManager.stop()
+                                config = config.copy(continuousMode = true)
+                                AiConfigStore.save(context, config)
+                                CockpitBannerBus.show("已开启连续对话模式（与实时通话互斥）")
+                            }
+                            .padding(horizontal = 9.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("连续", color = if (config.continuousMode) Color(0xFF1F1300) else textSecondary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                    }
+                }
+            }
+
+            // V15.88 独立「实时通话」主按钮（从顶栏移至底部顺手区，与连续对话严格互斥）
+            val rtActiveBottom = rtCallState == RealtimeCallState.CONNECTING || rtCallState == RealtimeCallState.ACTIVE
             Box(
                 modifier = Modifier
                     .height(40.dp)
                     .clip(RoundedCornerShape(999.dp))
-                    .background(btnBg)
-                    .border(1.dp, if (activeRed || activeOrange) btnBg else accent.copy(alpha = 0.55f), RoundedCornerShape(999.dp))
-                    .bubbleClickable { toggleVoiceButton() }
+                    .background(
+                        when {
+                            rtActiveBottom -> Color(0xFF16A34A)
+                            !rtConfig.isConfigured -> Color(0x33F59E0B)
+                            else -> Color(0x2222C55E)
+                        }
+                    )
+                    .border(
+                        1.dp,
+                        when {
+                            rtActiveBottom -> Color(0xFF16A34A)
+                            !rtConfig.isConfigured -> Color(0xFFD97706)
+                            else -> Color(0xFF16A34A).copy(alpha = 0.55f)
+                        },
+                        RoundedCornerShape(999.dp)
+                    )
+                    .bubbleClickable {
+                        if (rtActiveBottom) {
+                            DoubaoRealtimeCallManager.stop()
+                        } else if (!micGranted) {
+                            micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        } else if (!rtConfig.isConfigured) {
+                            settingsTab = 3
+                            settingsExpanded = true
+                            CockpitBannerBus.show("请先填写豆包实时语音 Key（专属语音协议）", CockpitBannerTone.INFO)
+                        } else {
+                            val ok = DoubaoRealtimeCallManager.start(rtConfig, context)
+                            if (ok) endContinuousSession("已切换至实时通话")
+                        }
+                    }
                     .padding(horizontal = 12.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Text(btnLabel, color = btnFg, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false)
-            }
-
-            // V15.76 独立「连续」开关胶囊：直接在底栏切换单次/连续模式，逻辑一目了然
-            Box(
-                modifier = Modifier
-                    .height(40.dp)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(if (config.continuousMode) accent else bgCard)
-                    .border(1.dp, if (config.continuousMode) accent else border, RoundedCornerShape(999.dp))
-                    .bubbleClickable {
-                        val next = !config.continuousMode
-                        config = config.copy(continuousMode = next)
-                        AiConfigStore.save(context, config)
-                        if (!next && continuousActive) {
-                            continuousActive = false
-                        }
-                        CockpitBannerBus.show(if (next) "已开启连续对话模式" else "已切回单次语音模式")
-                    }
-                    .padding(horizontal = 10.dp),
-                contentAlignment = Alignment.Center
-            ) {
                 Text(
-                    "🔁 连续",
-                    color = if (config.continuousMode) Color.White else textSecondary,
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.Bold,
+                    when {
+                        rtCallState == RealtimeCallState.CONNECTING -> "连接中..."
+                        rtCallState == RealtimeCallState.ACTIVE -> "☎ 挂断"
+                        !rtConfig.isConfigured -> "📞 开通通话"
+                        else -> "📞 通话"
+                    },
+                    color = when {
+                        rtActiveBottom -> Color.White
+                        !rtConfig.isConfigured -> Color(0xFFFDE68A)
+                        else -> Color(0xFF4ADE80)
+                    },
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.ExtraBold,
                     maxLines = 1,
                     softWrap = false
                 )
@@ -1418,7 +1526,13 @@ fun AiAssistantScreen(
                                             .background(if (isCur) accentSoft else bgPanel)
                                             .border(1.dp, if (isCur) accent else border, RoundedCornerShape(999.dp))
                                             .bubbleClickable {
-                                                config = config.copy(model = preset.modelId)
+                                                val autoEp = if (config.provider == AiProvider.CUSTOM) {
+                                                    AiModelPresets.recommendedEndpointForCustomModel(preset.modelId)
+                                                } else null
+                                                config = config.copy(
+                                                    model = preset.modelId,
+                                                    endpointUrl = autoEp ?: config.endpointUrl
+                                                )
                                                 AiConfigStore.save(context, config)
                                             }
                                             .padding(horizontal = 9.dp, vertical = 4.dp),

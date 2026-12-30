@@ -685,17 +685,55 @@ object DoubaoRealtimeCallManager {
     private val _statusHint = MutableStateFlow("待机中")
     val statusHint: StateFlow<String> = _statusHint.asStateFlow()
 
+    @Volatile private var appContextRef: Context? = null
     @Volatile private var uiOnUserTranscript: ((String) -> Unit)? = null
     @Volatile private var uiOnAssistantText: ((String) -> Unit)? = null
     @Volatile private var uiOnError: ((String) -> Unit)? = null
+
+    val isActive: Boolean
+        get() = _callState.value == RealtimeCallState.CONNECTING || _callState.value == RealtimeCallState.ACTIVE
 
     private val client = DoubaoRealtimeVoiceClient(
         onStateChange = { state, hint ->
             _callState.value = state
             _statusHint.value = hint
         },
-        onUserTranscript = { txt -> uiOnUserTranscript?.invoke(txt) },
-        onAssistantText = { txt -> uiOnAssistantText?.invoke(txt) },
+        onUserTranscript = { txt ->
+            if (txt.isNotBlank()) {
+                val handled = AiVoiceSessionManager.dispatchGlobalIntentIfMatched(txt)
+                val uiCb = uiOnUserTranscript
+                if (uiCb != null) {
+                    uiCb.invoke(txt)
+                } else {
+                    val ctx = appContextRef
+                    val msg = AiChatMessage(
+                        id = System.currentTimeMillis(),
+                        isUser = true,
+                        content = txt,
+                        actionNote = if (handled) "已执行语音指令" else null
+                    )
+                    if (ctx != null) AiVoiceSessionManager.appendMessage(ctx, msg)
+                    else AiVoiceSessionManager.appendMessageIfLoaded(msg)
+                }
+            }
+        },
+        onAssistantText = { txt ->
+            if (txt.isNotBlank()) {
+                val uiCb = uiOnAssistantText
+                if (uiCb != null) {
+                    uiCb.invoke(txt)
+                } else {
+                    val ctx = appContextRef
+                    val msg = AiChatMessage(
+                        id = System.currentTimeMillis() + 1L,
+                        isUser = false,
+                        content = txt
+                    )
+                    if (ctx != null) AiVoiceSessionManager.appendMessage(ctx, msg)
+                    else AiVoiceSessionManager.appendMessageIfLoaded(msg)
+                }
+            }
+        },
         onError = { err -> uiOnError?.invoke(err) }
     )
 
@@ -715,8 +753,11 @@ object DoubaoRealtimeCallManager {
         uiOnError = null
     }
 
-    fun start(cfg: DoubaoRealtimeConfig, context: Context? = null) {
+    fun start(cfg: DoubaoRealtimeConfig, context: Context? = null): Boolean {
+        if (context != null) appContextRef = context.applicationContext
+        if (!cfg.isReady) return false
         client.start(cfg, context)
+        return true
     }
 
     fun stop() {

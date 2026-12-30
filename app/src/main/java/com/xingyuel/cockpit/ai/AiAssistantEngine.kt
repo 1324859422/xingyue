@@ -83,8 +83,22 @@ object AiModelPresets {
             AiModelPreset("qwen-max", "Qwen-Max 旗舰")
         )
         AiProvider.CUSTOM -> listOf(
-            AiModelPreset("gpt-4o-mini", "GPT-4o-mini")
+            AiModelPreset("gpt-4o-mini", "GPT-4o-mini ★通用"),
+            AiModelPreset("gpt-4o", "GPT-4o 旗舰"),
+            AiModelPreset("moonshot-v1-8k", "Kimi (Moonshot)"),
+            AiModelPreset("glm-4-flash", "智谱 GLM-4-Flash"),
+            AiModelPreset("Qwen/Qwen2.5-7B-Instruct", "硅基流动 Qwen2.5"),
+            AiModelPreset("deepseek/deepseek-chat", "OpenRouter DeepSeek")
         )
+    }
+
+    fun recommendedEndpointForCustomModel(modelId: String): String? = when (modelId) {
+        "gpt-4o-mini", "gpt-4o" -> "https://api.openai.com/v1/chat/completions"
+        "moonshot-v1-8k" -> "https://api.moonshot.cn/v1/chat/completions"
+        "glm-4-flash" -> "https://open.bigmodel.cn/api/paas/v4/chat/completions"
+        "Qwen/Qwen2.5-7B-Instruct" -> "https://api.siliconflow.cn/v1/chat/completions"
+        "deepseek/deepseek-chat" -> "https://openrouter.ai/api/v1/chat/completions"
+        else -> null
     }
 }
 
@@ -213,6 +227,73 @@ data class AiChatMessage(
     val actionNote: String? = null,
     val timeText: String = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
 )
+
+/**
+ * V15.88 本地聊天记录持久化（跨页面切换与重启 App 不丢失，仅在用户点「清空」时删除）。
+ */
+object AiChatHistoryStore {
+    private const val PREFS = "xyl_ai_prefs"
+    private const val KEY_HISTORY = "chat_history_v1"
+    private const val MAX_MESSAGES = 120
+
+    fun defaultWelcome(): List<AiChatMessage> = listOf(
+        AiChatMessage(
+            id = 1L,
+            isUser = false,
+            content = "你好！我是 Binz AI 副驾助手。上方状态胶囊可一眼看清「对话模型 / 语音识别 / 实时通话 / 麦克风」是否就绪，点未就绪项可一键直达配置。"
+        )
+    )
+
+    fun load(context: Context): List<AiChatMessage> {
+        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_HISTORY, null).orEmpty()
+        if (raw.isBlank()) return defaultWelcome()
+        return runCatching {
+            val arr = JSONArray(raw)
+            val list = ArrayList<AiChatMessage>(arr.length())
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val content = o.optString("content", "")
+                if (content.isBlank()) continue
+                list.add(
+                    AiChatMessage(
+                        id = o.optLong("id", System.currentTimeMillis() + i),
+                        isUser = o.optBoolean("isUser", false),
+                        content = content,
+                        actionNote = o.optString("actionNote", "").takeIf { it.isNotBlank() },
+                        timeText = o.optString("timeText", "")
+                    )
+                )
+            }
+            if (list.isEmpty()) defaultWelcome() else list
+        }.getOrDefault(defaultWelcome())
+    }
+
+    fun save(context: Context, list: List<AiChatMessage>) {
+        val trimmed = if (list.size > MAX_MESSAGES) list.takeLast(MAX_MESSAGES) else list
+        val arr = JSONArray()
+        trimmed.forEach { msg ->
+            arr.put(JSONObject().apply {
+                put("id", msg.id)
+                put("isUser", msg.isUser)
+                put("content", msg.content)
+                put("actionNote", msg.actionNote ?: "")
+                put("timeText", msg.timeText)
+            })
+        }
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_HISTORY, arr.toString())
+            .apply()
+    }
+
+    fun clear(context: Context) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .remove(KEY_HISTORY)
+            .apply()
+    }
+}
 
 data class AiTurnUsage(
     val promptTokens: Int = 0,

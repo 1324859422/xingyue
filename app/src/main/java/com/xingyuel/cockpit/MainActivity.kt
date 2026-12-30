@@ -161,6 +161,11 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import com.xingyuel.cockpit.ui.AiAssistantScreen
 import com.xingyuel.cockpit.ui.ClusterEditorOverlay
 import com.xingyuel.cockpit.ai.DoubaoRealtimeCallManager
+import com.xingyuel.cockpit.ai.AiVoiceSessionManager
+import com.xingyuel.cockpit.ai.DoubaoRealtimeConfigStore
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.foundation.layout.offset
+import kotlin.math.roundToInt
 import com.xingyuel.cockpit.ai.RealtimeCallState
 import com.xingyuel.cockpit.link.CarPhoneLinkManager
 import com.xingyuel.cockpit.ui.CarPhoneLinkOverlay
@@ -761,6 +766,60 @@ private fun CockpitApp(
     var showLinkFilePickerOverlay by remember { mutableStateOf(false) }
     val linkState by CarPhoneLinkManager.state.collectAsState()
     val globalRtCallState by DoubaoRealtimeCallManager.callState.collectAsState()
+    val globalContActive by AiVoiceSessionManager.continuousModeActive.collectAsState()
+    var floatCapsuleX by remember { mutableFloatStateOf(0f) }
+    var floatCapsuleY by remember { mutableFloatStateOf(0f) }
+    DisposableEffect(context) {
+        AiVoiceSessionManager.ensureLoaded(context)
+        AiVoiceSessionManager.globalCommandHandler = { intent ->
+            when (intent) {
+                is AiVoiceSessionManager.GlobalVoiceIntent.OpenRealtimeCall -> {
+                    val rtCfg = DoubaoRealtimeConfigStore.load(context)
+                    if (rtCfg.isConfigured) {
+                        val ok = DoubaoRealtimeCallManager.start(rtCfg, context)
+                        if (ok) AiVoiceSessionManager.stopContinuousFromOverlay()
+                        ok
+                    } else {
+                        activeTab = CockpitTab.AI_ASSISTANT
+                        false
+                    }
+                }
+                is AiVoiceSessionManager.GlobalVoiceIntent.HangupRealtimeCall -> {
+                    DoubaoRealtimeCallManager.stop()
+                    true
+                }
+                is AiVoiceSessionManager.GlobalVoiceIntent.SwitchToContinuous -> {
+                    DoubaoRealtimeCallManager.stop()
+                    activeTab = CockpitTab.AI_ASSISTANT
+                    true
+                }
+                is AiVoiceSessionManager.GlobalVoiceIntent.StopContinuous -> {
+                    AiVoiceSessionManager.stopContinuousFromOverlay()
+                    true
+                }
+                is AiVoiceSessionManager.GlobalVoiceIntent.OpenTab -> {
+                    val target = when (intent.tabKey) {
+                        "OVERVIEW" -> CockpitTab.OVERVIEW
+                        "MONITOR" -> CockpitTab.MONITOR
+                        "CLUSTER_CAST" -> CockpitTab.CLUSTER_CAST
+                        "WALLPAPER" -> CockpitTab.WALLPAPER
+                        "CONTROL" -> CockpitTab.CONTROL
+                        "SOUND" -> CockpitTab.SOUND
+                        "AI_ASSISTANT" -> CockpitTab.AI_ASSISTANT
+                        "PROFILE" -> CockpitTab.PROFILE
+                        "ADB" -> CockpitTab.ADB
+                        "SETTINGS" -> CockpitTab.SETTINGS
+                        else -> null
+                    }
+                    if (target != null) {
+                        activeTab = target
+                        true
+                    } else false
+                }
+            }
+        }
+        onDispose { }
+    }
     var permTick by remember { mutableStateOf(0) }
     var sensorProbeText by remember { mutableStateOf<String?>(null) }
     var unifiedProbeReport by remember { mutableStateOf<UnifiedProbeReport?>(null) }
@@ -4002,9 +4061,11 @@ private fun CockpitApp(
         )
     }
 
-    // V15.87 实时通话在其他标签页后台保活时显示悬浮小胶囊，随时可挂断或一键回 AI 页
+    // V15.88 可自由拖动的全局悬浮状态胶囊（实时通话 与 连续对话 严格互斥，同一时间只显示一个）
     val globalRtActive = globalRtCallState == RealtimeCallState.CONNECTING || globalRtCallState == RealtimeCallState.ACTIVE
-    if (globalRtActive && activeTab != CockpitTab.AI_ASSISTANT) {
+    val showFloatCapsule = (globalRtActive || globalContActive) && activeTab != CockpitTab.AI_ASSISTANT
+    if (showFloatCapsule) {
+        val isCallCapsule = globalRtActive
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -4013,16 +4074,28 @@ private fun CockpitApp(
         ) {
             Row(
                 modifier = Modifier
+                    .offset { IntOffset(floatCapsuleX.roundToInt(), floatCapsuleY.roundToInt()) }
+                    .pointerInput(Unit) {
+                        detectDragGestures { change, dragAmount ->
+                            change.consume()
+                            floatCapsuleX = (floatCapsuleX + dragAmount.x).coerceIn(-1200f, 16f)
+                            floatCapsuleY = (floatCapsuleY + dragAmount.y).coerceIn(-48f, 900f)
+                        }
+                    }
                     .clip(RoundedCornerShape(50))
-                    .background(Color(0xFF16A34A))
-                    .border(1.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(50))
+                    .background(if (isCallCapsule) Color(0xFF16A34A) else Color(0xFFD97706))
+                    .border(1.dp, Color.White.copy(alpha = 0.4f), RoundedCornerShape(50))
                     .clickable { activeTab = CockpitTab.AI_ASSISTANT }
                     .padding(horizontal = 12.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    if (globalRtCallState == RealtimeCallState.CONNECTING) "● 通话连接中" else "● 实时通话中",
+                    when {
+                        globalRtCallState == RealtimeCallState.CONNECTING -> "● 通话连接中"
+                        globalRtCallState == RealtimeCallState.ACTIVE -> "● 实时通话中"
+                        else -> "● 连续对话中"
+                    },
                     color = Color.White,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.ExtraBold,
@@ -4032,11 +4105,21 @@ private fun CockpitApp(
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
-                        .background(Color.Black.copy(alpha = 0.28f))
-                        .clickable { DoubaoRealtimeCallManager.stop() }
+                        .background(Color.Black.copy(alpha = 0.30f))
+                        .clickable {
+                            if (isCallCapsule) DoubaoRealtimeCallManager.stop()
+                            else AiVoiceSessionManager.stopContinuousFromOverlay()
+                        }
                         .padding(horizontal = 8.dp, vertical = 2.dp)
                 ) {
-                    Text("挂断", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                    Text(
+                        if (isCallCapsule) "挂断" else "关闭",
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
             }
         }
