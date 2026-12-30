@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.Environment
 import com.xingyuel.cockpit.car.VehicleSnapshot
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -42,6 +43,7 @@ import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 enum class LinkRole(val id: String, val label: String) {
@@ -81,6 +83,16 @@ data class TransferLogItem(
     val note: String = ""
 )
 
+data class PendingIncomingOffer(
+    val offerId: String,
+    val fileName: String,
+    val fileSize: Long,
+    val sizeText: String,
+    val senderRole: String,
+    val senderIp: String,
+    val channel: String // "WiFi" / "蓝牙"
+)
+
 data class LinkSyncFields(
     val driving: Boolean = true,
     val tpms: Boolean = true,
@@ -96,13 +108,24 @@ data class ReceivedTelemetryView(
     val speedKmh: Int? = null,
     val rpm: Int? = null,
     val gear: String? = null,
+    val steeringAngleRaw: Float? = null,
     val tpmsFl: Float? = null,
     val tpmsFr: Float? = null,
     val tpmsRl: Float? = null,
     val tpmsRr: Float? = null,
+    val tpmsFlTempC: Int? = null,
+    val tpmsFrTempC: Int? = null,
+    val tpmsRlTempC: Int? = null,
+    val tpmsRrTempC: Int? = null,
+    val tpmsIsLive: Boolean? = null,
     val fuelPct: Float? = null,
+    val fuelLiters: Float? = null,
     val rangeKm: Int? = null,
     val odoKm: Int? = null,
+    val avgFuelL100: Float? = null,
+    val oilLevelPct: Int? = null,
+    val maintKm: Int? = null,
+    val maintDays: Int? = null,
     val indoorC: Float? = null,
     val ambientC: Float? = null,
     val coolantC: Int? = null,
@@ -110,6 +133,10 @@ data class ReceivedTelemetryView(
     val accelPct: Float? = null,
     val brakePct: Float? = null,
     val doorOpen: Boolean? = null,
+    val doorFlOpen: Boolean? = null,
+    val doorFrOpen: Boolean? = null,
+    val doorRlOpen: Boolean? = null,
+    val doorRrOpen: Boolean? = null,
     val trunkOpen: Boolean? = null
 )
 
@@ -134,6 +161,8 @@ data class LinkUiState(
     val lastSyncTimeMs: Long = 0L,
     val received: ReceivedTelemetryView? = null,
     val transferLogs: List<TransferLogItem> = emptyList(),
+    val pendingIncomingOffer: PendingIncomingOffer? = null,
+    val pendingOutgoingHint: String = "",
     val statusHint: String = "通道已关闭"
 ) {
     val activeChannelLabel: String?
@@ -155,6 +184,8 @@ object CarPhoneLinkManager {
     private val SPP_UUID: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
     private const val PREF_NAME = "xyl_link_prefs"
     private const val MAX_BT_FILE_BYTES = 50L * 1024L * 1024L
+    private val instanceId: String = UUID.randomUUID().toString().take(10)
+    private val pendingOutgoingFiles = ConcurrentHashMap<String, File>()
 
     private val _state = MutableStateFlow(LinkUiState())
     val state: StateFlow<LinkUiState> = _state.asStateFlow()
@@ -219,9 +250,36 @@ object CarPhoneLinkManager {
     }
 
     fun getInboxDir(context: Context): File {
+        // 优先存到公共下载目录 Download/Binz传输，方便在系统文件管理器和相册里直接找到
+        val pubDir = runCatching {
+            val dl = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            val d = File(dl, "Binz传输")
+            if (d.exists() || d.mkdirs()) {
+                if (d.canWrite()) d else null
+            } else null
+        }.getOrNull()
+        if (pubDir != null) return pubDir
         val dir = File(context.getExternalFilesDir(null) ?: context.filesDir, "transfer_inbox")
         if (!dir.exists()) dir.mkdirs()
         return dir
+    }
+
+    private fun getAllLocalIps(): Set<String> {
+        val set = mutableSetOf("127.0.0.1")
+        runCatching {
+            val en = NetworkInterface.getNetworkInterfaces()
+            while (en.hasMoreElements()) {
+                val nif = en.nextElement()
+                val addrs = nif.inetAddresses
+                while (addrs.hasMoreElements()) {
+                    val addr = addrs.nextElement()
+                    if (addr is Inet4Address) {
+                        addr.hostAddress?.let { if (it.isNotBlank()) set.add(it) }
+                    }
+                }
+            }
+        }
+        return set
     }
 
     fun setEnabled(context: Context, enable: Boolean) {
@@ -256,6 +314,10 @@ object CarPhoneLinkManager {
 
     fun setTargetIp(context: Context, ip: String) {
         val cleaned = ip.trim().removePrefix("http://").removePrefix("https://").substringBefore("/").substringBefore(":")
+        if (cleaned.isNotBlank() && cleaned in getAllLocalIps()) {
+            _state.value = _state.value.copy(statusHint = "不能填本机自己的 IP（$cleaned），请填另一台设备的 IP")
+            return
+        }
         context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             .edit().putString("target_ip", cleaned).apply()
         _state.value = _state.value.copy(targetIp = cleaned)
@@ -436,33 +498,138 @@ object CarPhoneLinkManager {
         }
         val st = _state.value
         val sizeStr = formatSize(file.length())
+        val offerId = UUID.randomUUID().toString().take(8)
+        pendingOutgoingFiles[offerId] = file
+        _state.value = _state.value.copy(
+            pendingOutgoingHint = "等待对方确认接收：${file.name} ($sizeStr)",
+            statusHint = "已向对方发送接收请求：${file.name}，等待确认..."
+        )
+        val offerJson = JSONObject()
+            .put("id", offerId)
+            .put("name", file.name)
+            .put("size", file.length())
+            .put("role", st.role.id)
+            .toString()
+
         Thread {
-            if (st.wifiConnected && st.targetIp.isNotBlank()) {
-                val ok = sendFileWifi(st.targetIp, file)
-                if (ok) {
-                    appendLog("发送", "WiFi", file.name, sizeStr, true)
-                    _state.value = _state.value.copy(statusHint = "已通过 Wi-Fi 发送：${file.name}")
+            // 1. 优先通过 Wi-Fi 发送接收请求
+            if (st.wifiConnected && st.targetIp.isNotBlank() && st.targetIp !in getAllLocalIps()) {
+                if (postJsonWifi(st.targetIp, "/api/offer", offerJson)) {
                     return@Thread
                 }
             }
+            // 2. 兜底通过蓝牙发送接收请求
             val sock = btSocket
             if (st.btConnected && sock != null && sock.isConnected) {
                 if (file.length() > MAX_BT_FILE_BYTES) {
+                    pendingOutgoingFiles.remove(offerId)
                     appendLog("发送", "蓝牙", file.name, sizeStr, false, "文件大于 50MB，请改用 Wi-Fi")
-                    _state.value = _state.value.copy(statusHint = "文件过大，建议连接 Wi-Fi 传输")
+                    _state.value = _state.value.copy(pendingOutgoingHint = "", statusHint = "文件过大，建议连接 Wi-Fi 传输")
                     return@Thread
                 }
-                val ok = sendFileBt(sock, file)
-                appendLog("发送", "蓝牙", file.name, sizeStr, ok, if (ok) "" else "写入失败")
-                _state.value = _state.value.copy(
-                    statusHint = if (ok) "已通过蓝牙发送：${file.name}" else "蓝牙发送失败"
-                )
-                return@Thread
+                val sent = runCatching {
+                    synchronized(sock) {
+                        sock.outputStream.write("OFFER:$offerJson
+".toByteArray(Charsets.UTF_8))
+                        sock.outputStream.flush()
+                    }
+                    true
+                }.getOrDefault(false)
+                if (sent) return@Thread
             }
+            pendingOutgoingFiles.remove(offerId)
             appendLog("发送", "-", file.name, sizeStr, false, "无可用已连接通道")
-            _state.value = _state.value.copy(statusHint = "请先连接 Wi-Fi 或蓝牙通道后再发送文件")
+            _state.value = _state.value.copy(pendingOutgoingHint = "", statusHint = "请先连接 Wi-Fi 或蓝牙通道后再发送文件")
         }.start()
     }
+
+    fun respondIncomingOffer(accept: Boolean) {
+        val offer = _state.value.pendingIncomingOffer ?: return
+        _state.value = _state.value.copy(
+            pendingIncomingOffer = null,
+            statusHint = if (accept) "已同意接收：${offer.fileName}，等待传输..." else "已拒绝接收：${offer.fileName}"
+        )
+        val replyJson = JSONObject()
+            .put("id", offer.offerId)
+            .put("accept", accept)
+            .toString()
+        Thread {
+            if (offer.channel == "WiFi" && offer.senderIp.isNotBlank() && offer.senderIp !in getAllLocalIps()) {
+                postJsonWifi(offer.senderIp, "/api/offer_reply", replyJson)
+            } else {
+                btSocket?.let { s ->
+                    if (s.isConnected) {
+                        runCatching {
+                            synchronized(s) {
+                                s.outputStream.write("OFFER_REPLY:$replyJson
+".toByteArray(Charsets.UTF_8))
+                                s.outputStream.flush()
+                            }
+                        }
+                    }
+                }
+            }
+        }.start()
+    }
+
+    private fun handleOfferReply(jsonStr: String, preferChannel: String) {
+        runCatching {
+            val j = JSONObject(jsonStr)
+            val offerId = j.optString("id")
+            val accept = j.optBoolean("accept", false)
+            val file = pendingOutgoingFiles.remove(offerId) ?: return
+            val sizeStr = formatSize(file.length())
+            if (!accept) {
+                appendLog("发送", preferChannel, file.name, sizeStr, false, "对方已拒绝")
+                _state.value = _state.value.copy(
+                    pendingOutgoingHint = "",
+                    statusHint = "对方已拒绝接收：${file.name}"
+                )
+                return
+            }
+            _state.value = _state.value.copy(
+                pendingOutgoingHint = "对方已确认，正在发送：${file.name}...",
+                statusHint = "对方已确认接收，正在传输：${file.name}..."
+            )
+            Thread {
+                val st = _state.value
+                var ok = false
+                var ch = preferChannel
+                if (st.wifiConnected && st.targetIp.isNotBlank() && st.targetIp !in getAllLocalIps()) {
+                    ok = sendFileWifi(st.targetIp, file)
+                    if (ok) ch = "WiFi"
+                }
+                if (!ok) {
+                    val sock = btSocket
+                    if (st.btConnected && sock != null && sock.isConnected && file.length() <= MAX_BT_FILE_BYTES) {
+                        ok = sendFileBt(sock, file)
+                        if (ok) ch = "蓝牙"
+                    }
+                }
+                appendLog("发送", ch, file.name, sizeStr, ok, if (ok) "" else "传输失败")
+                _state.value = _state.value.copy(
+                    pendingOutgoingHint = "",
+                    statusHint = if (ok) "已通过 $ch 发送完成：${file.name}" else "文件传输失败：${file.name}"
+                )
+            }.start()
+        }
+    }
+
+    private fun postJsonWifi(ip: String, path: String, json: String): Boolean = runCatching {
+        val bytes = json.toByteArray(Charsets.UTF_8)
+        val conn = (URL("http://$ip:$HTTP_PORT$path").openConnection() as HttpURLConnection).apply {
+            connectTimeout = 2500
+            readTimeout = 2500
+            requestMethod = "POST"
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            setFixedLengthStreamingMode(bytes.size)
+        }
+        conn.outputStream.use { it.write(bytes) }
+        val code = conn.responseCode
+        conn.disconnect()
+        code == 200
+    }.getOrDefault(false)
 
     private fun startServices() {
         if (!running.compareAndSet(false, true)) return
@@ -541,8 +708,9 @@ object CarPhoneLinkManager {
                     }
                 }
 
-                // 车机发送端：每 1.2s 推送所选车况数据
-                if (_state.value.role == LinkRole.CAR_SENDER && now - lastPushMs >= 1200L) {
+                // 车机发送端：Wi-Fi 每 500ms / 蓝牙每 800ms 实时推送所选车况数据
+                val pushInterval = if (_state.value.wifiConnected) 500L else 800L
+                if (_state.value.role == LinkRole.CAR_SENDER && now - lastPushMs >= pushInterval) {
                     lastPushMs = now
                     val snap = latestSnapshotProvider?.invoke()
                     if (snap != null) {
@@ -575,7 +743,7 @@ object CarPhoneLinkManager {
                 }
 
                 try {
-                    Thread.sleep(600L)
+                    Thread.sleep(250L)
                 } catch (_: InterruptedException) {
                     break
                 }
@@ -616,10 +784,10 @@ object CarPhoneLinkManager {
                 val msg = String(pkt.data, 0, pkt.length, Charsets.UTF_8).trim()
                 if (!msg.startsWith(UDP_MAGIC)) continue
                 val senderIp = pkt.address?.hostAddress.orEmpty()
-                val myIp = _state.value.localIp
-                if (senderIp.isBlank() || senderIp == myIp || senderIp == "127.0.0.1") continue
+                if (senderIp.isBlank() || senderIp in getAllLocalIps()) continue
                 runCatching {
                     val j = JSONObject(msg.removePrefix(UDP_MAGIC))
+                    if (j.optString("id") == instanceId) return@runCatching
                     val peer = DiscoveredWifiPeer(
                         ip = senderIp,
                         role = j.optString("role", "phone"),
@@ -640,6 +808,7 @@ object CarPhoneLinkManager {
                 _state.value = _state.value.copy(localIp = myIp)
             }
             val payload = UDP_MAGIC + JSONObject()
+                .put("id", instanceId)
                 .put("role", _state.value.role.id)
                 .put("name", Build.MODEL.orEmpty().take(18))
                 .put("port", HTTP_PORT)
@@ -674,7 +843,7 @@ object CarPhoneLinkManager {
         val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
         conn.disconnect()
         val j = JSONObject(body)
-        if (!j.optBoolean("ok", false)) return null
+        if (!j.optBoolean("ok", false) || j.optString("id") == instanceId) return null
         DiscoveredWifiPeer(
             ip = ip,
             role = j.optString("role", "phone"),
@@ -749,6 +918,27 @@ object CarPhoneLinkManager {
                         val jsonStr = line.removePrefix("DATA:").trim()
                         parseAndStoreTelemetry(jsonStr, "蓝牙")
                     }
+                    line.startsWith("OFFER:") -> {
+                        val jsonStr = line.removePrefix("OFFER:").trim()
+                        runCatching {
+                            val j = JSONObject(jsonStr)
+                            val sz = j.optLong("size", 0L)
+                            _state.value = _state.value.copy(
+                                pendingIncomingOffer = PendingIncomingOffer(
+                                    offerId = j.optString("id"),
+                                    fileName = sanitizeFileName(j.optString("name", "file.bin")),
+                                    fileSize = sz,
+                                    sizeText = formatSize(sz),
+                                    senderRole = j.optString("role", "phone"),
+                                    senderIp = "",
+                                    channel = "蓝牙"
+                                )
+                            )
+                        }
+                    }
+                    line.startsWith("OFFER_REPLY:") -> {
+                        handleOfferReply(line.removePrefix("OFFER_REPLY:").trim(), "蓝牙")
+                    }
                     line.startsWith("FILE:") -> {
                         val parts = line.split(":", limit = 3)
                         val rawName = parts.getOrNull(1) ?: "file.bin"
@@ -803,17 +993,21 @@ object CarPhoneLinkManager {
                 }
                 lastWifiOkMs = System.currentTimeMillis()
                 val remoteIp = s.inetAddress?.hostAddress ?: ""
-                if (remoteIp.isNotBlank() && remoteIp != "127.0.0.1" && _state.value.targetIp.isBlank()) {
-                    _state.value = _state.value.copy(targetIp = remoteIp)
+                if (remoteIp.isNotBlank() && remoteIp !in getAllLocalIps()) {
+                    val curTarget = _state.value.targetIp
+                    if (curTarget.isBlank() || !_state.value.wifiConnected) {
+                        _state.value = _state.value.copy(targetIp = remoteIp, wifiConnected = true)
+                    }
                 }
 
                 when {
                     method == "GET" && path == "/api/ping" -> {
                         val body = JSONObject()
                             .put("ok", true)
+                            .put("id", instanceId)
                             .put("role", _state.value.role.id)
                             .put("name", Build.MODEL.orEmpty().take(18))
-                            .put("ver", "15.58")
+                            .put("ver", "15.62")
                             .put("ts", System.currentTimeMillis())
                             .toString()
                         writeHttpResponse(out, 200, "application/json; charset=utf-8", body.toByteArray(Charsets.UTF_8))
@@ -837,6 +1031,30 @@ object CarPhoneLinkManager {
                             }
                         }
                         writeHttpResponse(out, 200, "application/json; charset=utf-8", arr.toString().toByteArray(Charsets.UTF_8))
+                    }
+                    method == "POST" && path == "/api/offer" -> {
+                        val buf = ByteArrayOutputStream()
+                        copyExactBytes(ins, buf, contentLength.coerceAtMost(32 * 1024L))
+                        val j = JSONObject(buf.toString("UTF-8"))
+                        val sz = j.optLong("size", 0L)
+                        _state.value = _state.value.copy(
+                            pendingIncomingOffer = PendingIncomingOffer(
+                                offerId = j.optString("id"),
+                                fileName = sanitizeFileName(j.optString("name", "file.bin")),
+                                fileSize = sz,
+                                sizeText = formatSize(sz),
+                                senderRole = j.optString("role", "phone"),
+                                senderIp = remoteIp,
+                                channel = "WiFi"
+                            )
+                        )
+                        writeHttpResponse(out, 200, "application/json; charset=utf-8", """{"ok":true}""".toByteArray(Charsets.UTF_8))
+                    }
+                    method == "POST" && path == "/api/offer_reply" -> {
+                        val buf = ByteArrayOutputStream()
+                        copyExactBytes(ins, buf, contentLength.coerceAtMost(32 * 1024L))
+                        handleOfferReply(buf.toString("UTF-8"), "WiFi")
+                        writeHttpResponse(out, 200, "application/json; charset=utf-8", """{"ok":true}""".toByteArray(Charsets.UTF_8))
                     }
                     method == "POST" && path == "/api/upload" -> {
                         val ctx = appCtx ?: return
@@ -909,14 +1127,21 @@ object CarPhoneLinkManager {
     """.trimIndent()
 
     private fun pingWifiWithReason(ip: String): Pair<Boolean, String> = try {
+        if (ip in getAllLocalIps()) return false to "不能连接本机自己的 IP"
         val conn = (URL("http://$ip:$HTTP_PORT/api/ping").openConnection() as HttpURLConnection).apply {
             connectTimeout = 1800
             readTimeout = 1800
             requestMethod = "GET"
         }
         val code = conn.responseCode
+        val body = if (code == 200) runCatching { conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() } }.getOrDefault("") else ""
         conn.disconnect()
-        if (code == 200) true to "OK" else false to "HTTP $code"
+        if (code == 200) {
+            val peerId = runCatching { JSONObject(body).optString("id") }.getOrDefault("")
+            if (peerId == instanceId) false to "这是本机自己的地址，请填对端 IP" else true to "OK"
+        } else {
+            false to "HTTP $code"
+        }
     } catch (e: Exception) {
         false to (e.message ?: e.javaClass.simpleName)
     }
@@ -972,17 +1197,28 @@ object CarPhoneLinkManager {
             snap.speedKmh?.let { j.put("speed", it) }
             snap.rpm?.let { j.put("rpm", it) }
             j.put("gear", snap.gear)
+            snap.steeringAngleRaw?.let { j.put("steer", it.toDouble()) }
         }
         if (f.tpms) {
             snap.tpmsFlBar?.let { j.put("tpmsFl", it.toDouble()) }
             snap.tpmsFrBar?.let { j.put("tpmsFr", it.toDouble()) }
             snap.tpmsRlBar?.let { j.put("tpmsRl", it.toDouble()) }
             snap.tpmsRrBar?.let { j.put("tpmsRr", it.toDouble()) }
+            snap.tpmsFlTempC?.let { j.put("tpmsFlT", it) }
+            snap.tpmsFrTempC?.let { j.put("tpmsFrT", it) }
+            snap.tpmsRlTempC?.let { j.put("tpmsRlT", it) }
+            snap.tpmsRrTempC?.let { j.put("tpmsRrT", it) }
+            j.put("tpmsLive", snap.tpmsIsLive)
         }
         if (f.fuel) {
             j.put("fuelPct", snap.fuelPercent.toDouble())
+            j.put("fuelL", snap.fuelLiters.toDouble())
             snap.rangeKm?.let { j.put("rangeKm", it) }
             snap.odoKm?.let { j.put("odoKm", it) }
+            snap.avgFuelL100?.let { j.put("avgFuel", it.toDouble()) }
+            snap.oilLevelPct?.let { j.put("oilPct", it) }
+            snap.maintKm?.let { j.put("maintKm", it) }
+            snap.maintDays?.let { j.put("maintDays", it) }
         }
         if (f.temp) {
             snap.indoorTempC?.let { j.put("indoorC", it.toDouble()) }
@@ -996,6 +1232,10 @@ object CarPhoneLinkManager {
         }
         if (f.status) {
             j.put("doorOpen", snap.doorOpen)
+            j.put("doorFl", snap.doorFlOpen)
+            j.put("doorFr", snap.doorFrOpen)
+            j.put("doorRl", snap.doorRlOpen)
+            j.put("doorRr", snap.doorRrOpen)
             j.put("trunkOpen", snap.trunkOpen)
         }
         return j
@@ -1011,13 +1251,24 @@ object CarPhoneLinkManager {
                 speedKmh = if (j.has("speed")) j.optInt("speed") else null,
                 rpm = if (j.has("rpm")) j.optInt("rpm") else null,
                 gear = if (j.has("gear")) j.optString("gear") else null,
+                steeringAngleRaw = if (j.has("steer")) j.optDouble("steer").toFloat() else null,
                 tpmsFl = if (j.has("tpmsFl")) j.optDouble("tpmsFl").toFloat() else null,
                 tpmsFr = if (j.has("tpmsFr")) j.optDouble("tpmsFr").toFloat() else null,
                 tpmsRl = if (j.has("tpmsRl")) j.optDouble("tpmsRl").toFloat() else null,
                 tpmsRr = if (j.has("tpmsRr")) j.optDouble("tpmsRr").toFloat() else null,
+                tpmsFlTempC = if (j.has("tpmsFlT")) j.optInt("tpmsFlT") else null,
+                tpmsFrTempC = if (j.has("tpmsFrT")) j.optInt("tpmsFrT") else null,
+                tpmsRlTempC = if (j.has("tpmsRlT")) j.optInt("tpmsRlT") else null,
+                tpmsRrTempC = if (j.has("tpmsRrT")) j.optInt("tpmsRrT") else null,
+                tpmsIsLive = if (j.has("tpmsLive")) j.optBoolean("tpmsLive") else null,
                 fuelPct = if (j.has("fuelPct")) j.optDouble("fuelPct").toFloat() else null,
+                fuelLiters = if (j.has("fuelL")) j.optDouble("fuelL").toFloat() else null,
                 rangeKm = if (j.has("rangeKm")) j.optInt("rangeKm") else null,
                 odoKm = if (j.has("odoKm")) j.optInt("odoKm") else null,
+                avgFuelL100 = if (j.has("avgFuel")) j.optDouble("avgFuel").toFloat() else null,
+                oilLevelPct = if (j.has("oilPct")) j.optInt("oilPct") else null,
+                maintKm = if (j.has("maintKm")) j.optInt("maintKm") else null,
+                maintDays = if (j.has("maintDays")) j.optInt("maintDays") else null,
                 indoorC = if (j.has("indoorC")) j.optDouble("indoorC").toFloat() else null,
                 ambientC = if (j.has("ambientC")) j.optDouble("ambientC").toFloat() else null,
                 coolantC = if (j.has("coolantC")) j.optInt("coolantC") else null,
@@ -1025,6 +1276,10 @@ object CarPhoneLinkManager {
                 accelPct = if (j.has("accelPct")) j.optDouble("accelPct").toFloat() else null,
                 brakePct = if (j.has("brakePct")) j.optDouble("brakePct").toFloat() else null,
                 doorOpen = if (j.has("doorOpen")) j.optBoolean("doorOpen") else null,
+                doorFlOpen = if (j.has("doorFl")) j.optBoolean("doorFl") else null,
+                doorFrOpen = if (j.has("doorFr")) j.optBoolean("doorFr") else null,
+                doorRlOpen = if (j.has("doorRl")) j.optBoolean("doorRl") else null,
+                doorRrOpen = if (j.has("doorRr")) j.optBoolean("doorRr") else null,
                 trunkOpen = if (j.has("trunkOpen")) j.optBoolean("trunkOpen") else null
             )
             _state.value = _state.value.copy(
@@ -1116,24 +1371,36 @@ object CarPhoneLinkManager {
     }.getOrDefault(emptyList())
 
     private fun resolveLocalIp(context: Context): String {
+        // 1. 优先读取 Wi-Fi / 热点网卡（解决手机开热点时 WifiManager 返回 0、误拿到移动数据 10.x.x.x 的问题）
+        runCatching {
+            val wifiOrAp = mutableListOf<String>()
+            val lanOthers = mutableListOf<String>()
+            val en = NetworkInterface.getNetworkInterfaces()
+            while (en.hasMoreElements()) {
+                val nif = en.nextElement()
+                if (!nif.isUp || nif.isLoopback) continue
+                val n = nif.name.orEmpty().lowercase(Locale.US)
+                if (n.startsWith("tun") || n.startsWith("ppp") || n.startsWith("rmnet") || n.startsWith("ccmni") || n.startsWith("dummy")) continue
+                val isWifiOrAp = n.startsWith("wlan") || n.startsWith("ap") || n.startsWith("swlan") || n.startsWith("softap") || n.startsWith("eth")
+                val addrs = nif.inetAddresses
+                while (addrs.hasMoreElements()) {
+                    val addr = addrs.nextElement()
+                    if (!addr.isLoopbackAddress && addr is Inet4Address) {
+                        val ip = addr.hostAddress.orEmpty()
+                        if (ip.isBlank() || ip.startsWith("198.18.") || ip.startsWith("169.254.")) continue
+                        if (isWifiOrAp) wifiOrAp.add(ip) else lanOthers.add(ip)
+                    }
+                }
+            }
+            wifiOrAp.firstOrNull { it.startsWith("192.168.") }?.let { return it }
+            wifiOrAp.firstOrNull()?.let { return it }
+            lanOthers.firstOrNull { it.startsWith("192.168.") }?.let { return it }
+        }
         runCatching {
             val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
             val ip = wm?.connectionInfo?.ipAddress ?: 0
             if (ip != 0) {
                 return "${ip and 0xff}.${ip shr 8 and 0xff}.${ip shr 16 and 0xff}.${ip shr 24 and 0xff}"
-            }
-        }
-        runCatching {
-            val en = NetworkInterface.getNetworkInterfaces()
-            while (en.hasMoreElements()) {
-                val nif = en.nextElement()
-                val addrs = nif.inetAddresses
-                while (addrs.hasMoreElements()) {
-                    val addr = addrs.nextElement()
-                    if (!addr.isLoopbackAddress && addr is Inet4Address) {
-                        return addr.hostAddress.orEmpty()
-                    }
-                }
             }
         }
         return ""

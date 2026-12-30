@@ -1009,6 +1009,49 @@ private fun CockpitApp(
     LaunchedEffect(Unit) {
         CarPhoneLinkManager.init(context) { fbSnapshot }
     }
+    // V15.60 手机接收端收到车机实时数据后，直接注入全局 snapshot（首页看板 / 实时监控 / 数据曲线 / 仪表投射 同步实时刷新）
+    LaunchedEffect(linkState.role, linkState.received) {
+        val r = linkState.received ?: return@LaunchedEffect
+        if (linkState.role == com.xingyuel.cockpit.link.LinkRole.PHONE_RECEIVER && !onBridge.isConnected && !simDriving) {
+            snapshot = snapshot.copy(
+                ecarxAvailable = true,
+                statusMessage = "已同步实车数据（${r.sourceChannel}）",
+                speedKmh = r.speedKmh ?: snapshot.speedKmh,
+                rpm = r.rpm ?: snapshot.rpm,
+                gear = r.gear ?: snapshot.gear,
+                steeringAngleRaw = r.steeringAngleRaw ?: snapshot.steeringAngleRaw,
+                tpmsFlBar = r.tpmsFl ?: snapshot.tpmsFlBar,
+                tpmsFrBar = r.tpmsFr ?: snapshot.tpmsFrBar,
+                tpmsRlBar = r.tpmsRl ?: snapshot.tpmsRlBar,
+                tpmsRrBar = r.tpmsRr ?: snapshot.tpmsRrBar,
+                tpmsFlTempC = r.tpmsFlTempC ?: snapshot.tpmsFlTempC,
+                tpmsFrTempC = r.tpmsFrTempC ?: snapshot.tpmsFrTempC,
+                tpmsRlTempC = r.tpmsRlTempC ?: snapshot.tpmsRlTempC,
+                tpmsRrTempC = r.tpmsRrTempC ?: snapshot.tpmsRrTempC,
+                tpmsIsLive = r.tpmsIsLive ?: snapshot.tpmsIsLive,
+                fuelPercent = r.fuelPct ?: snapshot.fuelPercent,
+                fuelLiters = r.fuelLiters ?: snapshot.fuelLiters,
+                rangeKm = r.rangeKm ?: snapshot.rangeKm,
+                odoKm = r.odoKm ?: snapshot.odoKm,
+                avgFuelL100 = r.avgFuelL100 ?: snapshot.avgFuelL100,
+                oilLevelPct = r.oilLevelPct ?: snapshot.oilLevelPct,
+                maintKm = r.maintKm ?: snapshot.maintKm,
+                maintDays = r.maintDays ?: snapshot.maintDays,
+                indoorTempC = r.indoorC ?: snapshot.indoorTempC,
+                ambientTempC = r.ambientC ?: snapshot.ambientTempC,
+                coolantC = r.coolantC ?: snapshot.coolantC,
+                voltage = r.voltage ?: snapshot.voltage,
+                accelPercent = r.accelPct ?: snapshot.accelPercent,
+                brakePercent = r.brakePct ?: snapshot.brakePercent,
+                doorOpen = r.doorOpen ?: snapshot.doorOpen,
+                doorFlOpen = r.doorFlOpen ?: snapshot.doorFlOpen,
+                doorFrOpen = r.doorFrOpen ?: snapshot.doorFrOpen,
+                doorRlOpen = r.doorRlOpen ?: snapshot.doorRlOpen,
+                doorRrOpen = r.doorRrOpen ?: snapshot.doorRrOpen,
+                trunkOpen = r.trunkOpen ?: snapshot.trunkOpen
+            )
+        }
+    }
     DisposableEffect(Unit) {
         FloatingBallActions.isCasting = { fbCastState || ClusterOverlayConfig.activePresentation?.get() != null }
         FloatingBallActions.onToggleCast = {
@@ -3925,6 +3968,92 @@ private fun CockpitApp(
             onDismiss = { showLinkFilePickerOverlay = false }
         )
     }
+
+    // V15.63 收到对端文件传输请求时全局弹窗确认（车机端/手机端通用）
+    linkState.pendingIncomingOffer?.let { offer ->
+        val fromLabel = if (offer.senderRole == "car") "车机端" else "手机端"
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.56f))
+                .noRippleClickable {},
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth(if (LocalCompactLayout.current) 0.90f else 0.46f)
+                    .widthIn(max = 460.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(v8Palette.modalBg)
+                    .border(1.4.dp, ui.accent.copy(alpha = 0.65f), RoundedCornerShape(24.dp))
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("收到文件传输请求", color = v8Palette.modalTextPrimary, fontSize = 15.5.sp, fontWeight = FontWeight.ExtraBold)
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(ui.accentSoft)
+                            .padding(horizontal = 9.dp, vertical = 3.dp)
+                    ) {
+                        Text("$fromLabel · ${offer.channel}", color = ui.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(ui.bgCard)
+                        .border(1.dp, ui.border, RoundedCornerShape(14.dp))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(offer.fileName, color = v8Palette.modalTextPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text("大小：${offer.sizeText}  ·  保存到：下载 / Binz传输", color = v8Palette.modalTextSecondary, fontSize = 11.sp)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1.3f)
+                            .height(40.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(v8Palette.green)
+                            .bubbleClickable {
+                                CarPhoneLinkManager.respondIncomingOffer(true)
+                                CockpitBannerBus.show("已确认接收：${offer.fileName}")
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("确认接收", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(0.9f)
+                            .height(40.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(ui.bgCard)
+                            .border(1.dp, ui.border, RoundedCornerShape(50))
+                            .bubbleClickable {
+                                CarPhoneLinkManager.respondIncomingOffer(false)
+                                CockpitBannerBus.show("已拒绝接收：${offer.fileName}", CockpitBannerTone.INFO)
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("拒绝", color = v8Palette.modalTextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    }
+
 
     if (showThemeImagePickerOverlay) {
         InAppFilePickerOverlay(
