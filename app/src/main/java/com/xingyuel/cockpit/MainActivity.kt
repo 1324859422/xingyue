@@ -602,7 +602,7 @@ class MainActivity : ComponentActivity() {
             .putBoolean("cast_active", true)
             .putBoolean("cast_user_closed", false)
             .putInt("cast_display_id", displayId)
-            .putString("cast_skin_id", skin.name)
+            .putString("cast_skin_id", skin.id)
             .apply()
         com.xingyuel.cockpit.boot.CockpitKeepAliveService.startSafely(this)
         // V14.5.2 移除右上角冗余红色悬浮退出钮：#0/#3 可直接长按画面 3 秒退出，#2 仪表可在投射页内一键关闭
