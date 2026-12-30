@@ -89,6 +89,15 @@ fun SoundCenterScreen(
     var selectedCategory by remember { mutableStateOf(SoundEvent.CATEGORIES.first()) }
     var editingEvent by remember { mutableStateOf<SoundEvent?>(null) }
 
+            // V15.97 超紧凑红绿灯语音播报胶囊栏
+            TrafficLightVoiceCard(
+                bgCard = bgCard,
+                border = border,
+                textPrimary = textPrimary,
+                textSecondary = textSecondary,
+                accent = accent
+            )
+
     val filteredEvents = remember(selectedCategory) {
         SoundEvent.values().filter { it.category == selectedCategory }
     }
@@ -323,15 +332,6 @@ fun SoundCenterScreen(
                         )
                     }
                 }
-
-                // V15.94 红绿灯语音播报（从车控页迁入语音播报中心）
-                TrafficLightVoiceCard(
-                    bgCard = bgCard,
-                    border = border,
-                    textPrimary = textPrimary,
-                    textSecondary = textSecondary,
-                    accent = accent
-                )
 
                 // 全局按键点击音效选择条（即点即试听）
                 Row(

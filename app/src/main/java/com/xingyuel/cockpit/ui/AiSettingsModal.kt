@@ -82,7 +82,7 @@ fun AiSettingsModal(
             modifier = Modifier
                 .fillMaxWidth(if (isPortrait) 0.96f else 0.92f)
                 .widthIn(max = 920.dp)
-                .heightIn(max = (cfgScreen.screenHeightDp * 0.88f).dp)
+                .fillMaxHeight(if (isPortrait) 0.88f else 0.86f)
                 .clip(RoundedCornerShape(22.dp))
                 .background(bgPanel)
                 .border(1.dp, accent.copy(alpha = 0.42f), RoundedCornerShape(22.dp))
@@ -154,7 +154,7 @@ fun AiSettingsModal(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f, fill = false)
+                    .weight(1f)
                     .verticalScroll(rememberScrollState())
             ) {
                 when (tabIndex) {
@@ -251,7 +251,7 @@ private fun ModelSettingsTabContent(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text("已存配置（点选切换）", color = textSecondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                Text("左滑修改/删除", color = accent.copy(alpha = 0.85f), fontSize = 9.5.sp)
+                Text("点 改/删 管理", color = accent.copy(alpha = 0.85f), fontSize = 9.5.sp)
             }
             if (savedProfiles.isEmpty()) {
                 Text(
@@ -526,400 +526,69 @@ private fun SwipeableProfileItem(
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
-    val actionWidthDp = 104.dp
-    val actionWidthPx = with(LocalDensity.current) { actionWidthDp.toPx() }
-    var targetOffset by remember { mutableFloatStateOf(0f) }
-    val offsetX by animateFloatAsState(targetValue = targetOffset, label = "swipe")
-
-    Box(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(11.dp))
-            .background(Color(0xFF172638))
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (isActive) Color(0xFF10304F) else bgPanel)
+            .border(1.dp, if (isActive) accent else border, RoundedCornerShape(12.dp))
+            .clickable { onSelect() }
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        // 底层「修改 / 删除」按钮（仅滑开时渲染，彻底杜绝透底重叠文字）
-        if (offsetX < -2f) {
-            Row(
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .width(actionWidthDp)
-                    .fillMaxHeight(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(48.dp)
-                    .background(Color(0xFF0284C7))
-                    .clickable {
-                        targetOffset = 0f
-                        onEdit()
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                Text("修改", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-            }
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                        .background(Color(0xFFDC2626))
-                        .clickable {
-                            targetOffset = 0f
-                            onDelete()
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text("删除", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                }
-            }
-        }
-
-        // 前景干净配置卡片
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .offset { IntOffset(offsetX.roundToInt(), 0) }
-                .pointerInput(profile.id) {
-                    detectHorizontalDragGestures(
-                        onHorizontalDrag = { change, dragAmount ->
-                            change.consume()
-                            targetOffset = (targetOffset + dragAmount).coerceIn(-actionWidthPx, 0f)
-                        },
-                        onDragEnd = {
-                            targetOffset = if (targetOffset < -actionWidthPx * 0.4f) -actionWidthPx else 0f
-                        }
-                    )
-                }
-                .clip(RoundedCornerShape(11.dp))
-                .background(if (isActive) Color(0xFF10304F) else bgPanel.copy(alpha = 1f))
-                .border(1.dp, if (isActive) accent else border, RoundedCornerShape(11.dp))
-                .clickable {
-                    if (targetOffset < -10f) targetOffset = 0f else onSelect()
-                }
-                .padding(horizontal = 10.dp, vertical = 9.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(profile.name, color = textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("${profile.provider.label} · ${profile.model}", color = textSecondary, fontSize = 9.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            if (isActive) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(Color(0x2222C55E))
-                        .border(1.dp, Color(0x6622C55E), RoundedCornerShape(999.dp))
-                        .padding(horizontal = 7.dp, vertical = 2.dp)
-                ) {
-                    Text("使用中", color = Color(0xFF86EFAC), fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun VoiceAndCallTabContent(
-    config: AiConfig,
-    onConfigChange: (AiConfig) -> Unit,
-    asrConfig: CloudAsrConfig,
-    onAsrConfigChange: (CloudAsrConfig) -> Unit,
-    rtConfig: DoubaoRealtimeConfig,
-    onRtConfigChange: (DoubaoRealtimeConfig) -> Unit,
-    bgCard: Color,
-    bgPanel: Color,
-    border: Color,
-    textPrimary: Color,
-    textSecondary: Color,
-    accent: Color,
-    accentSoft: Color,
-    onOpenSignupGuide: (AiSignupTarget) -> Unit
-) {
-    val context = LocalContext.current
-    var asrKeyDraft by remember { mutableStateOf("") }
-    var showAsrAdv by remember { mutableStateOf(false) }
-    var rtKeyDraft by remember { mutableStateOf("") }
-    var showRtPro by remember { mutableStateOf(false) }
-
-    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        // ① 语音转文字（云端 ASR · 硅基流动免费 Key）
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .background(bgCard.copy(alpha = 0.72f))
-                .border(1.dp, if (asrConfig.isReady) Color(0xFF16A34A).copy(alpha = 0.45f) else border, RoundedCornerShape(14.dp))
-                .padding(11.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("① 语音转文字（🎤 说话 / 连续对话）", color = textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.ExtraBold)
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    if (asrConfig.isReady) "● 已启用" else "○ 待填 Key",
-                    color = if (asrConfig.isReady) Color(0xFF86EFAC) else Color(0xFFFDE68A),
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.Bold
+                    profile.name,
+                    color = if (isActive) Color.White else textPrimary,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
                 )
-            }
-            Text("星越 L 车机精简了系统语音识别，默认使用硅基流动免费 SenseVoiceSmall（需申请免费 API Key）。", color = textSecondary, fontSize = 10.sp)
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                CompactInputBox(
-                    value = asrKeyDraft,
-                    onValueChange = { asrKeyDraft = it },
-                    placeholder = if (asrConfig.isReady) "已保存密钥（粘贴新 Key 可覆盖）" else "填入硅基流动 API Key (sk-...)",
-                    isPassword = true,
-                    bgPanel = bgPanel,
-                    border = border,
-                    textPrimary = textPrimary,
-                    textSecondary = textSecondary,
-                    accent = accent,
-                    modifier = Modifier.weight(1f)
-                )
-                Box(
-                    modifier = Modifier
-                        .height(36.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(accentSoft)
-                        .border(1.dp, accent.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
-                        .clickable { onOpenSignupGuide(AiSignupTarget.SILICONFLOW_ASR) }
-                        .padding(horizontal = 10.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text("去申请", color = accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                }
-                Box(
-                    modifier = Modifier
-                        .height(36.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFF16A34A))
-                        .clickable {
-                            if (asrKeyDraft.isNotBlank()) {
-                                val next = asrConfig.copy(apiKey = asrKeyDraft.trim())
-                                onAsrConfigChange(next)
-                                CloudAsrConfigStore.save(context, next)
-                                asrKeyDraft = ""
-                                CockpitBannerBus.show("已保存云端语音识别 Key，输入框已清空")
-                            }
-                        }
-                        .padding(horizontal = 12.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text("保存", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
-                }
-            }
-            Text(
-                if (showAsrAdv) "收起高级参数 ▴" else "高级：自定义识别接口 / 模型 ▾",
-                color = accent,
-                fontSize = 10.sp,
-                modifier = Modifier.clickable { showAsrAdv = !showAsrAdv }
-            )
-            if (showAsrAdv) {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    CompactInputBox(
-                        value = asrConfig.endpointUrl,
-                        onValueChange = { val n = asrConfig.copy(endpointUrl = it); onAsrConfigChange(n); CloudAsrConfigStore.save(context, n) },
-                        placeholder = "ASR Endpoint URL",
-                        bgPanel = bgPanel, border = border, textPrimary = textPrimary, textSecondary = textSecondary, accent = accent,
-                        modifier = Modifier.weight(1.4f)
-                    )
-                    CompactInputBox(
-                        value = asrConfig.model,
-                        onValueChange = { val n = asrConfig.copy(model = it); onAsrConfigChange(n); CloudAsrConfigStore.save(context, n) },
-                        placeholder = "Model",
-                        bgPanel = bgPanel, border = border, textPrimary = textPrimary, textSecondary = textSecondary, accent = accent,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
-        }
-
-        // ② 实时通话（豆包全双工 · 专属语音 Key）
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .background(bgCard.copy(alpha = 0.72f))
-                .border(1.dp, if (rtConfig.isConfigured) Color(0xFF16A34A).copy(alpha = 0.45f) else border, RoundedCornerShape(14.dp))
-                .padding(11.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("② 实时通话（📞 豆包全双工 · 专属 Key）", color = textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.ExtraBold)
-                Text(
-                    if (rtConfig.isConfigured) "● 已配置（与连续互斥）" else "○ 待填 Key",
-                    color = if (rtConfig.isConfigured) Color(0xFF86EFAC) else Color(0xFFFDE68A),
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-            // 5 个官方一键音色卡片
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                DoubaoRealtimeConfig.OFFICIAL_VOICES.forEach { v ->
-                    val sel = rtConfig.speaker == v.id
-                    Column(
+                if (isActive) {
+                    Box(
                         modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (sel) Color(0x2222C55E) else bgPanel)
-                            .border(1.dp, if (sel) Color(0xFF22C55E) else border, RoundedCornerShape(10.dp))
-                            .clickable {
-                                val next = rtConfig.copy(speaker = v.id)
-                                onRtConfigChange(next)
-                                DoubaoRealtimeConfigStore.save(context, next)
-                            }
-                            .padding(vertical = 7.dp, horizontal = 4.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Color(0x2822C55E))
+                            .border(1.dp, Color(0xFF22C55E).copy(alpha = 0.65f), RoundedCornerShape(999.dp))
+                            .padding(horizontal = 5.dp, vertical = 1.dp)
                     ) {
-                        Text(v.label, color = if (sel) Color(0xFF86EFAC) else textPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(v.desc, color = textSecondary, fontSize = 8.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("使用中", color = Color(0xFF86EFAC), fontSize = 8.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                     }
                 }
             }
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                CompactInputBox(
-                    value = rtKeyDraft,
-                    onValueChange = { rtKeyDraft = it },
-                    placeholder = if (rtConfig.isConfigured) "已保存实时语音 Key（粘贴新 Key 可覆盖）" else "填入火山引擎实时语音专属 Key",
-                    isPassword = true,
-                    bgPanel = bgPanel, border = border, textPrimary = textPrimary, textSecondary = textSecondary, accent = accent,
-                    modifier = Modifier.weight(1f)
-                )
-                Box(
-                    modifier = Modifier
-                        .height(36.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(accentSoft)
-                        .border(1.dp, accent.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
-                        .clickable { onOpenSignupGuide(AiSignupTarget.DOUBAO_RT) }
-                        .padding(horizontal = 10.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text("去申请", color = accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                }
-                Box(
-                    modifier = Modifier
-                        .height(36.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFF16A34A))
-                        .clickable {
-                            if (rtKeyDraft.isNotBlank()) {
-                                val next = rtConfig.copy(apiKey = rtKeyDraft.trim())
-                                onRtConfigChange(next)
-                                DoubaoRealtimeConfigStore.save(context, next)
-                                rtKeyDraft = ""
-                                CockpitBannerBus.show("已保存实时语音 Key，点底部「📞 通话」即可开聊")
-                            }
-                        }
-                        .padding(horizontal = 12.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text("保存", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
-                }
-            }
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                MiniSwitchPill("允许唱歌", rtConfig.enableMusic, bgPanel, border, textSecondary) {
-                    val n = rtConfig.copy(enableMusic = !rtConfig.enableMusic); onRtConfigChange(n); DoubaoRealtimeConfigStore.save(context, n)
-                }
-                MiniSwitchPill("音量均衡", rtConfig.enableLoudnessNorm, bgPanel, border, textSecondary) {
-                    val n = rtConfig.copy(enableLoudnessNorm = !rtConfig.enableLoudnessNorm); onRtConfigChange(n); DoubaoRealtimeConfigStore.save(context, n)
-                }
-                MiniSwitchPill("硬件降噪 AEC", rtConfig.hardwareAecEnabled, bgPanel, border, textSecondary) {
-                    val n = rtConfig.copy(hardwareAecEnabled = !rtConfig.hardwareAecEnabled); onRtConfigChange(n); DoubaoRealtimeConfigStore.save(context, n)
-                }
-                Spacer(modifier = Modifier.weight(1f))
-                Text(
-                    if (showRtPro) "收起专业 ▴" else "专业设置 ▾",
-                    color = accent,
-                    fontSize = 10.sp,
-                    modifier = Modifier.align(Alignment.CenterVertically).clickable { showRtPro = !showRtPro }
-                )
-            }
-            if (showRtPro) {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    CompactInputBox(
-                        value = rtConfig.model,
-                        onValueChange = { val n = rtConfig.copy(model = it); onRtConfigChange(n); DoubaoRealtimeConfigStore.save(context, n) },
-                        placeholder = "Model (1.2.6.1)",
-                        bgPanel = bgPanel, border = border, textPrimary = textPrimary, textSecondary = textSecondary, accent = accent,
-                        modifier = Modifier.weight(0.7f)
-                    )
-                    CompactInputBox(
-                        value = rtConfig.speaker,
-                        onValueChange = { val n = rtConfig.copy(speaker = it); onRtConfigChange(n); DoubaoRealtimeConfigStore.save(context, n) },
-                        placeholder = "自定义 Speaker ID",
-                        bgPanel = bgPanel, border = border, textPrimary = textPrimary, textSecondary = textSecondary, accent = accent,
-                        modifier = Modifier.weight(1.3f)
-                    )
-                }
-                CompactInputBox(
-                    value = rtConfig.wsUrl,
-                    onValueChange = { val n = rtConfig.copy(wsUrl = it); onRtConfigChange(n); DoubaoRealtimeConfigStore.save(context, n) },
-                    placeholder = "WebSocket 地址",
-                    bgPanel = bgPanel, border = border, textPrimary = textPrimary, textSecondary = textSecondary, accent = accent,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
+            Text(
+                "${profile.provider.label} · ${profile.model}",
+                color = textSecondary,
+                fontSize = 9.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
-    }
-}
-
-@Composable
-private fun UsageAndKeepAliveTabContent(
-    config: AiConfig,
-    onConfigChange: (AiConfig) -> Unit,
-    usageStats: AiUsageStats,
-    onResetUsage: () -> Unit,
-    chatCount: Int,
-    micGranted: Boolean,
-    bgCard: Color,
-    bgPanel: Color,
-    border: Color,
-    textPrimary: Color,
-    textSecondary: Color,
-    accent: Color
-) {
-    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            KpiMiniCard("今日 Token", "${usageStats.todayTokens}", bgCard, border, textPrimary, textSecondary, Modifier.weight(1f))
-            KpiMiniCard("累计请求", "${usageStats.requestCount} 次", bgCard, border, textPrimary, textSecondary, Modifier.weight(1f))
-            KpiMiniCard("本地聊天记录", "$chatCount 条", bgCard, border, textPrimary, textSecondary, Modifier.weight(1f))
-        }
-        Column(
+        Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .background(bgCard.copy(alpha = 0.72f))
-                .border(1.dp, border, RoundedCornerShape(14.dp))
-                .padding(11.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .size(26.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(accent.copy(alpha = 0.16f))
+                .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                .clickable { onEdit() },
+            contentAlignment = Alignment.Center
         ) {
-            Text("后台保活与全局偏好", color = textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.ExtraBold)
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                MiniSwitchPill("前台常驻保活已开", true, bgPanel, border, textSecondary) {}
-                MiniSwitchPill("可拖动悬浮胶囊已开", true, bgPanel, border, textSecondary) {}
-                MiniSwitchPill(if (micGranted) "麦克风已授权" else "麦克风未授权", micGranted, bgPanel, border, textSecondary) {}
-            }
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                MiniSwitchPill("自动播报回复", config.autoSpeakReply, bgPanel, border, textSecondary) {
-                    onConfigChange(config.copy(autoSpeakReply = !config.autoSpeakReply))
-                }
-                MiniSwitchPill("允许控车与导航", config.carControlEnabled, bgPanel, border, textSecondary) {
-                    onConfigChange(config.copy(carControlEnabled = !config.carControlEnabled))
-                }
-                MiniSwitchPill("播报中随时打断", config.bargeInEnabled, bgPanel, border, textSecondary) {
-                    onConfigChange(config.copy(bargeInEnabled = !config.bargeInEnabled))
-                }
-                Spacer(modifier = Modifier.weight(1f))
-                Text(
-                    "清零统计",
-                    color = accent,
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.align(Alignment.CenterVertically).clickable { onResetUsage() }
-                )
-            }
+            Text("改", color = accent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+        }
+        Box(
+            modifier = Modifier
+                .size(26.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(Color(0x24EF4444))
+                .border(1.dp, Color(0xFFEF4444).copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                .clickable { onDelete() },
+            contentAlignment = Alignment.Center
+        ) {
+            Text("删", color = Color(0xFFFCA5A5), fontSize = 10.sp, fontWeight = FontWeight.Bold)
         }
     }
 }

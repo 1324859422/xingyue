@@ -564,7 +564,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun startClusterCast(displayId: Int, skin: ClusterSkin, snapshot: VehicleSnapshot): Boolean {
-        stopClusterCast()
+        stopClusterCast(userInitiated = false)
         val display = listDisplays().firstOrNull { it.displayId == displayId } ?: return false
         if (displayId == 1 || displayId == 2) {
             // V15.54 异步复位并激活 DIM，避免在主线程 sleep 260ms 造成按钮卡顿
@@ -599,7 +599,12 @@ class MainActivity : ComponentActivity() {
         getSharedPreferences("xyl_prefs", Context.MODE_PRIVATE)
             .edit()
             .putBoolean("cluster_dirty_exit", true)
+            .putBoolean("cast_active", true)
+            .putBoolean("cast_user_closed", false)
+            .putInt("cast_display_id", displayId)
+            .putString("cast_skin_id", skin.name)
             .apply()
+        com.xingyuel.cockpit.boot.CockpitKeepAliveService.startSafely(this)
         // V14.5.2 移除右上角冗余红色悬浮退出钮：#0/#3 可直接长按画面 3 秒退出，#2 仪表可在投射页内一键关闭
         ProjectionExitOverlay.dismiss(this)
         // V14.6.0 去掉星越L上过大的系统 Toast 弹框；仅在 DIM 切换异常时给出简短提示
@@ -629,7 +634,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun stopClusterCast() {
+    private fun stopClusterCast(userInitiated: Boolean = true) {
         ProjectionExitOverlay.dismiss(this)
         runCatching { clusterPresentation?.dismiss() }
         clusterPresentation = null
@@ -646,11 +651,18 @@ class MainActivity : ComponentActivity() {
         getSharedPreferences("xyl_prefs", Context.MODE_PRIVATE)
             .edit()
             .putBoolean("cluster_dirty_exit", false)
+            .apply {
+                if (userInitiated) {
+                    putBoolean("cast_active", false)
+                    putBoolean("cast_user_closed", true)
+                }
+            }
             .apply()
     }
 
     override fun onDestroy() {
-        stopClusterCast()
+        // V15.98 仅清理窗口句柄，不覆盖 cast_active 状态，方便下次启动/重启车机自动恢复投屏
+        stopClusterCast(userInitiated = false)
         historyStore.flush()
         obd2.disconnect()
         adbClient.disconnect()
@@ -6251,6 +6263,43 @@ private fun ControlScreen(
             }
         }
 
+        // V15.92 主/副驾座椅可视化建模与副驾四轴电动调节
+        DualSeatModelingSection(
+            driverHeat = snapshot.driverSeatHeat,
+            driverVent = snapshot.driverSeatVent,
+            passHeat = snapshot.passengerSeatHeat,
+            passVent = snapshot.passengerSeatVent,
+            onSetDriverHeat = { lv ->
+                onBridge.setSeatLevel(CarProperties.SEAT_HEATING, CarProperties.AREA_SEAT_DRIVER, lv)
+                onUpdate(snapshot.copy(driverSeatHeat = lv))
+            },
+            onSetDriverVent = { lv ->
+                onBridge.setSeatLevel(CarProperties.SEAT_VENTILATION, CarProperties.AREA_SEAT_DRIVER, lv)
+                onUpdate(snapshot.copy(driverSeatVent = lv))
+            },
+            onSetPassHeat = { lv ->
+                onBridge.setSeatLevel(CarProperties.SEAT_HEATING, CarProperties.AREA_SEAT_PASSENGER, lv)
+                onUpdate(snapshot.copy(passengerSeatHeat = lv))
+            },
+            onSetPassVent = { lv ->
+                onBridge.setSeatLevel(CarProperties.SEAT_VENTILATION, CarProperties.AREA_SEAT_PASSENGER, lv)
+                onUpdate(snapshot.copy(passengerSeatVent = lv))
+            },
+            onRecallDriverMemory = { idx ->
+                val ok = onBridge.setSeatMemory(CarProperties.AREA_SEAT_DRIVER, idx)
+                CockpitBannerBus.show(
+                    if (ok) "主驾座椅记忆：已切换至位置 ${idx + 1}" else "主驾座椅记忆：位置 ${idx + 1} 未响应（请确认在 P 挡）"
+                )
+            },
+            bgPanel = ui.bgPanel,
+            bgCard = ui.bgCard,
+            border = ui.border,
+            textPrimary = ui.textPrimary,
+            textSecondary = ui.textSecondary,
+            accent = ui.accent
+        )
+
+
         // 10 张精简实车控制卡片，每行 2 张，全部支持长按自由拖动互换顺序
         cardOrder.chunked(2).forEachIndexed { rowIdx, pair ->
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -6442,41 +6491,6 @@ private fun ControlScreen(
             }
         }
 
-        // V15.92 主/副驾座椅可视化建模与副驾四轴电动调节
-        DualSeatModelingSection(
-            driverHeat = snapshot.driverSeatHeat,
-            driverVent = snapshot.driverSeatVent,
-            passHeat = snapshot.passengerSeatHeat,
-            passVent = snapshot.passengerSeatVent,
-            onSetDriverHeat = { lv ->
-                onBridge.setSeatLevel(CarProperties.SEAT_HEATING, CarProperties.AREA_SEAT_DRIVER, lv)
-                onUpdate(snapshot.copy(driverSeatHeat = lv))
-            },
-            onSetDriverVent = { lv ->
-                onBridge.setSeatLevel(CarProperties.SEAT_VENTILATION, CarProperties.AREA_SEAT_DRIVER, lv)
-                onUpdate(snapshot.copy(driverSeatVent = lv))
-            },
-            onSetPassHeat = { lv ->
-                onBridge.setSeatLevel(CarProperties.SEAT_HEATING, CarProperties.AREA_SEAT_PASSENGER, lv)
-                onUpdate(snapshot.copy(passengerSeatHeat = lv))
-            },
-            onSetPassVent = { lv ->
-                onBridge.setSeatLevel(CarProperties.SEAT_VENTILATION, CarProperties.AREA_SEAT_PASSENGER, lv)
-                onUpdate(snapshot.copy(passengerSeatVent = lv))
-            },
-            onRecallDriverMemory = { idx ->
-                val ok = onBridge.setSeatMemory(CarProperties.AREA_SEAT_DRIVER, idx)
-                CockpitBannerBus.show(
-                    if (ok) "主驾座椅记忆：已切换至位置 ${idx + 1}" else "主驾座椅记忆：位置 ${idx + 1} 未响应（请确认在 P 挡）"
-                )
-            },
-            bgPanel = ui.bgPanel,
-            bgCard = ui.bgCard,
-            border = ui.border,
-            textPrimary = ui.textPrimary,
-            textSecondary = ui.textSecondary,
-            accent = ui.accent
-        )
 
         // V15.92 智能辅助三合一（红绿灯语音播报 + 方向盘转角 360 + 多功能旋钮接管）
         SmartDrivingAssistSection(

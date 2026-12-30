@@ -7,8 +7,8 @@ import com.xingyuel.cockpit.MainActivity
 import com.xingyuel.cockpit.automation.AutomationPrefs
 
 /**
- * 开机与 STR 休眠唤醒接收器（V14.8.3）：
- * 支持标准开机、快启、吉利 STR 浅休眠唤醒（com.ecarx.action.WAKEUP）及应用更新后自恢复。
+ * 开机与 STR 休眠唤醒接收器（V15.98）：
+ * 新增「投屏状态持久化恢复」：仅当上次处于投屏中且用户未主动关闭时，自动拉起保活服务与主界面恢复投屏。
  */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -25,14 +25,24 @@ class BootReceiver : BroadcastReceiver() {
         if (prefs.getBoolean("auto_wake_enabled", false) || AutomationPrefs.hasAnyActiveAutomation()) {
             AutoWakeService.start(context)
         }
+
+        val shouldRestoreCast = prefs.getBoolean("cast_active", false) &&
+            !prefs.getBoolean("cast_user_closed", false)
+        if (shouldRestoreCast) {
+            CockpitKeepAliveService.startSafely(context)
+        }
+
         val isPackageUpdated = action == Intent.ACTION_MY_PACKAGE_REPLACED
-        if (isPackageUpdated || prefs.getBoolean("auto_start", false)) {
+        if (isPackageUpdated || prefs.getBoolean("auto_start", false) || shouldRestoreCast) {
             val launch = Intent(context, MainActivity::class.java).apply {
                 addFlags(
                     Intent.FLAG_ACTIVITY_NEW_TASK or
                         Intent.FLAG_ACTIVITY_CLEAR_TOP or
                         Intent.FLAG_ACTIVITY_SINGLE_TOP
                 )
+                if (shouldRestoreCast) {
+                    putExtra("restore_cast_from_boot", true)
+                }
             }
             runCatching { context.startActivity(launch) }
         }
