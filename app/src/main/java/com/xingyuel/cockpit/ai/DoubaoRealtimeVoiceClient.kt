@@ -7,6 +7,8 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.NoiseSuppressor
 import android.os.Handler
 import android.os.Looper
 import android.util.Base64
@@ -34,6 +36,8 @@ data class DoubaoRealtimeConfig(
     val apiKey: String = "",
     val model: String = DEFAULT_MODEL,
     val speaker: String = DEFAULT_SPEAKER,
+    val hardwareAecEnabled: Boolean = true,
+    val voiceCommPlayback: Boolean = false,
     val systemRole: String = "你是星越L车载语音助手Binz，请用自然简短、亲切的口语中文回复驾驶员。"
 ) {
     val isConfigured: Boolean
@@ -64,7 +68,9 @@ object DoubaoRealtimeConfigStore {
             model = p.getString("model", DoubaoRealtimeConfig.DEFAULT_MODEL)
                 ?.takeIf { it.isNotBlank() } ?: DoubaoRealtimeConfig.DEFAULT_MODEL,
             speaker = p.getString("speaker", DoubaoRealtimeConfig.DEFAULT_SPEAKER)
-                ?.takeIf { it.isNotBlank() } ?: DoubaoRealtimeConfig.DEFAULT_SPEAKER
+                ?.takeIf { it.isNotBlank() } ?: DoubaoRealtimeConfig.DEFAULT_SPEAKER,
+            hardwareAecEnabled = p.getBoolean("hw_aec", true),
+            voiceCommPlayback = p.getBoolean("voice_comm_playback", false)
         )
     }
 
@@ -74,6 +80,8 @@ object DoubaoRealtimeConfigStore {
             .putString("api_key", cfg.apiKey.trim())
             .putString("model", cfg.model.trim().ifBlank { DoubaoRealtimeConfig.DEFAULT_MODEL })
             .putString("speaker", cfg.speaker.trim().ifBlank { DoubaoRealtimeConfig.DEFAULT_SPEAKER })
+            .putBoolean("hw_aec", cfg.hardwareAecEnabled)
+            .putBoolean("voice_comm_playback", cfg.voiceCommPlayback)
             .apply()
     }
 }
@@ -105,6 +113,9 @@ class DoubaoRealtimeVoiceClient(
     @Volatile private var outStream: OutputStream? = null
     @Volatile private var audioRecord: AudioRecord? = null
     @Volatile private var audioTrack: AudioTrack? = null
+    @Volatile private var echoCanceler: AcousticEchoCanceler? = null
+    @Volatile private var noiseSuppressor: NoiseSuppressor? = null
+    @Volatile private var activeCfg: DoubaoRealtimeConfig = DoubaoRealtimeConfig()
     @Volatile private var currentSessionId: String = ""
 
     private fun nextEventId(): String = "event_${eventSeq.incrementAndGet()}"
@@ -121,6 +132,7 @@ class DoubaoRealtimeVoiceClient(
         if (running.getAndSet(true)) return
         sessionReady.set(false)
         eventSeq.set(0)
+        activeCfg = cfg
         currentSessionId = UUID.randomUUID().toString()
         postState(RealtimeCallState.CONNECTING, "正在连接豆包实时语音...")
 
@@ -365,6 +377,20 @@ class DoubaoRealtimeVoiceClient(
             return
         }
         audioRecord = rec
+        if (activeCfg.hardwareAecEnabled) {
+            try {
+                if (AcousticEchoCanceler.isAvailable()) {
+                    echoCanceler = AcousticEchoCanceler.create(rec.audioSessionId)?.apply { enabled = true }
+                }
+            } catch (_: Exception) {
+            }
+            try {
+                if (NoiseSuppressor.isAvailable()) {
+                    noiseSuppressor = NoiseSuppressor.create(rec.audioSessionId)?.apply { enabled = true }
+                }
+            } catch (_: Exception) {
+            }
+        }
         val buf = ByteArray(MIC_CHUNK_BYTES)
         try {
             rec.startRecording()
@@ -396,7 +422,10 @@ class DoubaoRealtimeVoiceClient(
         val track = AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setUsage(
+                        if (activeCfg.voiceCommPlayback) AudioAttributes.USAGE_VOICE_COMMUNICATION
+                        else AudioAttributes.USAGE_MEDIA
+                    )
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build()
             )
@@ -434,6 +463,10 @@ class DoubaoRealtimeVoiceClient(
     }
 
     private fun cleanupResources() {
+        try { echoCanceler?.release() } catch (_: Exception) {}
+        echoCanceler = null
+        try { noiseSuppressor?.release() } catch (_: Exception) {}
+        noiseSuppressor = null
         try { audioRecord?.stop() } catch (_: Exception) {}
         try { audioRecord?.release() } catch (_: Exception) {}
         audioRecord = null

@@ -156,7 +156,29 @@ fun AiAssistantScreen(
     var isListening by remember { mutableStateOf(false) }
     var isSpeaking by remember { mutableStateOf(false) }
     var continuousActive by remember { mutableStateOf(false) }
-    // V15.77 豆包端到端实时语音通话（WebSocket 全双工音频流，支持旧版 AppID+Token / 新版 API Key）
+    var consecutiveSilenceCount by remember { mutableIntStateOf(0) }
+    var voiceStatusHint by remember { mutableStateOf("待机中") }
+    var micGranted by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+    val speechAvailable = remember(context) {
+        runCatching { SpeechRecognizer.isRecognitionAvailable(context) }.getOrDefault(false)
+    }
+
+    var messages by remember {
+        mutableStateOf(
+            listOf(
+                AiChatMessage(
+                    id = 1L,
+                    isUser = false,
+                    content = "你好！我是 Binz AI 副驾助手。点上方「⚙ 设置」可管理多组密钥与模型、查看 Token 额度或开关 AEC 回声消除与连续对话。"
+                )
+            )
+        )
+    }
+    // V15.77 豆包端到端实时语音通话（WebSocket 全双工音频流，官方 JSON Duplex 协议）
     var rtConfig by remember { mutableStateOf(DoubaoRealtimeConfigStore.load(context)) }
     var rtCallState by remember { mutableStateOf(RealtimeCallState.IDLE) }
     val rtClient = remember {
@@ -190,28 +212,6 @@ fun AiAssistantScreen(
     }
     DisposableEffect(Unit) {
         onDispose { rtClient.stop() }
-    }
-    var consecutiveSilenceCount by remember { mutableIntStateOf(0) }
-    var voiceStatusHint by remember { mutableStateOf("待机中") }
-    var micGranted by remember {
-        mutableStateOf(
-            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        )
-    }
-    val speechAvailable = remember(context) {
-        runCatching { SpeechRecognizer.isRecognitionAvailable(context) }.getOrDefault(false)
-    }
-
-    var messages by remember {
-        mutableStateOf(
-            listOf(
-                AiChatMessage(
-                    id = 1L,
-                    isUser = false,
-                    content = "你好！我是 Binz AI 副驾助手。点上方「⚙ 设置」可管理多组密钥与模型、查看 Token 额度或开关 AEC 回声消除与连续对话。"
-                )
-            )
-        )
     }
     val listState = rememberLazyListState()
     var recognizerRef by remember { mutableStateOf<SpeechRecognizer?>(null) }
@@ -1685,7 +1685,7 @@ fun AiAssistantScreen(
                             }
                         }
 
-                        else -> {
+                        2 -> {
                             // 功能与按键
                             Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 AiStatusPill(label = if (micGranted) "麦克风已授权" else "点此授权麦克风", ok = micGranted, onClick = if (!micGranted) { { micPermLauncher.launch(Manifest.permission.RECORD_AUDIO) } } else null)
@@ -1904,8 +1904,9 @@ fun AiAssistantScreen(
                                 )
                             }
                         }
-                    } else {
-                        // V15.78 豆包端到端实时语音设置（官方 JSON Duplex 协议：X-Api-Key + wss://.../api/v3/duplex/realtime/dialogue）
+
+                        else -> {
+                            // V15.78 豆包端到端实时语音设置（官方 JSON Duplex 协议：X-Api-Key + wss://.../api/v3/duplex/realtime/dialogue）
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("豆包实时语音大模型（官方 JSON Duplex 全双工）", color = textPrimary, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
                             Text("已按官方接入文档升级为 JSON Duplex 协议（X-Api-Key 鉴权，16kHz 上行 / 24kHz 下行，支持随时开口打断）。凭证仅保存在本地。", color = textSecondary, fontSize = 10.sp)
@@ -1954,6 +1955,60 @@ fun AiAssistantScreen(
                                     RtField("WebSocket 地址", rtConfig.wsUrl, DoubaoRealtimeConfig.DEFAULT_WS_URL) { rtConfig = rtConfig.copy(wsUrl = it) }
                                 }
                             }
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(34.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (rtConfig.hardwareAecEnabled) Color(0xFF16A34A).copy(alpha = 0.14f) else bgCard)
+                                        .border(1.dp, if (rtConfig.hardwareAecEnabled) Color(0xFF16A34A) else border, RoundedCornerShape(10.dp))
+                                        .bubbleClickable {
+                                            val updated = rtConfig.copy(hardwareAecEnabled = !rtConfig.hardwareAecEnabled)
+                                            rtConfig = updated
+                                            DoubaoRealtimeConfigStore.save(context, updated)
+                                            CockpitBannerBus.show(
+                                                if (updated.hardwareAecEnabled) "已开启硬件回声消除 + 降噪（重连通话生效）"
+                                                else "已关闭硬件回声消除 + 降噪（重连通话生效）",
+                                                CockpitBannerTone.INFO
+                                            )
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        if (rtConfig.hardwareAecEnabled) "✓ 硬件回声消除+降噪：开" else "硬件回声消除+降噪：关",
+                                        color = if (rtConfig.hardwareAecEnabled) Color(0xFF16A34A) else textSecondary,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(34.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (rtConfig.voiceCommPlayback) accent.copy(alpha = 0.14f) else bgCard)
+                                        .border(1.dp, if (rtConfig.voiceCommPlayback) accent else border, RoundedCornerShape(10.dp))
+                                        .bubbleClickable {
+                                            val updated = rtConfig.copy(voiceCommPlayback = !rtConfig.voiceCommPlayback)
+                                            rtConfig = updated
+                                            DoubaoRealtimeConfigStore.save(context, updated)
+                                            CockpitBannerBus.show(
+                                                if (updated.voiceCommPlayback) "喇叭已切换为「通话防回声模式」（重连通话生效）"
+                                                else "喇叭已切换为「媒体外放模式」（响度更足）",
+                                                CockpitBannerTone.INFO
+                                            )
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        if (rtConfig.voiceCommPlayback) "🔊 喇叭：通话防回声" else "🔊 喇叭：媒体外放",
+                                        color = if (rtConfig.voiceCommPlayback) accent else textPrimary,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                                 Box(
                                     modifier = Modifier
@@ -1973,6 +2028,7 @@ fun AiAssistantScreen(
                 }
             }
                     }
+                }
         }
 
     }
