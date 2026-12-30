@@ -755,7 +755,7 @@ object DoubaoRealtimeCallManager {
 
     fun start(cfg: DoubaoRealtimeConfig, context: Context? = null): Boolean {
         if (context != null) appContextRef = context.applicationContext
-        if (!cfg.isReady) return false
+        if (!cfg.isConfigured) return false
         client.start(cfg, context)
         return true
     }

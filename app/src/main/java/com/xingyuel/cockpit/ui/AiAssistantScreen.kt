@@ -151,6 +151,7 @@ fun AiAssistantScreen(
 
     // 折叠面板控制：有 API Key 时默认收起保持全屏聊天清爽；未填 Key 时默认展开方便首次配置
     var settingsExpanded by remember { mutableStateOf(config.apiKey.isBlank()) }
+    var signupGuideTarget by remember { mutableStateOf<AiSignupTarget?>(null) }
     var settingsTab by remember { mutableIntStateOf(0) } // 0=密钥与模型, 1=Token额度, 2=功能与按键
 
     var inputText by remember { mutableStateOf("") }
@@ -217,9 +218,6 @@ fun AiAssistantScreen(
             }
         )
         // 切换其他标签页时不挂断实时通话，仅解绑界面气泡回调
-        AiVoiceSessionManager.globalStopContinuousCallback = {
-            endContinuousSession("已关闭连续对话")
-        }
         onDispose {
             DoubaoRealtimeCallManager.unbindUiCallbacks()
         }
@@ -268,6 +266,12 @@ fun AiAssistantScreen(
         voiceStatusHint = reason
     }
 
+    SideEffect {
+        AiVoiceSessionManager.globalStopContinuousCallback = {
+            endContinuousSession("已关闭连续对话")
+        }
+    }
+
     lateinit var startVoiceInputNow: () -> Unit
     lateinit var requestMicPermission: () -> Unit
 
@@ -287,7 +291,7 @@ fun AiAssistantScreen(
                     AiChatMessage(id = System.currentTimeMillis() + 1L, isUser = false, content = "还没有配置豆包实时语音 API Key，已为你打开配置页。")
                 )
             } else if (!micGranted) {
-                micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                requestMicPermission()
             } else {
                 val ok = DoubaoRealtimeCallManager.start(rtConfig, context)
                 if (ok) {
@@ -1247,6 +1251,18 @@ fun AiAssistantScreen(
     }
 
         // V15.74 悬浮配置切换条：只显示已保存的模型配置（不再混入全部未保存的内置预设）
+        val curGuide = signupGuideTarget
+        if (curGuide != null) {
+            AiSignupGuideOverlay(
+                target = curGuide,
+                bgPanel = bgPanel,
+                border = border,
+                textPrimary = textPrimary,
+                textSecondary = textSecondary,
+                accent = accent,
+                onDismiss = { signupGuideTarget = null }
+            )
+        }
         if (showModelPopup) {
             Row(
                 modifier = Modifier
@@ -1424,6 +1440,23 @@ fun AiAssistantScreen(
                                             fontWeight = FontWeight.Bold
                                         )
                                     }
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(accentSoft)
+                                        .border(1.dp, accent.copy(alpha = 0.5f), RoundedCornerShape(999.dp))
+                                        .bubbleClickable {
+                                            signupGuideTarget = when (config.provider) {
+                                                AiProvider.DOUBAO -> AiSignupTarget.DOUBAO
+                                                AiProvider.DEEPSEEK -> AiSignupTarget.DEEPSEEK
+                                                AiProvider.QWEN -> AiSignupTarget.QWEN
+                                                AiProvider.CUSTOM -> AiSignupTarget.CUSTOM
+                                            }
+                                        }
+                                        .padding(horizontal = 9.dp, vertical = 4.dp)
+                                ) {
+                                    Text("去申请", color = accent, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false)
                                 }
                             }
 
@@ -1867,7 +1900,8 @@ fun AiAssistantScreen(
                                         fontWeight = FontWeight.Bold
                                     )
                                     Text(
-                                        if (asrConfig.isReady) "● 已启用" else "○ 待填 Key",
+                                        if (asrConfig.isReady) "● 已启用" else "○ 待填 Key · 点此申请",
+                                        modifier = Modifier.clickable { signupGuideTarget = AiSignupTarget.SILICONFLOW_ASR },
                                         color = if (asrConfig.isReady) Color(0xFF16A34A) else Color(0xFFD97706),
                                         fontSize = 9.5.sp,
                                         fontWeight = FontWeight.Bold

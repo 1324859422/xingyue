@@ -272,6 +272,7 @@ class MainActivity : ComponentActivity() {
         profileStore = TripAndProfileStore(this)
         SteeringWheelKeyBridge.init(this)
         com.xingyuel.cockpit.sound.UiClickSoundEngine.init(this)
+        com.xingyuel.cockpit.boot.CockpitKeepAliveService.startSafely(this)
 
         val prefs = getSharedPreferences("xyl_prefs", Context.MODE_PRIVATE)
         // V15.41.0 启动与版本更新防黑屏自检：覆盖安装更新或上次异常退出时，强制向 DIM 发送 0 恢复原厂仪表
@@ -769,57 +770,7 @@ private fun CockpitApp(
     val globalContActive by AiVoiceSessionManager.continuousModeActive.collectAsState()
     var floatCapsuleX by remember { mutableFloatStateOf(0f) }
     var floatCapsuleY by remember { mutableFloatStateOf(0f) }
-    DisposableEffect(context) {
-        AiVoiceSessionManager.ensureLoaded(context)
-        AiVoiceSessionManager.globalCommandHandler = { intent ->
-            when (intent) {
-                is AiVoiceSessionManager.GlobalVoiceIntent.OpenRealtimeCall -> {
-                    val rtCfg = DoubaoRealtimeConfigStore.load(context)
-                    if (rtCfg.isConfigured) {
-                        val ok = DoubaoRealtimeCallManager.start(rtCfg, context)
-                        if (ok) AiVoiceSessionManager.stopContinuousFromOverlay()
-                        ok
-                    } else {
-                        activeTab = CockpitTab.AI_ASSISTANT
-                        false
-                    }
-                }
-                is AiVoiceSessionManager.GlobalVoiceIntent.HangupRealtimeCall -> {
-                    DoubaoRealtimeCallManager.stop()
-                    true
-                }
-                is AiVoiceSessionManager.GlobalVoiceIntent.SwitchToContinuous -> {
-                    DoubaoRealtimeCallManager.stop()
-                    activeTab = CockpitTab.AI_ASSISTANT
-                    true
-                }
-                is AiVoiceSessionManager.GlobalVoiceIntent.StopContinuous -> {
-                    AiVoiceSessionManager.stopContinuousFromOverlay()
-                    true
-                }
-                is AiVoiceSessionManager.GlobalVoiceIntent.OpenTab -> {
-                    val target = when (intent.tabKey) {
-                        "OVERVIEW" -> CockpitTab.OVERVIEW
-                        "MONITOR" -> CockpitTab.MONITOR
-                        "CLUSTER_CAST" -> CockpitTab.CLUSTER_CAST
-                        "WALLPAPER" -> CockpitTab.WALLPAPER
-                        "CONTROL" -> CockpitTab.CONTROL
-                        "SOUND" -> CockpitTab.SOUND
-                        "AI_ASSISTANT" -> CockpitTab.AI_ASSISTANT
-                        "PROFILE" -> CockpitTab.PROFILE
-                        "ADB" -> CockpitTab.ADB
-                        "SETTINGS" -> CockpitTab.SETTINGS
-                        else -> null
-                    }
-                    if (target != null) {
-                        activeTab = target
-                        true
-                    } else false
-                }
-            }
-        }
-        onDispose { }
-    }
+
     var permTick by remember { mutableStateOf(0) }
     var sensorProbeText by remember { mutableStateOf<String?>(null) }
     var unifiedProbeReport by remember { mutableStateOf<UnifiedProbeReport?>(null) }
@@ -1006,6 +957,57 @@ private fun CockpitApp(
     var wheelVersion by remember { mutableStateOf(SteeringWheelKeyBridge.versionCounter) }
 
     var activeTab by remember { mutableStateOf(CockpitTab.HOME) }
+    DisposableEffect(context) {
+        AiVoiceSessionManager.ensureLoaded(context)
+        AiVoiceSessionManager.globalCommandHandler = { intent ->
+            when (intent) {
+                is AiVoiceSessionManager.GlobalVoiceIntent.OpenRealtimeCall -> {
+                    val rtCfg = DoubaoRealtimeConfigStore.load(context)
+                    if (rtCfg.isConfigured) {
+                        val ok = DoubaoRealtimeCallManager.start(rtCfg, context)
+                        if (ok) AiVoiceSessionManager.stopContinuousFromOverlay()
+                        ok
+                    } else {
+                        activeTab = CockpitTab.AI_ASSISTANT
+                        false
+                    }
+                }
+                is AiVoiceSessionManager.GlobalVoiceIntent.HangupRealtimeCall -> {
+                    DoubaoRealtimeCallManager.stop()
+                    true
+                }
+                is AiVoiceSessionManager.GlobalVoiceIntent.SwitchToContinuous -> {
+                    DoubaoRealtimeCallManager.stop()
+                    activeTab = CockpitTab.AI_ASSISTANT
+                    true
+                }
+                is AiVoiceSessionManager.GlobalVoiceIntent.StopContinuous -> {
+                    AiVoiceSessionManager.stopContinuousFromOverlay()
+                    true
+                }
+                is AiVoiceSessionManager.GlobalVoiceIntent.OpenTab -> {
+                    val target = when (intent.tabKey) {
+                        "OVERVIEW" -> CockpitTab.HOME
+                        "MONITOR" -> CockpitTab.OVERVIEW
+                        "CLUSTER_CAST" -> CockpitTab.CLUSTER
+                        "WALLPAPER" -> CockpitTab.WALLPAPER
+                        "CONTROL" -> CockpitTab.CONTROL
+                        "SOUND" -> CockpitTab.SOUND
+                        "AI_ASSISTANT" -> CockpitTab.AI_ASSISTANT
+                        "PROFILE" -> CockpitTab.PROFILE
+                        "ADB" -> CockpitTab.ADB
+                        "SETTINGS" -> CockpitTab.TOOLS
+                        else -> null
+                    }
+                    if (target != null) {
+                        activeTab = target
+                        true
+                    } else false
+                }
+            }
+        }
+        onDispose { }
+    }
     var skins by remember { mutableStateOf(ClusterSkinCatalog.loadAllSkins(context)) }
     var activeSkin by remember {
         val savedId = prefs.getString("active_skin_id", null)
