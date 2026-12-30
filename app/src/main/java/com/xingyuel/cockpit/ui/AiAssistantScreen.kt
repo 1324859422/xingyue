@@ -55,6 +55,10 @@ import com.xingyuel.cockpit.ai.AiSavedProfile
 import com.xingyuel.cockpit.ai.AiUsageStore
 import com.xingyuel.cockpit.ai.CarApiKnowledgeStore
 import com.xingyuel.cockpit.ai.CloudAsrClient
+import com.xingyuel.cockpit.ai.DoubaoRealtimeConfig
+import com.xingyuel.cockpit.ai.DoubaoRealtimeConfigStore
+import com.xingyuel.cockpit.ai.DoubaoRealtimeVoiceClient
+import com.xingyuel.cockpit.ai.RealtimeCallState
 import com.xingyuel.cockpit.ai.CloudAsrConfig
 import com.xingyuel.cockpit.ai.CloudAsrConfigStore
 import com.xingyuel.cockpit.ai.MicVadRecorder
@@ -152,6 +156,41 @@ fun AiAssistantScreen(
     var isListening by remember { mutableStateOf(false) }
     var isSpeaking by remember { mutableStateOf(false) }
     var continuousActive by remember { mutableStateOf(false) }
+    // V15.77 豆包端到端实时语音通话（WebSocket 全双工音频流，支持旧版 AppID+Token / 新版 API Key）
+    var rtConfig by remember { mutableStateOf(DoubaoRealtimeConfigStore.load(context)) }
+    var rtCallState by remember { mutableStateOf(RealtimeCallState.IDLE) }
+    val rtClient = remember {
+        DoubaoRealtimeVoiceClient(
+            onStateChange = { state, hint ->
+                rtCallState = state
+                voiceStatusHint = hint
+            },
+            onUserTranscript = { txt ->
+                if (txt.isNotBlank()) {
+                    messages = messages + AiChatMessage(
+                        id = System.currentTimeMillis(),
+                        isUser = true,
+                        content = txt
+                    )
+                }
+            },
+            onAssistantText = { txt ->
+                if (txt.isNotBlank()) {
+                    messages = messages + AiChatMessage(
+                        id = System.currentTimeMillis() + 1L,
+                        isUser = false,
+                        content = txt
+                    )
+                }
+            },
+            onError = { err ->
+                CockpitBannerBus.show(err, CockpitBannerTone.ERROR)
+            }
+        )
+    }
+    DisposableEffect(Unit) {
+        onDispose { rtClient.stop() }
+    }
     var consecutiveSilenceCount by remember { mutableIntStateOf(0) }
     var voiceStatusHint by remember { mutableStateOf("待机中") }
     var micGranted by remember {
@@ -750,6 +789,42 @@ fun AiAssistantScreen(
                 )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                // V15.77 豆包端到端实时语音通话按钮
+                val rtActive = rtCallState == RealtimeCallState.CONNECTING || rtCallState == RealtimeCallState.ACTIVE
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(if (rtActive) Color(0xFF16A34A) else accentSoft)
+                        .border(1.dp, if (rtActive) Color(0xFF16A34A) else accent.copy(alpha = 0.55f), RoundedCornerShape(999.dp))
+                        .bubbleClickable {
+                            if (rtActive) {
+                                rtClient.stop()
+                            } else if (!micGranted) {
+                                micPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            } else if (!rtConfig.isConfigured) {
+                                settingsTab = 3
+                                settingsExpanded = true
+                                CockpitBannerBus.show("请先填写豆包实时语音 API Key（官方 Duplex 协议）", CockpitBannerTone.INFO)
+                            } else {
+                                endContinuousSession("正在切换实时通话...")
+                                rtClient.start(rtConfig)
+                            }
+                        }
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        when (rtCallState) {
+                            RealtimeCallState.CONNECTING -> "连接中..."
+                            RealtimeCallState.ACTIVE -> "● 挂断通话"
+                            else -> "📞 实时通话"
+                        },
+                        color = if (rtActive) Color.White else accent,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
                 // V15.76 顶栏一键静音/自动播报切换（不用钻进设置里找）
                 Box(
                     modifier = Modifier
@@ -801,7 +876,7 @@ fun AiAssistantScreen(
                         .clip(RoundedCornerShape(999.dp))
                         .background(bgCard)
                         .border(1.dp, border, RoundedCornerShape(999.dp))
-                        .bubbleClickable { endContinuousSession("已静音待机") }
+                        .bubbleClickable { rtClient.stop(); endContinuousSession("已静音待机") }
                         .padding(horizontal = 9.dp, vertical = 4.dp)
                 ) {
                     Text("停止", color = textSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
@@ -1169,7 +1244,7 @@ fun AiAssistantScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("密钥与模型", "Token 额度", "功能与按键").forEachIndexed { idx, label ->
+                        listOf("密钥与模型", "Token 额度", "功能与按键", "实时语音").forEachIndexed { idx, label ->
                             val sel = settingsTab == idx
                             Box(
                                 modifier = Modifier
@@ -1827,6 +1902,71 @@ fun AiAssistantScreen(
                                         inner()
                                     }
                                 )
+                            }
+                        }
+                    } else {
+                        // V15.78 豆包端到端实时语音设置（官方 JSON Duplex 协议：X-Api-Key + wss://.../api/v3/duplex/realtime/dialogue）
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("豆包实时语音大模型（官方 JSON Duplex 全双工）", color = textPrimary, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                            Text("已按官方接入文档升级为 JSON Duplex 协议（X-Api-Key 鉴权，16kHz 上行 / 24kHz 下行，支持随时开口打断）。凭证仅保存在本地。", color = textSecondary, fontSize = 10.sp)
+                            @Composable
+                            fun RtField(label: String, value: String, hint: String, onChange: (String) -> Unit) {
+                                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Text(label, color = textSecondary, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(36.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(bgCard)
+                                            .border(1.dp, border, RoundedCornerShape(10.dp))
+                                            .padding(horizontal = 10.dp),
+                                        contentAlignment = Alignment.CenterStart
+                                    ) {
+                                        BasicTextField(
+                                            value = value,
+                                            onValueChange = onChange,
+                                            singleLine = true,
+                                            textStyle = TextStyle(color = textPrimary, fontSize = 11.sp),
+                                            cursorBrush = SolidColor(accent),
+                                            modifier = Modifier.fillMaxWidth(),
+                                            decorationBox = { inner ->
+                                                if (value.isEmpty()) Text(hint, color = textSecondary.copy(alpha = 0.6f), fontSize = 10.5.sp)
+                                                inner()
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Box(Modifier.weight(1.4f)) {
+                                    RtField("API Key（X-Api-Key）", rtConfig.apiKey, "填写火山语音实时对话 API Key") { rtConfig = rtConfig.copy(apiKey = it) }
+                                }
+                                Box(Modifier.weight(0.6f)) {
+                                    RtField("Model", rtConfig.model, "默认 1.2.6.1") { rtConfig = rtConfig.copy(model = it) }
+                                }
+                            }
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Box(Modifier.weight(1f)) {
+                                    RtField("音色 Speaker", rtConfig.speaker, "默认 zh_female_xiaohe_jupiter_bigtts") { rtConfig = rtConfig.copy(speaker = it) }
+                                }
+                                Box(Modifier.weight(1f)) {
+                                    RtField("WebSocket 地址", rtConfig.wsUrl, DoubaoRealtimeConfig.DEFAULT_WS_URL) { rtConfig = rtConfig.copy(wsUrl = it) }
+                                }
+                            }
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(Color(0xFF16A34A))
+                                        .bubbleClickable {
+                                            DoubaoRealtimeConfigStore.save(context, rtConfig)
+                                            CockpitBannerBus.show("已保存豆包 Duplex 实时语音配置，点顶栏「📞 实时通话」即可开聊")
+                                        }
+                                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                                ) {
+                                    Text("保存实时语音配置", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
+                                }
                             }
                         }
                     }
