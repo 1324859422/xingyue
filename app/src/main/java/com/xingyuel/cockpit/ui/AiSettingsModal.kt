@@ -12,6 +12,11 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.net.HttpURLConnection
+import java.net.URL
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -235,6 +240,11 @@ private fun ModelSettingsTabContent(
     var nameDraft by remember { mutableStateOf("") }
     var showAdvUrl by remember(config.providerId) { mutableStateOf(config.provider == AiProvider.CUSTOM) }
     var savedToast by remember { mutableStateOf(false) }
+    var editingProfileId by remember { mutableStateOf<String?>(null) }
+    var testBusy by remember { mutableStateOf(false) }
+    var testResultOk by remember { mutableStateOf<Boolean?>(null) }
+    var testResultText by remember { mutableStateOf("") }
+    val testScope = rememberCoroutineScope()
 
     val leftProfilesCard: @Composable (Modifier) -> Unit = { mod ->
         Column(
@@ -251,7 +261,7 @@ private fun ModelSettingsTabContent(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text("已存配置（点选切换）", color = textSecondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                Text("点 改/删 管理", color = accent.copy(alpha = 0.85f), fontSize = 9.5.sp)
+                Text("删除需二次确认", color = accent.copy(alpha = 0.85f), fontSize = 9.5.sp)
             }
             if (savedProfiles.isEmpty()) {
                 Text(
@@ -273,9 +283,11 @@ private fun ModelSettingsTabContent(
                         onSelect = { onApplyProfile(prof) },
                         onEdit = {
                             onApplyProfile(prof)
+                            editingProfileId = prof.id
                             nameDraft = prof.name
                             keyDraft = ""
                             savedToast = false
+                            testResultText = ""
                         },
                         onDelete = { onDeleteProfile(prof.id) }
                     )
@@ -463,12 +475,34 @@ private fun ModelSettingsTabContent(
                 }
             }
 
-            // 底部保存并启用（保存后立刻清空密钥输入框）
+            // 密钥连通性测试结果条
+            if (testResultText.isNotEmpty()) {
+                val okCol = when (testResultOk) {
+                    true -> Color(0xFF22C55E)
+                    false -> Color(0xFFEF4444)
+                    null -> accent
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(okCol.copy(alpha = 0.14f))
+                        .border(1.dp, okCol.copy(alpha = 0.45f), RoundedCornerShape(9.dp))
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(testResultText, color = okCol, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    Text("×", color = okCol, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.clickable { testResultText = "" }.padding(start = 8.dp))
+                }
+            }
+
+            // 底部保存并启用 + 测试连接（保存后立刻清空密钥输入框）
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 CompactInputBox(
                     value = nameDraft,
                     onValueChange = { nameDraft = it },
-                    placeholder = "给配置起名（如：豆包主力）",
+                    placeholder = if (editingProfileId != null) "修改配置名称..." else "给配置起名（如：豆包主力）",
                     bgPanel = bgPanel,
                     border = border,
                     textPrimary = textPrimary,
@@ -480,6 +514,36 @@ private fun ModelSettingsTabContent(
                     modifier = Modifier
                         .height(36.dp)
                         .clip(RoundedCornerShape(10.dp))
+                        .background(accent.copy(alpha = 0.18f))
+                        .border(1.dp, accent.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
+                        .clickable(enabled = !testBusy) {
+                            val testKey = keyDraft.trim().ifEmpty { config.apiKey.trim() }
+                            val ep = config.resolvedEndpoint().trim()
+                            val modelName = config.model.trim()
+                            if (testKey.isEmpty()) {
+                                testResultOk = false
+                                testResultText = "● 请先粘贴 API Key 再测试连接"
+                                return@clickable
+                            }
+                            testBusy = true
+                            testResultOk = null
+                            testResultText = "● 正在验证密钥与模型连通性..."
+                            testScope.launch {
+                                val (ok, msg) = testAiEndpointConnection(ep, testKey, modelName)
+                                testBusy = false
+                                testResultOk = ok
+                                testResultText = msg
+                            }
+                        }
+                        .padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(if (testBusy) "测试中..." else "测试连接", color = accent, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false)
+                }
+                Box(
+                    modifier = Modifier
+                        .height(36.dp)
+                        .clip(RoundedCornerShape(10.dp))
                         .background(Color(0xFF16A34A))
                         .clickable {
                             val finalKey = keyDraft.trim().ifEmpty { config.apiKey }
@@ -487,14 +551,15 @@ private fun ModelSettingsTabContent(
                             onConfigChange(updatedCfg)
                             val label = nameDraft.trim().ifEmpty { "${config.provider.label}·${config.model.take(12)}" }
                             onSaveProfile(label, updatedCfg)
+                            editingProfileId = null
                             keyDraft = ""
                             nameDraft = ""
                             savedToast = true
                         }
-                        .padding(horizontal = 16.dp),
+                        .padding(horizontal = 14.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("保存并启用", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false)
+                    Text(if (editingProfileId != null) "更新并启用" else "保存并启用", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false)
                 }
             }
         }
@@ -526,23 +591,24 @@ private fun SwipeableProfileItem(
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
-    Row(
+    var confirmDelete by remember(profile.id) { mutableStateOf(false) }
+
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .background(if (isActive) Color(0xFF10304F) else bgPanel)
-            .border(1.dp, if (isActive) accent else border, RoundedCornerShape(12.dp))
-            .clickable { onSelect() }
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically
+            .border(1.dp, if (confirmDelete) Color(0xFFEF4444) else if (isActive) accent else border, RoundedCornerShape(12.dp))
+            .clickable { if (!confirmDelete) onSelect() }
+            .padding(horizontal = 10.dp, vertical = 9.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp)
     ) {
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     profile.name,
                     color = if (isActive) Color.White else textPrimary,
-                    fontSize = 11.5.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -568,30 +634,97 @@ private fun SwipeableProfileItem(
                 overflow = TextOverflow.Ellipsis
             )
         }
-        Box(
-            modifier = Modifier
-                .size(26.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .background(accent.copy(alpha = 0.16f))
-                .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
-                .clickable { onEdit() },
-            contentAlignment = Alignment.Center
-        ) {
-            Text("改", color = accent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-        }
-        Box(
-            modifier = Modifier
-                .size(26.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .background(Color(0x24EF4444))
-                .border(1.dp, Color(0xFFEF4444).copy(alpha = 0.45f), RoundedCornerShape(8.dp))
-                .clickable { onDelete() },
-            contentAlignment = Alignment.Center
-        ) {
-            Text("删", color = Color(0xFFFCA5A5), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+
+        // 操作栏：常规显示舒展大号「修改 / 删除」；点删除后变为二次确认「确认删除 / 取消」
+        if (confirmDelete) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("确定删除？", color = Color(0xFFFCA5A5), fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Box(
+                    modifier = Modifier
+                        .height(28.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xFFDC2626))
+                        .clickable {
+                            confirmDelete = false
+                            onDelete()
+                        }
+                        .padding(horizontal = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("确认删除", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+                }
+                Box(
+                    modifier = Modifier
+                        .height(28.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color.White.copy(alpha = 0.08f))
+                        .border(1.dp, border, RoundedCornerShape(8.dp))
+                        .clickable { confirmDelete = false }
+                        .padding(horizontal = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("取消", color = textSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                }
+            }
+        } else {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(28.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(accent.copy(alpha = 0.16f))
+                        .border(1.dp, accent.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                        .clickable { onEdit() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("修改配置", color = accent, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(28.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0x20EF4444))
+                        .border(1.dp, Color(0xFFEF4444).copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                        .clickable { confirmDelete = true },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text("删除", color = Color(0xFFFCA5A5), fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                }
+            }
         }
     }
 }
+
+private suspend fun testAiEndpointConnection(endpoint: String, apiKey: String, model: String): Pair<Boolean, String> =
+    withContext(Dispatchers.IO) {
+        val start = System.currentTimeMillis()
+        runCatching {
+            val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 7000
+                readTimeout = 9000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("Authorization", "Bearer $apiKey")
+            }
+            val safeModel = model.replace("\"", "")
+            val payload = """{"model":"$safeModel","messages":[{"role":"user","content":"hi"}],"max_tokens":1}"""
+            conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            val ms = System.currentTimeMillis() - start
+            conn.disconnect()
+            when {
+                code in 200..299 -> true to "● 连接成功（HTTP $code · ${ms}ms），可放心保存"
+                code == 401 || code == 403 -> false to "● 密钥无效或无权限（HTTP $code），请检查 API Key"
+                code == 404 -> false to "● 接口地址或模型名不存在（HTTP 404）"
+                else -> false to "● 连接异常（HTTP $code · ${ms}ms）"
+            }
+        }.getOrElse { err ->
+            false to "● 连接失败：${err.message?.take(36) ?: "网络超时"}"
+        }
+    }
 
 @Composable
 private fun VoiceAndCallTabContent(
