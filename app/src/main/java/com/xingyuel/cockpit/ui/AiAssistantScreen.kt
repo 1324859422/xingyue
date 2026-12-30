@@ -1348,7 +1348,7 @@ fun AiAssistantScreen(
                     usageStats = AiUsageStore.load(context, next.providerId)
                 },
                 savedProfiles = savedProfiles,
-                activeProfileId = activeProfileId,
+                activeProfileId = activeProfileId.orEmpty(),
                 onApplyProfile = { prof -> applySavedProfile(prof) },
                 onSaveProfile = { name, cfg ->
                     val (saved, all) = AiProfileStore.saveProfile(context, name, cfg)
@@ -1363,7 +1363,7 @@ fun AiAssistantScreen(
                     savedProfiles = AiProfileStore.removeProfile(context, id)
                     if (activeProfileId == id) {
                         activeProfileId = savedProfiles.firstOrNull()?.id ?: ""
-                        AiProfileStore.setActiveId(context, activeProfileId.ifEmpty { null })
+                        AiProfileStore.setActiveId(context, activeProfileId?.ifEmpty { null })
                     }
                 },
                 asrConfig = asrConfig,

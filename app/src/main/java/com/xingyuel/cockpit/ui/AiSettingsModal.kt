@@ -755,7 +755,7 @@ private fun VoiceAndCallTabContent(
             // 5 个官方一键音色卡片
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 DoubaoRealtimeConfig.OFFICIAL_VOICES.forEach { v ->
-                    val sel = rtConfig.speaker == v.speakerId
+                    val sel = rtConfig.speaker == v.id
                     Column(
                         modifier = Modifier
                             .weight(1f)
@@ -763,14 +763,14 @@ private fun VoiceAndCallTabContent(
                             .background(if (sel) Color(0x2222C55E) else bgPanel)
                             .border(1.dp, if (sel) Color(0xFF22C55E) else border, RoundedCornerShape(10.dp))
                             .clickable {
-                                val next = rtConfig.copy(speaker = v.speakerId)
+                                val next = rtConfig.copy(speaker = v.id)
                                 onRtConfigChange(next)
                                 DoubaoRealtimeConfigStore.save(context, next)
                             }
                             .padding(vertical = 7.dp, horizontal = 4.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Text(v.displayName, color = if (sel) Color(0xFF86EFAC) else textPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(v.label, color = if (sel) Color(0xFF86EFAC) else textPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(v.desc, color = textSecondary, fontSize = 8.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
