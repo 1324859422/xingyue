@@ -103,9 +103,10 @@ object AvmSideDockController {
             setPadding(dp(8), dp(14), dp(8), dp(14))
             background = GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(Color.argb(238, 12, 18, 30), Color.argb(242, 8, 13, 22))
+                intArrayOf(Color.argb(182, 12, 18, 30), Color.argb(192, 8, 13, 22))
             ).apply {
-                setStroke(dp(1), Color.argb(90, 56, 189, 248))
+                cornerRadius = dp(16).toFloat()
+                setStroke(dp(1), Color.argb(100, 56, 189, 248))
             }
         }
 
@@ -288,18 +289,19 @@ object AvmSideDockController {
         root.addView(homeBtn)
 
         val lp = WindowManager.LayoutParams(
-            dp(146),
-            WindowManager.LayoutParams.MATCH_PARENT,
+            dp(110),
+            WindowManager.LayoutParams.WRAP_CONTENT,
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
             else
                 @Suppress("DEPRECATION")
                 WindowManager.LayoutParams.TYPE_PHONE,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.START or Gravity.TOP
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            x = dp(6)
         }
 
         val added = runCatching {

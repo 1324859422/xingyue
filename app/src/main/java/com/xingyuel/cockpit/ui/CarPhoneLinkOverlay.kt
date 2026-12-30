@@ -1,5 +1,9 @@
 package com.xingyuel.cockpit.ui
 
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -24,9 +28,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xingyuel.cockpit.link.CarPhoneLinkManager
 import com.xingyuel.cockpit.link.LinkRole
-import com.xingyuel.cockpit.link.LinkSyncFields
-import com.xingyuel.cockpit.link.LinkUiState
-import java.io.File
 import java.util.Locale
 
 @Composable
@@ -50,8 +51,21 @@ fun CarPhoneLinkOverlay(
     val st by CarPhoneLinkManager.state.collectAsState()
     var ipInput by remember(st.targetIp) { mutableStateOf(st.targetIp) }
 
+    val btPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            CarPhoneLinkManager.onBluetoothPermissionGranted(context)
+        } else {
+            CarPhoneLinkManager.refreshDevices(context)
+        }
+    }
+
     LaunchedEffect(Unit) {
         CarPhoneLinkManager.refreshDevices(context)
+        if (st.enabled) {
+            CarPhoneLinkManager.scanWifiPeers(context)
+        }
     }
 
     Box(
@@ -115,7 +129,6 @@ fun CarPhoneLinkOverlay(
                     }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    // 总开关
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
@@ -149,7 +162,7 @@ fun CarPhoneLinkOverlay(
                     st.statusHint,
                     color = textSecondary,
                     fontSize = 11.sp,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -227,14 +240,14 @@ fun CarPhoneLinkOverlay(
                         ) {
                             Text("通道尚未打开", color = textPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.Bold)
                             Text(
-                                "点击右上角「打开通道」，即可启用同一个 Wi-Fi 局域网与蓝牙双通道互连、文件互传与车况同步。",
+                                "点击右上角「打开通道」，即可自动扫描同一 Wi-Fi 下的设备，或通过蓝牙直连互传文件与车况。",
                                 color = textSecondary,
                                 fontSize = 11.5.sp
                             )
                         }
                     }
                 } else {
-                    // 2. Wi-Fi 局域网通道卡片
+                    // 2. Wi-Fi 局域网通道卡片（支持自动扫描点选 + 手动兜底）
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -253,23 +266,103 @@ fun CarPhoneLinkOverlay(
                                 Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(if (st.wifiConnected) green else if (st.wifiListening) orange else textSecondary))
                                 Text("Wi-Fi 局域网通道（优先）", color = textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
                             }
-                            Text(
-                                when {
-                                    st.wifiConnected -> "已连接"
-                                    st.wifiListening -> "监听中 :${st.httpPort}"
-                                    else -> "未就绪"
-                                },
-                                color = if (st.wifiConnected) green else if (st.wifiListening) orange else textSecondary,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
-                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    when {
+                                        st.wifiConnected -> "已连接"
+                                        st.wifiListening -> "监听中 :${st.httpPort}"
+                                        else -> "未就绪"
+                                    },
+                                    color = if (st.wifiConnected) green else if (st.wifiListening) orange else textSecondary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(accentSoft)
+                                        .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(50))
+                                        .clickable { CarPhoneLinkManager.scanWifiPeers(context) }
+                                        .padding(horizontal = 10.dp, vertical = 3.dp)
+                                ) {
+                                    Text(
+                                        if (st.wifiScanning) "扫描中..." else "扫描附近设备",
+                                        color = accent,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
                         }
+
                         Text(
                             "本机地址：${if (st.localIp.isNotBlank()) "http://${st.localIp}:${st.httpPort}" else "未获取到局域网 IP（请连同一 Wi-Fi/热点）"}",
                             color = accent,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold
                         )
+
+                        // 自动发现的局域网设备胶囊列表（免手输 IP，点一下直接连）
+                        if (st.discoveredWifiPeers.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Text("已发现同一 Wi-Fi 设备（点击直连）：", color = textSecondary, fontSize = 10.5.sp)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    st.discoveredWifiPeers.forEach { peer ->
+                                        val isTarget = st.targetIp == peer.ip
+                                        val chipBg = when {
+                                            isTarget && st.wifiConnected -> greenSoft
+                                            isTarget -> accentSoft
+                                            else -> bgCard
+                                        }
+                                        val chipColor = when {
+                                            isTarget && st.wifiConnected -> green
+                                            isTarget -> accent
+                                            else -> textPrimary
+                                        }
+                                        Row(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(50))
+                                                .background(chipBg)
+                                                .border(1.dp, chipColor.copy(alpha = 0.6f), RoundedCornerShape(50))
+                                                .clickable {
+                                                    ipInput = peer.ip
+                                                    CarPhoneLinkManager.selectWifiPeer(context, peer)
+                                                }
+                                                .padding(horizontal = 11.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(6.dp)
+                                                    .clip(CircleShape)
+                                                    .background(if (isTarget && st.wifiConnected) green else accent)
+                                            )
+                                            Text(
+                                                peer.displayLabel,
+                                                color = chipColor,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            Text(
+                                "两端都点开「打开通道」后点「扫描附近设备」即可点选直连（测局域网请暂时关闭手机 VPN）。",
+                                color = textSecondary,
+                                fontSize = 10.5.sp
+                            )
+                        }
+
+                        // 手动 IP 兜底输入
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -278,7 +371,7 @@ fun CarPhoneLinkOverlay(
                             OutlinedTextField(
                                 value = ipInput,
                                 onValueChange = { ipInput = it },
-                                placeholder = { Text("输入对端 IP，如 192.168.43.1", fontSize = 11.sp, color = textSecondary) },
+                                placeholder = { Text("或手动输入 IP，如 192.168.2.53", fontSize = 11.sp, color = textSecondary) },
                                 singleLine = true,
                                 modifier = Modifier.weight(1f),
                                 colors = OutlinedTextFieldDefaults.colors(
@@ -305,7 +398,7 @@ fun CarPhoneLinkOverlay(
                         }
                     }
 
-                    // 3. 蓝牙 SPP 通道卡片
+                    // 3. 蓝牙 SPP 通道卡片（带 Android 12–17 运行时授权按钮）
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -328,7 +421,8 @@ fun CarPhoneLinkOverlay(
                                 Text(
                                     when {
                                         st.btConnected -> "已连 ${st.btSelectedName}"
-                                        !st.btAvailable -> "蓝牙未开/缺权限"
+                                        st.btPermissionMissing -> "待授予蓝牙权限"
+                                        !st.btAvailable -> "蓝牙未开"
                                         st.btListening -> "监听待连"
                                         else -> "未连接"
                                     },
@@ -349,7 +443,34 @@ fun CarPhoneLinkOverlay(
                             }
                         }
 
-                        if (st.btPairedDevices.isEmpty()) {
+                        if (st.btPermissionMissing && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(accentSoft)
+                                    .border(1.dp, accent.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    "Android 12+ 需要「附近设备/蓝牙」权限才能读取已配对设备并开启监听",
+                                    color = textPrimary,
+                                    fontSize = 10.5.sp,
+                                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(accent)
+                                        .clickable { btPermLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT) }
+                                        .padding(horizontal = 12.dp, vertical = 5.dp)
+                                ) {
+                                    Text("授予蓝牙权限", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        } else if (st.btPairedDevices.isEmpty()) {
                             Text("未检测到已配对蓝牙设备，请先在系统蓝牙设置完成配对。", color = textSecondary, fontSize = 11.sp)
                         } else {
                             Row(
@@ -379,24 +500,26 @@ fun CarPhoneLinkOverlay(
                                 }
                             }
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (st.btConnected) danger.copy(alpha = 0.16f) else accent)
-                                    .border(1.dp, if (st.btConnected) danger.copy(alpha = 0.6f) else accent, RoundedCornerShape(10.dp))
-                                    .clickable {
-                                        if (st.btConnected) CarPhoneLinkManager.disconnectBluetooth()
-                                        else CarPhoneLinkManager.connectBluetooth()
-                                    }
-                                    .padding(horizontal = 14.dp, vertical = 6.dp)
-                            ) {
-                                Text(
-                                    if (st.btConnected) "断开蓝牙" else "连接选中设备",
-                                    color = if (st.btConnected) danger else Color.White,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
+                        if (!st.btPermissionMissing) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (st.btConnected) danger.copy(alpha = 0.16f) else accent)
+                                        .border(1.dp, if (st.btConnected) danger.copy(alpha = 0.6f) else accent, RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            if (st.btConnected) CarPhoneLinkManager.disconnectBluetooth()
+                                            else CarPhoneLinkManager.connectBluetooth()
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 6.dp)
+                                ) {
+                                    Text(
+                                        if (st.btConnected) "断开蓝牙" else "连接选中设备",
+                                        color = if (st.btConnected) danger else Color.White,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
                             }
                         }
                     }

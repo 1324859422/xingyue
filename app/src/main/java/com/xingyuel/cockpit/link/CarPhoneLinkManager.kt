@@ -1,12 +1,15 @@
 package com.xingyuel.cockpit.link
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothServerSocket
 import android.bluetooth.BluetoothSocket
 import android.content.Context
+import android.content.pm.PackageManager
 import android.net.wifi.WifiManager
+import android.os.Build
 import com.xingyuel.cockpit.car.VehicleSnapshot
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -21,8 +24,12 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.DatagramPacket
+import java.net.DatagramSocket
 import java.net.HttpURLConnection
 import java.net.Inet4Address
+import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
@@ -33,6 +40,8 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 enum class LinkRole(val id: String, val label: String) {
@@ -49,10 +58,23 @@ data class PairedBtItem(
     val address: String
 )
 
+data class DiscoveredWifiPeer(
+    val ip: String,
+    val role: String,
+    val deviceName: String,
+    val lastSeenMs: Long
+) {
+    val displayLabel: String
+        get() {
+            val tag = if (role == "car") "车机端" else "手机端"
+            return if (deviceName.isNotBlank()) "$tag · $deviceName ($ip)" else "$tag · $ip"
+        }
+}
+
 data class TransferLogItem(
     val time: String,
-    val direction: String, // "发送" / "接收"
-    val channel: String,   // "WiFi" / "蓝牙"
+    val direction: String,
+    val channel: String,
     val fileName: String,
     val sizeText: String,
     val ok: Boolean,
@@ -99,7 +121,10 @@ data class LinkUiState(
     val targetIp: String = "",
     val wifiListening: Boolean = false,
     val wifiConnected: Boolean = false,
+    val wifiScanning: Boolean = false,
+    val discoveredWifiPeers: List<DiscoveredWifiPeer> = emptyList(),
     val btAvailable: Boolean = false,
+    val btPermissionMissing: Boolean = false,
     val btListening: Boolean = false,
     val btConnected: Boolean = false,
     val btSelectedName: String = "",
@@ -125,6 +150,8 @@ data class LinkUiState(
 
 object CarPhoneLinkManager {
     const val HTTP_PORT = 8088
+    private const val UDP_DISCOVER_PORT = 8089
+    private const val UDP_MAGIC = "BINZ_LINK_HELLO:"
     private val SPP_UUID: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
     private const val PREF_NAME = "xyl_link_prefs"
     private const val MAX_BT_FILE_BYTES = 50L * 1024L * 1024L
@@ -133,8 +160,11 @@ object CarPhoneLinkManager {
     val state: StateFlow<LinkUiState> = _state.asStateFlow()
 
     private val running = AtomicBoolean(false)
+    private val btServerRunning = AtomicBoolean(false)
+    private val scanInFlight = AtomicBoolean(false)
     private var appCtx: Context? = null
     private var httpServer: ServerSocket? = null
+    private var udpSocket: DatagramSocket? = null
     private var btServer: BluetoothServerSocket? = null
     @Volatile private var btSocket: BluetoothSocket? = null
     @Volatile private var latestSnapshotProvider: (() -> VehicleSnapshot)? = null
@@ -143,6 +173,14 @@ object CarPhoneLinkManager {
     @Volatile private var lastTelemetryJsonForWeb: String = "{}"
 
     private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.CHINA)
+
+    fun hasBluetoothConnectPermission(context: Context): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            context.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+    }
 
     fun init(context: Context, snapshotProvider: () -> VehicleSnapshot) {
         appCtx = context.applicationContext
@@ -161,6 +199,7 @@ object CarPhoneLinkManager {
             power = prefs.getBoolean("sf_power", true),
             status = prefs.getBoolean("sf_status", true)
         )
+        val btPermOk = hasBluetoothConnectPermission(context)
         _state.value = _state.value.copy(
             enabled = savedEnabled,
             role = savedRole,
@@ -168,8 +207,9 @@ object CarPhoneLinkManager {
             targetIp = savedTargetIp,
             btSelectedName = savedBtName,
             btSelectedAddress = savedBtAddr,
-            btAvailable = isBluetoothEnabled(),
-            btPairedDevices = queryPairedBluetooth(),
+            btPermissionMissing = !btPermOk,
+            btAvailable = btPermOk && isBluetoothEnabled(),
+            btPairedDevices = if (btPermOk) queryPairedBluetooth() else emptyList(),
             syncFields = fields,
             statusHint = if (savedEnabled) "正在监听通道..." else "通道已关闭"
         )
@@ -188,20 +228,30 @@ object CarPhoneLinkManager {
         appCtx = context.applicationContext
         context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             .edit().putBoolean("enabled", enable).apply()
+        val btPermOk = hasBluetoothConnectPermission(context)
         _state.value = _state.value.copy(
             enabled = enable,
             localIp = resolveLocalIp(context),
-            btAvailable = isBluetoothEnabled(),
-            btPairedDevices = queryPairedBluetooth(),
-            statusHint = if (enable) "通道已开启，等待对端连接..." else "通道已关闭"
+            btPermissionMissing = !btPermOk,
+            btAvailable = btPermOk && isBluetoothEnabled(),
+            btPairedDevices = if (btPermOk) queryPairedBluetooth() else emptyList(),
+            statusHint = if (enable) "通道已开启，正在搜索附近同 Wi-Fi / 蓝牙设备..." else "通道已关闭"
         )
-        if (enable) startServices() else stopServices()
+        if (enable) {
+            startServices()
+            scanWifiPeers(context)
+        } else {
+            stopServices()
+        }
     }
 
     fun setRole(context: Context, role: LinkRole) {
         context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             .edit().putString("role", role.id).apply()
         _state.value = _state.value.copy(role = role)
+        if (_state.value.enabled) {
+            Thread { sendUdpBeacon() }.start()
+        }
     }
 
     fun setTargetIp(context: Context, ip: String) {
@@ -209,6 +259,11 @@ object CarPhoneLinkManager {
         context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             .edit().putString("target_ip", cleaned).apply()
         _state.value = _state.value.copy(targetIp = cleaned)
+    }
+
+    fun selectWifiPeer(context: Context, peer: DiscoveredWifiPeer) {
+        setTargetIp(context, peer.ip)
+        testWifiConnection()
     }
 
     fun updateSyncFields(context: Context, fields: LinkSyncFields) {
@@ -224,11 +279,21 @@ object CarPhoneLinkManager {
     }
 
     fun refreshDevices(context: Context) {
+        val btPermOk = hasBluetoothConnectPermission(context)
         _state.value = _state.value.copy(
             localIp = resolveLocalIp(context),
-            btAvailable = isBluetoothEnabled(),
-            btPairedDevices = queryPairedBluetooth()
+            btPermissionMissing = !btPermOk,
+            btAvailable = btPermOk && isBluetoothEnabled(),
+            btPairedDevices = if (btPermOk) queryPairedBluetooth() else emptyList()
         )
+        if (btPermOk && running.get() && !btServerRunning.get()) {
+            Thread({ runBtServerLoop() }, "BinzLink-BTServer").start()
+        }
+    }
+
+    fun onBluetoothPermissionGranted(context: Context) {
+        refreshDevices(context)
+        _state.value = _state.value.copy(statusHint = "蓝牙权限已授予，已刷新配对设备")
     }
 
     fun selectBtDevice(context: Context, item: PairedBtItem) {
@@ -242,15 +307,57 @@ object CarPhoneLinkManager {
         )
     }
 
+    fun scanWifiPeers(context: Context) {
+        if (!scanInFlight.compareAndSet(false, true)) return
+        val localIp = resolveLocalIp(context)
+        _state.value = _state.value.copy(
+            localIp = localIp,
+            wifiScanning = true,
+            statusHint = "正在扫描同一 Wi-Fi 下的 Binz 小助手..."
+        )
+        Thread({
+            try {
+                // 1. 先发一轮 UDP 局域网广播
+                sendUdpBeacon()
+                // 2. 并发快速探测同网段 /24 的 :8088/api/ping（即使路由器禁了广播也能扫到）
+                if (localIp.count { it == '.' } == 3) {
+                    val prefix = localIp.substringBeforeLast('.')
+                    val pool = Executors.newFixedThreadPool(24)
+                    for (host in 1..254) {
+                        val candidate = "$prefix.$host"
+                        if (candidate == localIp) continue
+                        pool.submit {
+                            val info = probePeerPing(candidate, 260)
+                            if (info != null) {
+                                recordDiscoveredPeer(info)
+                            }
+                        }
+                    }
+                    pool.shutdown()
+                    pool.awaitTermination(4500L, TimeUnit.MILLISECONDS)
+                }
+                val found = _state.value.discoveredWifiPeers.size
+                _state.value = _state.value.copy(
+                    wifiScanning = false,
+                    statusHint = if (found > 0) "已发现 $found 台局域网设备，点一下即可直连" else "未发现附近开启通道的设备（请确认同一 Wi-Fi 且关闭 VPN）"
+                )
+            } catch (_: Exception) {
+                _state.value = _state.value.copy(wifiScanning = false)
+            } finally {
+                scanInFlight.set(false)
+            }
+        }, "BinzLink-WifiScan").start()
+    }
+
     fun testWifiConnection() {
         val ip = _state.value.targetIp.trim()
         if (ip.isBlank()) {
-            _state.value = _state.value.copy(statusHint = "请先输入对端 Wi-Fi IP 地址")
+            _state.value = _state.value.copy(statusHint = "请先扫描选择设备，或输入对端 Wi-Fi IP")
             return
         }
-        _state.value = _state.value.copy(statusHint = "正在检测 Wi-Fi 通道 $ip:$HTTP_PORT ...")
+        _state.value = _state.value.copy(statusHint = "正在连接 Wi-Fi 通道 $ip:$HTTP_PORT ...")
         Thread {
-            val ok = pingWifi(ip)
+            val (ok, reason) = pingWifiWithReason(ip)
             if (ok) {
                 lastWifiOkMs = System.currentTimeMillis()
                 _state.value = _state.value.copy(
@@ -260,7 +367,7 @@ object CarPhoneLinkManager {
             } else {
                 _state.value = _state.value.copy(
                     wifiConnected = false,
-                    statusHint = "Wi-Fi 通道未响应 ($ip:$HTTP_PORT)"
+                    statusHint = "Wi-Fi 连接失败 ($ip): $reason"
                 )
             }
         }.start()
@@ -268,13 +375,21 @@ object CarPhoneLinkManager {
 
     @SuppressLint("MissingPermission")
     fun connectBluetooth() {
+        val ctx = appCtx
+        if (ctx != null && !hasBluetoothConnectPermission(ctx)) {
+            _state.value = _state.value.copy(
+                btPermissionMissing = true,
+                statusHint = "请先点击「授予蓝牙权限」"
+            )
+            return
+        }
         val addr = _state.value.btSelectedAddress
         if (addr.isBlank()) {
             _state.value = _state.value.copy(statusHint = "请先选择一个已配对蓝牙设备")
             return
         }
         if (!isBluetoothEnabled()) {
-            _state.value = _state.value.copy(statusHint = "蓝牙未开启或未授予权限")
+            _state.value = _state.value.copy(statusHint = "蓝牙未开启")
             return
         }
         _state.value = _state.value.copy(statusHint = "正在连接蓝牙 ${_state.value.btSelectedName}...")
@@ -296,13 +411,14 @@ object CarPhoneLinkManager {
             } catch (e: SecurityException) {
                 _state.value = _state.value.copy(
                     btConnected = false,
-                    statusHint = "缺少蓝牙权限，请在系统设置中授权"
+                    btPermissionMissing = true,
+                    statusHint = "缺少蓝牙权限，请点击「授予蓝牙权限」"
                 )
             } catch (e: Exception) {
                 closeBtSocket()
                 _state.value = _state.value.copy(
                     btConnected = false,
-                    statusHint = "蓝牙连接失败：${e.message ?: "请确认对端已开启通道"}"
+                    statusHint = "蓝牙连接失败（请确认对端已打开通道并授权蓝牙）：${e.message ?: ""}"
                 )
             }
         }.start()
@@ -321,7 +437,6 @@ object CarPhoneLinkManager {
         val st = _state.value
         val sizeStr = formatSize(file.length())
         Thread {
-            // 优先使用 Wi-Fi 局域网传输
             if (st.wifiConnected && st.targetIp.isNotBlank()) {
                 val ok = sendFileWifi(st.targetIp, file)
                 if (ok) {
@@ -330,7 +445,6 @@ object CarPhoneLinkManager {
                     return@Thread
                 }
             }
-            // 兜底使用蓝牙 SPP 传输
             val sock = btSocket
             if (st.btConnected && sock != null && sock.isConnected) {
                 if (file.length() > MAX_BT_FILE_BYTES) {
@@ -352,47 +466,63 @@ object CarPhoneLinkManager {
 
     private fun startServices() {
         if (!running.compareAndSet(false, true)) return
-        // 1. HTTP 局域网监听服务 (:8088)
+
+        // 1. HTTP 局域网监听服务 (:8088, 0.0.0.0, reuseAddress)
         Thread({
             try {
-                val ss = ServerSocket(HTTP_PORT)
+                val ss = ServerSocket()
+                ss.reuseAddress = true
+                ss.bind(InetSocketAddress("0.0.0.0", HTTP_PORT))
                 httpServer = ss
                 _state.value = _state.value.copy(wifiListening = true)
                 while (running.get() && !ss.isClosed) {
                     val client = ss.accept()
                     Thread { handleHttpClient(client) }.start()
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                _state.value = _state.value.copy(statusHint = "Wi-Fi 监听启动失败：${e.message}")
             } finally {
                 _state.value = _state.value.copy(wifiListening = false)
             }
         }, "BinzLink-HTTP").start()
 
-        // 2. 蓝牙 SPP 服务端监听
+        // 2. UDP 局域网自动发现监听 (:8089)
+        Thread({
+            runUdpDiscoveryListener()
+        }, "BinzLink-UDP").start()
+
+        // 3. 蓝牙 SPP 服务端监听
         Thread({
             runBtServerLoop()
         }, "BinzLink-BTServer").start()
 
-        // 3. 心跳与选择性车况定时推送线程
+        // 4. 心跳 + 广播 + 选择性车况定时推送线程
         Thread({
             var lastPingMs = 0L
+            var lastBeaconMs = 0L
             var lastPushMs = 0L
             while (running.get()) {
                 val now = System.currentTimeMillis()
                 val st = _state.value
 
-                // 判定通道在线超时（6s 无响应则标记断开）
                 val wifiAlive = (now - lastWifiOkMs) < 7000L
                 val btAlive = btSocket?.isConnected == true && (now - lastBtOkMs) < 12000L
                 if (st.wifiConnected != wifiAlive || st.btConnected != btAlive) {
                     _state.value = _state.value.copy(wifiConnected = wifiAlive, btConnected = btAlive)
                 }
 
+                // 每 3s 广播本机存在（便于另一端自动出现可选设备）
+                if (now - lastBeaconMs >= 3000L) {
+                    lastBeaconMs = now
+                    sendUdpBeacon()
+                    pruneStalePeers(now)
+                }
+
                 // 每 2.5s 自动探测 Wi-Fi & BT 心跳
                 if (now - lastPingMs >= 2500L) {
                     lastPingMs = now
                     if (st.targetIp.isNotBlank()) {
-                        if (pingWifi(st.targetIp)) {
+                        if (pingWifiWithReason(st.targetIp).first) {
                             lastWifiOkMs = System.currentTimeMillis()
                             if (!_state.value.wifiConnected) {
                                 _state.value = _state.value.copy(wifiConnected = true)
@@ -457,20 +587,125 @@ object CarPhoneLinkManager {
         running.set(false)
         runCatching { httpServer?.close() }
         httpServer = null
+        runCatching { udpSocket?.close() }
+        udpSocket = null
         runCatching { btServer?.close() }
         btServer = null
         closeBtSocket()
         _state.value = _state.value.copy(
             wifiListening = false,
             wifiConnected = false,
+            wifiScanning = false,
             btListening = false,
             btConnected = false
         )
     }
 
+    private fun runUdpDiscoveryListener() {
+        try {
+            val ds = DatagramSocket(null).apply {
+                reuseAddress = true
+                broadcast = true
+                bind(InetSocketAddress(UDP_DISCOVER_PORT))
+            }
+            udpSocket = ds
+            val buf = ByteArray(1024)
+            while (running.get() && !ds.isClosed) {
+                val pkt = DatagramPacket(buf, buf.size)
+                ds.receive(pkt)
+                val msg = String(pkt.data, 0, pkt.length, Charsets.UTF_8).trim()
+                if (!msg.startsWith(UDP_MAGIC)) continue
+                val senderIp = pkt.address?.hostAddress.orEmpty()
+                val myIp = _state.value.localIp
+                if (senderIp.isBlank() || senderIp == myIp || senderIp == "127.0.0.1") continue
+                runCatching {
+                    val j = JSONObject(msg.removePrefix(UDP_MAGIC))
+                    val peer = DiscoveredWifiPeer(
+                        ip = senderIp,
+                        role = j.optString("role", "phone"),
+                        deviceName = j.optString("name", ""),
+                        lastSeenMs = System.currentTimeMillis()
+                    )
+                    recordDiscoveredPeer(peer)
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun sendUdpBeacon() {
+        runCatching {
+            val myIp = appCtx?.let { resolveLocalIp(it) } ?: _state.value.localIp
+            if (myIp.isNotBlank() && myIp != _state.value.localIp) {
+                _state.value = _state.value.copy(localIp = myIp)
+            }
+            val payload = UDP_MAGIC + JSONObject()
+                .put("role", _state.value.role.id)
+                .put("name", Build.MODEL.orEmpty().take(18))
+                .put("port", HTTP_PORT)
+                .toString()
+            val bytes = payload.toByteArray(Charsets.UTF_8)
+            DatagramSocket().use { ds ->
+                ds.broadcast = true
+                val targets = mutableListOf("255.255.255.255")
+                if (myIp.count { it == '.' } == 3) {
+                    targets.add(myIp.substringBeforeLast('.') + ".255")
+                }
+                targets.distinct().forEach { dst ->
+                    runCatching {
+                        ds.send(DatagramPacket(bytes, bytes.size, InetAddress.getByName(dst), UDP_DISCOVER_PORT))
+                    }
+                }
+            }
+        }
+    }
+
+    private fun probePeerPing(ip: String, timeoutMs: Int): DiscoveredWifiPeer? = runCatching {
+        val conn = (URL("http://$ip:$HTTP_PORT/api/ping").openConnection() as HttpURLConnection).apply {
+            connectTimeout = timeoutMs
+            readTimeout = timeoutMs
+            requestMethod = "GET"
+        }
+        val code = conn.responseCode
+        if (code != 200) {
+            conn.disconnect()
+            return null
+        }
+        val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        conn.disconnect()
+        val j = JSONObject(body)
+        if (!j.optBoolean("ok", false)) return null
+        DiscoveredWifiPeer(
+            ip = ip,
+            role = j.optString("role", "phone"),
+            deviceName = j.optString("name", ""),
+            lastSeenMs = System.currentTimeMillis()
+        )
+    }.getOrNull()
+
+    private fun recordDiscoveredPeer(peer: DiscoveredWifiPeer) {
+        synchronized(this) {
+            val cur = _state.value.discoveredWifiPeers.filterNot { it.ip == peer.ip }
+            _state.value = _state.value.copy(
+                discoveredWifiPeers = (listOf(peer) + cur).sortedBy { it.ip }
+            )
+        }
+    }
+
+    private fun pruneStalePeers(now: Long) {
+        val cur = _state.value.discoveredWifiPeers
+        val kept = cur.filter { now - it.lastSeenMs < 30000L }
+        if (kept.size != cur.size) {
+            _state.value = _state.value.copy(discoveredWifiPeers = kept)
+        }
+    }
+
     @SuppressLint("MissingPermission")
     private fun runBtServerLoop() {
+        val ctx = appCtx
+        if (ctx != null && !hasBluetoothConnectPermission(ctx)) return
         if (!isBluetoothEnabled()) return
+        if (!btServerRunning.compareAndSet(false, true)) return
         try {
             val adapter = BluetoothAdapter.getDefaultAdapter() ?: return
             val ss = adapter.listenUsingInsecureRfcommWithServiceRecord("BinzCockpitLink", SPP_UUID)
@@ -491,6 +726,7 @@ object CarPhoneLinkManager {
             }
         } catch (_: Exception) {
         } finally {
+            btServerRunning.set(false)
             _state.value = _state.value.copy(btListening = false)
         }
     }
@@ -576,7 +812,8 @@ object CarPhoneLinkManager {
                         val body = JSONObject()
                             .put("ok", true)
                             .put("role", _state.value.role.id)
-                            .put("ver", "15.55")
+                            .put("name", Build.MODEL.orEmpty().take(18))
+                            .put("ver", "15.58")
                             .put("ts", System.currentTimeMillis())
                             .toString()
                         writeHttpResponse(out, 200, "application/json; charset=utf-8", body.toByteArray(Charsets.UTF_8))
@@ -655,7 +892,7 @@ object CarPhoneLinkManager {
         a{color:#7dd3fc}
         </style></head><body>
         <div class="card"><h2>Binz小助手 · Wi-Fi 互传通道</h2>
-        <input id="f" type="file"><button onclick="up()">上传到车机</button>
+        <input id="f" type="file"><button onclick="up()">上传到设备</button>
         <p id="st" style="font-size:13px;color:#94a3b8"></p></div>
         <div class="card"><h2>已收文件</h2><div id="ls">加载中...</div></div>
         <div class="card"><h2>实时车况 JSON</h2><pre id="tm" style="font-size:12px;white-space:pre-wrap">{}</pre></div>
@@ -671,16 +908,18 @@ object CarPhoneLinkManager {
         </script></body></html>
     """.trimIndent()
 
-    private fun pingWifi(ip: String): Boolean = runCatching {
+    private fun pingWifiWithReason(ip: String): Pair<Boolean, String> = try {
         val conn = (URL("http://$ip:$HTTP_PORT/api/ping").openConnection() as HttpURLConnection).apply {
-            connectTimeout = 1500
-            readTimeout = 1500
+            connectTimeout = 1800
+            readTimeout = 1800
             requestMethod = "GET"
         }
         val code = conn.responseCode
         conn.disconnect()
-        code == 200
-    }.getOrDefault(false)
+        if (code == 200) true to "OK" else false to "HTTP $code"
+    } catch (e: Exception) {
+        false to (e.message ?: e.javaClass.simpleName)
+    }
 
     private fun pushTelemetryWifi(ip: String, json: String): Boolean = runCatching {
         val bytes = json.toByteArray(Charsets.UTF_8)

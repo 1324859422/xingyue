@@ -31,6 +31,11 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -739,7 +744,7 @@ private fun CockpitApp(
     var updateTotalBytes by remember { mutableStateOf(0L) }
     var updateJob by remember { mutableStateOf<Job?>(null) }
     var updateStatusText by remember { mutableStateOf("") }
-    var updateDialogVisible by remember { mutableStateOf(true) }
+    var updateDialogVisible by remember { mutableStateOf(false) }
     var castToggleBusy by remember { mutableStateOf(false) }
     var showLinkOverlay by remember { mutableStateOf(false) }
     var showLinkFilePickerOverlay by remember { mutableStateOf(false) }
@@ -1336,7 +1341,8 @@ private fun CockpitApp(
         AutoUpdater.checkForUpdate(context).onSuccess { info ->
             if (info != null) {
                 availableUpdate = info
-                updateStatusText = "发现新版本 V${info.versionName}，点击即可自动下载并用 ADB 静默覆盖安装"
+                updateDialogVisible = false
+                updateStatusText = "发现新版本 V${info.versionName}，点击开始下载"
             }
         }
     }
@@ -1926,13 +1932,30 @@ private fun CockpitApp(
                         val capShow = updateBusy || !updateDialogVisible || capReady
                         if (capShow) {
                             val capColor = if (capReady) v8Palette.green else ui.accent
+                            val blingTrans = rememberInfiniteTransition(label = "updBling")
+                            val blingAlpha by blingTrans.animateFloat(
+                                initialValue = 0.35f,
+                                targetValue = 0.95f,
+                                animationSpec = infiniteRepeatable(
+                                    animation = tween(durationMillis = 1200, easing = FastOutSlowInEasing),
+                                    repeatMode = RepeatMode.Reverse
+                                ),
+                                label = "updBlingAlpha"
+                            )
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(50))
-                                    .background(if (capReady) v8Palette.greenSoft else ui.accentSoft)
-                                    .border(1.dp, capColor.copy(alpha = 0.5f), RoundedCornerShape(50))
+                                    .background(
+                                        Brush.horizontalGradient(
+                                            listOf(
+                                                (if (capReady) v8Palette.greenSoft else ui.accentSoft),
+                                                capColor.copy(alpha = 0.16f + 0.14f * blingAlpha)
+                                            )
+                                        )
+                                    )
+                                    .border(1.3.dp, capColor.copy(alpha = blingAlpha), RoundedCornerShape(50))
                                     .bubbleClickable { updateDialogVisible = true }
-                                    .padding(horizontal = 9.dp, vertical = 3.dp),
+                                    .padding(horizontal = 10.dp, vertical = 3.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Row(
@@ -3615,32 +3638,12 @@ private fun CockpitApp(
                                 }
                             }
                         }
-                        apkRes.onSuccess { apkFile ->
+                        apkRes.onSuccess { _ ->
                             cachedApkTick++
-                            // V15.14.0 安装前安全退出仪表投射，等待原厂仪表平滑恢复后再执行安装
-                            val wasCasting = ClusterOverlayConfig.activePresentation?.get() != null || MainActivity.isDimActiveForCrash
-                            if (wasCasting) {
-                                updateStatusText = "安装包就绪，正在安全恢复原厂仪表并准备安装..."
-                                runCatching { onStopCast() }
-                                delay(500L)
-                            }
-                            if (adbConnected) {
-                                updateStatusText = "检测到车机 ADB，正在静默覆盖安装并自动重启..."
-                                val (ok, out) = AutoUpdater.installViaAdb(adbClient, apkFile)
-                                updateBusy = false
-                                if (ok) {
-                                    updateStatusText = "安装成功！正在重启新版本..."
-                                    onToast("ADB 静默更新成功！")
-                                } else {
-                                    updateStatusText = "ADB 安装未成功：$out"
-                                    onToast("ADB 安装失败，请查看弹窗提示")
-                                }
-                            } else {
-                                val (_, msg) = AutoUpdater.installViaSystemUi(context, apkFile)
-                                updateBusy = false
-                                updateStatusText = msg
-                                onToast(msg)
-                            }
+                            updateBusy = false
+                            updateProgress = 100
+                            updateStatusText = "下载完成，点击「立即安装」开始更新"
+                            CockpitBannerBus.show("V${upd.versionName} 已下载就绪，点顶部绿色胶囊确认安装")
                         }.onFailure { e ->
                             if (e !is CancellationException) {
                                 updateBusy = false
@@ -3653,6 +3656,46 @@ private fun CockpitApp(
                         updateDownloadedBytes = 0L
                         updateTotalBytes = 0L
                         updateStatusText = "已取消下载"
+                    } finally {
+                        updateJob = null
+                    }
+                }
+            }
+
+            fun launchInstallNow() {
+                if (updateBusy) return
+                val apkFile = AutoUpdater.findCachedApk(context, upd.versionCode)
+                if (apkFile == null) {
+                    launchInstallOrDownload(forceRedownload = false)
+                    updateDialogVisible = false
+                    return
+                }
+                updateBusy = true
+                updateJob = scope.launch {
+                    try {
+                        val wasCasting = ClusterOverlayConfig.activePresentation?.get() != null || MainActivity.isDimActiveForCrash
+                        if (wasCasting) {
+                            updateStatusText = "正在安全恢复原厂仪表并准备安装..."
+                            runCatching { onStopCast() }
+                            delay(500L)
+                        }
+                        if (adbConnected) {
+                            updateStatusText = "正在通过 ADB 安装并重启..."
+                            val (ok, out) = AutoUpdater.installViaAdb(adbClient, apkFile)
+                            updateBusy = false
+                            if (ok) {
+                                updateStatusText = "安装成功，正在重启新版本..."
+                                onToast("ADB 安装成功！")
+                            } else {
+                                updateStatusText = "ADB 安装失败：$out"
+                                onToast("ADB 安装未成功，请改用系统安装或重试")
+                            }
+                        } else {
+                            val (_, msg) = AutoUpdater.installViaSystemUi(context, apkFile)
+                            updateBusy = false
+                            updateStatusText = msg
+                            onToast(msg)
+                        }
                     } finally {
                         updateJob = null
                     }
@@ -3685,13 +3728,16 @@ private fun CockpitApp(
                             updateDialogVisible = false
                             onToast("已取消更新下载")
                         } else {
-                            availableUpdate = null
-                            updateDialogVisible = true
+                            updateDialogVisible = false
                         }
                     },
                     onStartUpdate = {
-                        launchInstallOrDownload(forceRedownload = false)
-                        updateDialogVisible = false
+                        if (cachedApkFile != null) {
+                            launchInstallNow()
+                        } else {
+                            launchInstallOrDownload(forceRedownload = false)
+                            updateDialogVisible = false
+                        }
                     },
                     onRedownload = {
                         AutoUpdater.clearCachedApk(context, upd.versionCode)
@@ -8529,6 +8575,19 @@ private fun AutoUpdateOverlay(
     onStartUpdate: () -> Unit,
     onRedownload: () -> Unit = {}
 ) {
+    val glowTrans = rememberInfiniteTransition(label = "updModalGlow")
+    val glowPhase by glowTrans.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 0.95f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1500, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "updModalGlowPhase"
+    )
+    val accentMain = if (hasCachedApk && !updateBusy) Color(0xFF10B981) else palette.accent
+    val accentGlow = if (hasCachedApk && !updateBusy) Color(0xFF34D399) else Color(0xFF38BDF8)
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -8538,102 +8597,184 @@ private fun AutoUpdateOverlay(
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth(if (LocalCompactLayout.current) 0.90f else 0.48f)
-                .widthIn(max = 520.dp)
+                .fillMaxWidth(if (LocalCompactLayout.current) 0.90f else 0.46f)
+                .widthIn(max = 500.dp)
                 .clickable(enabled = false) {}
-                .clip(RoundedCornerShape(20.dp))
+                .clip(RoundedCornerShape(26.dp))
                 .background(palette.modalBg)
-                .border(1.dp, palette.border, RoundedCornerShape(20.dp))
-                .padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .border(
+                    width = 1.6.dp,
+                    brush = Brush.linearGradient(
+                        listOf(
+                            accentMain.copy(alpha = glowPhase),
+                            accentGlow.copy(alpha = 0.45f + 0.45f * glowPhase),
+                            accentMain.copy(alpha = 0.4f)
+                        )
+                    ),
+                    shape = RoundedCornerShape(26.dp)
+                )
+                .padding(horizontal = 20.dp, vertical = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text("发现新版本 V${upd.versionName}", color = palette.modalTextPrimary, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
-            Text(
-                "当前版本：V$localVer  →  最新：V${upd.versionName}",
-                color = palette.accent,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-            Text(upd.changelog, color = palette.modalTextSecondary, fontSize = 12.sp)
-            if (updateStatusText.isNotBlank()) {
-                Text(updateStatusText, color = palette.modalTextPrimary, fontSize = 11.5.sp)
-            }
-            if (updateBusy || updateProgress > 0) {
-                val dlMbText = String.format(Locale.US, "%.1f", downloadedBytes / (1024.0 * 1024.0))
-                val sizeLabel = if (totalBytes > 0L) {
-                    val totMbText = String.format(Locale.US, "%.1f", totalBytes / (1024.0 * 1024.0))
-                    "已下载 $dlMbText MB / $totMbText MB"
-                } else if (downloadedBytes > 0L) {
-                    "已下载 $dlMbText MB"
-                } else {
-                    "正在获取安装包大小..."
+            // 顶部胶囊徽章 + 标题
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .size(9.dp)
+                            .clip(CircleShape)
+                            .background(accentMain.copy(alpha = 0.5f + 0.5f * glowPhase))
+                    )
+                    Text(
+                        if (hasCachedApk && !updateBusy) "更新已就绪" else "发现新版本",
+                        color = palette.modalTextPrimary,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
                 }
-                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(accentMain.copy(alpha = 0.14f))
+                        .border(1.dp, accentMain.copy(alpha = 0.55f), RoundedCornerShape(50))
+                        .padding(horizontal = 10.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        "V$localVer → V${upd.versionName}",
+                        color = accentMain,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+
+            if (upd.changelog.isNotBlank()) {
+                Text(
+                    upd.changelog,
+                    color = palette.modalTextSecondary,
+                    fontSize = 12.sp,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            if (updateBusy || updateProgress > 0 || hasCachedApk) {
+                val dlMbText = String.format(Locale.US, "%.1f", downloadedBytes / (1024.0 * 1024.0))
+                val pctDisplay = if (hasCachedApk && !updateBusy) 100 else updateProgress
+                val leftText = when {
+                    hasCachedApk && !updateBusy -> "本地安装包已就绪，点击立即安装"
+                    totalBytes > 0L -> "已下载 $dlMbText MB / ${String.format(Locale.US, "%.1f", totalBytes / (1024.0 * 1024.0))} MB"
+                    downloadedBytes > 0L -> "已下载 $dlMbText MB"
+                    else -> updateStatusText.ifBlank { "准备下载..." }
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(sizeLabel, color = palette.accent, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                        Text("${updateProgress}%", color = palette.modalTextPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
+                        Text(
+                            leftText,
+                            color = accentMain,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).padding(end = 8.dp)
+                        )
+                        Text(
+                            "${pctDisplay}%",
+                            color = palette.modalTextPrimary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
                     }
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(9.dp)
+                            .height(8.dp)
                             .clip(RoundedCornerShape(999.dp))
                             .background(palette.bgCard)
                     ) {
                         Box(
                             modifier = Modifier
-                                .fillMaxWidth((updateProgress / 100f).coerceIn(0.02f, 1f))
+                                .fillMaxWidth((pctDisplay / 100f).coerceIn(0.03f, 1f))
                                 .fillMaxHeight()
                                 .clip(RoundedCornerShape(999.dp))
-                                .background(Brush.horizontalGradient(listOf(palette.accent, Color(0xFF38BDF8))))
+                                .background(Brush.horizontalGradient(listOf(accentMain, accentGlow)))
                         )
                     }
                 }
+            } else if (updateStatusText.isNotBlank()) {
+                Text(updateStatusText, color = palette.modalTextSecondary, fontSize = 11.5.sp, maxLines = 2)
             }
-            if (hasCachedApk && !updateBusy) {
-                Text(
-                    "已检测到本地安装包（V${upd.versionName}），点击下方按钮直接安装，无需重新下载",
-                    color = Color(0xFF059669),
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
-            // 主驾优先布局：确认/更新在左，取消下载/稍后在右（下载中随时可点击取消中断任务）
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
-                    onClick = onStartUpdate,
-                    enabled = !updateBusy,
-                    modifier = Modifier.weight(1.45f),
-                    colors = ButtonDefaults.buttonColors(containerColor = if (hasCachedApk && !updateBusy) Color(0xFF059669) else palette.accent)
+
+            // 单行胶囊按钮（绝不折行）
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1.35f)
+                        .height(40.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(
+                            if (updateBusy) accentMain.copy(alpha = 0.45f)
+                            else accentMain
+                        )
+                        .clickable(enabled = !updateBusy) { onStartUpdate() },
+                    contentAlignment = Alignment.Center
                 ) {
                     val btnText = when {
-                        updateBusy -> "处理中..."
-                        hasCachedApk && adbConnected -> "立即 ADB 安装"
-                        hasCachedApk -> "立即安装（已下载）"
-                        adbConnected -> "下载并 ADB 静默安装"
-                        else -> "下载并安装"
+                        updateBusy -> "下载中 ${updateProgress}%"
+                        hasCachedApk && adbConnected -> "立即安装"
+                        hasCachedApk -> "立即安装"
+                        else -> "开始下载"
                     }
-                    Text(btnText, color = Color.White, fontWeight = FontWeight.Bold)
+                    Text(btnText, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false)
                 }
+
                 if (hasCachedApk && !updateBusy) {
-                    OutlinedButton(
-                        onClick = onRedownload,
-                        enabled = true,
-                        modifier = Modifier.weight(0.85f)
+                    Box(
+                        modifier = Modifier
+                            .weight(0.75f)
+                            .height(40.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(palette.bgCard)
+                            .border(1.dp, palette.border, RoundedCornerShape(50))
+                            .clickable { onRedownload() },
+                        contentAlignment = Alignment.Center
                     ) {
-                        Text("重下", color = palette.modalTextSecondary, fontWeight = FontWeight.Bold)
+                        Text("重下", color = palette.modalTextSecondary, fontSize = 12.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                     }
                 }
-                OutlinedButton(
-                    onClick = onDismiss,
-                    enabled = true,
-                    modifier = Modifier.weight(0.85f)
+
+                Box(
+                    modifier = Modifier
+                        .weight(0.95f)
+                        .height(40.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(palette.bgCard)
+                        .border(1.dp, if (updateBusy) Color(0xFFEF4444).copy(alpha = 0.55f) else palette.border, RoundedCornerShape(50))
+                        .clickable { onDismiss() },
+                    contentAlignment = Alignment.Center
                 ) {
-                    Text(if (updateBusy) "取消下载" else "稍后", color = if (updateBusy) Color(0xFFEF4444) else palette.modalTextPrimary, fontWeight = FontWeight.Bold)
+                    Text(
+                        if (updateBusy) "取消下载" else "稍后安装",
+                        color = if (updateBusy) Color(0xFFEF4444) else palette.modalTextPrimary,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
             }
         }
