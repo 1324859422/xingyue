@@ -68,7 +68,8 @@ fun CarPhoneLinkOverlay(
     var ip3 by remember(st.targetIp, st.localIp) { mutableStateOf(initOctets[2]) }
     var ip4 by remember(st.targetIp, st.localIp) { mutableStateOf(initOctets[3]) }
     var showManualIpModal by remember { mutableStateOf(false) }
-    val isCompact = LocalCompactLayout.current
+    val _linkCfg = androidx.compose.ui.platform.LocalConfiguration.current
+    val isCompact = LocalCompactLayout.current || _linkCfg.screenHeightDp > _linkCfg.screenWidthDp || _linkCfg.screenWidthDp < 560
     val linkUiPrefs = remember(context) { context.getSharedPreferences("binz_link_ui", Context.MODE_PRIVATE) }
     var rolePicked by remember { mutableStateOf(linkUiPrefs.getBoolean("role_picked", false)) }
     var showRolePickerModal by remember { mutableStateOf(false) }
@@ -184,7 +185,9 @@ fun CarPhoneLinkOverlay(
                             if (st.enabled) "通道已开启" else "打开通道",
                             color = if (st.enabled) Color.White else textPrimary,
                             fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                     Box(
@@ -269,8 +272,10 @@ fun CarPhoneLinkOverlay(
                                         else -> "未就绪"
                                     },
                                     color = if (st.wifiConnected) green else if (st.wifiListening) orange else textSecondary,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                                 Box(
                                     modifier = Modifier
@@ -548,7 +553,7 @@ fun CarPhoneLinkOverlay(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("文件双向传输", color = textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                            Text("文件双向传输", color = textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(50))
@@ -560,8 +565,10 @@ fun CarPhoneLinkOverlay(
                                 Text(
                                     "选择文件发送",
                                     color = if (st.isAnyConnected) Color.White else textSecondary,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
                         }
@@ -706,20 +713,20 @@ fun CarPhoneLinkOverlay(
                         syncCard(Modifier.fillMaxWidth())
                     } else {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.Top
                         ) {
-                            wifiCard(Modifier.weight(1f))
-                            btCard(Modifier.weight(1f))
+                            wifiCard(Modifier.weight(1f).fillMaxHeight())
+                            btCard(Modifier.weight(1f).fillMaxHeight())
                         }
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.Top
                         ) {
-                            fileCard(Modifier.weight(1f))
-                            syncCard(Modifier.weight(1f))
+                            fileCard(Modifier.weight(1f).fillMaxHeight())
+                            syncCard(Modifier.weight(1f).fillMaxHeight())
                         }
                     }
                 }

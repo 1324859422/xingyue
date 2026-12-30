@@ -10,6 +10,13 @@ import android.os.SystemClock
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -118,6 +125,9 @@ fun LiveMonitorScreen(
     // V15.72 进度条样式切换：默认「方格 LED」，点顶栏小胶囊可一键切换「长条」并永久记住
     val monitorUiPrefs = remember(context) { context.getSharedPreferences("binz_monitor_ui", Context.MODE_PRIVATE) }
     var useSegmentedBars by remember { mutableStateOf(monitorUiPrefs.getBoolean("use_segmented_bars", true)) }
+    // V15.84 多种动态反馈样式：0=赛博流光, 1=能量波纹, 2=竞速拖尾, 3=极简呼吸
+    var fxStyle by remember { mutableIntStateOf(monitorUiPrefs.getInt("fx_style", 0)) }
+    val fxLabels = remember { listOf("⚡ 赛博流光", "🌊 能量波纹", "🔥 竞速拖尾", "✦ 极简呼吸") }
 
     // V15.70 无框扁平化重构（按实车反馈 36053.jpg 去掉嵌套蓝框，清晰呼吸感）：
     // 左列：实时车速 | 发动机转速 → 整行油门开合 → 整行刹车深度
@@ -150,7 +160,7 @@ fun LiveMonitorScreen(
                         Text("$spd", color = Color(0xFF1D4ED8), fontSize = 28.sp, fontWeight = FontWeight.ExtraBold)
                         Text("km/h", color = textSecondary, fontSize = 11.sp, modifier = Modifier.padding(bottom = 4.dp))
                     }
-                    if (useSegmentedBars) SegmentedSportBar((spd / 160f).coerceIn(0f, 1f), Color(0xFF3B82F6), Color(0xFF06B6D4), bgCard, segments = 16, heightDp = 10) else MonitorProgressBar((spd / 160f).coerceIn(0f, 1f), Color(0xFF2563EB), bgCard, heightDp = 6)
+                    if (useSegmentedBars) SegmentedSportBar((spd / 160f).coerceIn(0f, 1f), Color(0xFF3B82F6), Color(0xFF06B6D4), bgCard, segments = 16, heightDp = 10, fxStyle = fxStyle) else MonitorProgressBar((spd / 160f).coerceIn(0f, 1f), Color(0xFF2563EB), bgCard, heightDp = 6)
                 }
 
                 Column(
@@ -170,7 +180,7 @@ fun LiveMonitorScreen(
                         Text("$rpm", color = Color(0xFF6366F1), fontSize = 28.sp, fontWeight = FontWeight.ExtraBold)
                         Text("RPM", color = textSecondary, fontSize = 11.sp, modifier = Modifier.padding(bottom = 4.dp))
                     }
-                    if (useSegmentedBars) SegmentedSportBar((rpm / 6000f).coerceIn(0f, 1f), Color(0xFF6366F1), Color(0xFFEC4899), bgCard, segments = 16, heightDp = 10) else MonitorProgressBar((rpm / 6000f).coerceIn(0f, 1f), Color(0xFF6366F1), bgCard, heightDp = 6)
+                    if (useSegmentedBars) SegmentedSportBar((rpm / 6000f).coerceIn(0f, 1f), Color(0xFF6366F1), Color(0xFFEC4899), bgCard, segments = 16, heightDp = 10, fxStyle = fxStyle) else MonitorProgressBar((rpm / 6000f).coerceIn(0f, 1f), Color(0xFF6366F1), bgCard, heightDp = 6)
                 }
             }
 
@@ -191,7 +201,7 @@ fun LiveMonitorScreen(
                     }
                     Text("${accel.toInt()}%", color = Color(0xFF059669), fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
                 }
-                if (useSegmentedBars) SegmentedSportBar(accel / 100f, Color(0xFF10B981), Color(0xFF059669), bgCard, segments = 24, heightDp = 11) else MonitorProgressBar(accel / 100f, Color(0xFF059669), bgCard, heightDp = 7)
+                if (useSegmentedBars) SegmentedSportBar(accel / 100f, Color(0xFF10B981), Color(0xFF059669), bgCard, segments = 24, heightDp = 11, fxStyle = fxStyle) else MonitorProgressBar(accel / 100f, Color(0xFF059669), bgCard, heightDp = 7)
             }
 
             // 整行刹车深度
@@ -211,7 +221,7 @@ fun LiveMonitorScreen(
                     }
                     Text("${brake.toInt()}%", color = Color(0xFFDC2626), fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
                 }
-                if (useSegmentedBars) SegmentedSportBar(brake / 100f, Color(0xFFF97316), Color(0xFFDC2626), bgCard, segments = 24, heightDp = 11) else MonitorProgressBar(brake / 100f, Color(0xFFDC2626), bgCard, heightDp = 7)
+                if (useSegmentedBars) SegmentedSportBar(brake / 100f, Color(0xFFF97316), Color(0xFFDC2626), bgCard, segments = 24, heightDp = 11, fxStyle = fxStyle) else MonitorProgressBar(brake / 100f, Color(0xFFDC2626), bgCard, heightDp = 7)
             }
         }
     }
@@ -567,6 +577,27 @@ fun LiveMonitorScreen(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
+                            .background(accent.copy(alpha = 0.14f))
+                            .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(50))
+                            .clickable {
+                                val next = (fxStyle + 1) % fxLabels.size
+                                fxStyle = next
+                                monitorUiPrefs.edit().putInt("fx_style", next).apply()
+                            }
+                            .padding(horizontal = 9.dp, vertical = 3.dp)
+                    ) {
+                        Text(
+                            fxLabels[fxStyle.coerceIn(0, fxLabels.lastIndex)],
+                            color = accent,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
                             .background(bgPanel)
                             .clickable {
                                 val next = !useSegmentedBars
@@ -752,12 +783,46 @@ private fun SegmentedSportBar(
     activeEnd: Color,
     trackColor: Color,
     segments: Int = 20,
-    heightDp: Int = 11
+    heightDp: Int = 11,
+    fxStyle: Int = 0
 ) {
+    val clamped = fraction.coerceIn(0f, 1f)
     val animFraction by animateFloatAsState(
-        targetValue = fraction.coerceIn(0f, 1f),
+        targetValue = clamped,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = Spring.DampingRatioNoBouncy),
         label = "sport_bar"
+    )
+    var peakHold by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(clamped) {
+        if (clamped >= peakHold) {
+            peakHold = clamped
+        } else {
+            kotlinx.coroutines.delay(450L)
+            peakHold = clamped
+        }
+    }
+    val animPeak by animateFloatAsState(
+        targetValue = peakHold,
+        animationSpec = tween(durationMillis = 550),
+        label = "sport_bar_peak"
+    )
+    val inf = rememberInfiniteTransition(label = "sport_bar_fx")
+    val phase by inf.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(
+                durationMillis = when (fxStyle) {
+                    0 -> 1600
+                    1 -> 2200
+                    2 -> 1200
+                    else -> 2800
+                },
+                easing = LinearEasing
+            ),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "fx_phase"
     )
     Canvas(
         modifier = Modifier
@@ -769,6 +834,7 @@ private fun SegmentedSportBar(
         val segW = ((size.width - totalGap) / segments).coerceAtLeast(2f)
         val radius = CornerRadius(2.5.dp.toPx(), 2.5.dp.toPx())
         val activeFloat = animFraction * segments
+        val peakIdx = (animPeak * segments).toInt().coerceIn(0, segments - 1)
 
         for (i in 0 until segments) {
             val x = i * (segW + gap)
@@ -779,25 +845,55 @@ private fun SegmentedSportBar(
                 i < activeFloat -> (activeFloat - i).coerceIn(0.2f, 1f)
                 else -> 0f
             }
-            // 未激活底槽
+            val idleBoost = when (fxStyle) {
+                0 -> {
+                    val d = kotlin.math.abs(t - phase)
+                    if (d < 0.14f) (1f - d / 0.14f) * 0.22f else 0f
+                }
+                1 -> (kotlin.math.sin((t * 6.283f) - (phase * 6.283f)).toFloat() * 0.5f + 0.5f) * 0.14f
+                else -> 0f
+            }
             drawRoundRect(
-                color = trackColor,
+                color = if (idleBoost > 0f) lerpColor(trackColor, activeStart, idleBoost) else trackColor,
                 topLeft = Offset(x, 0f),
                 size = Size(segW, size.height),
                 cornerRadius = radius
             )
-            // 激活段（渐亮 + 轻微高光）
             if (fillAlpha > 0f) {
+                val fxColor = when (fxStyle) {
+                    0 -> {
+                        val d = kotlin.math.abs(t - phase)
+                        if (d < 0.18f) lerpColor(segColor, Color.White, (1f - d / 0.18f) * 0.45f) else segColor
+                    }
+                    1 -> {
+                        val wave = kotlin.math.sin((t * 6.283f) - (phase * 6.283f)).toFloat() * 0.5f + 0.5f
+                        lerpColor(segColor, Color.White, wave * 0.24f)
+                    }
+                    2 -> {
+                        if (i == peakIdx && animPeak > 0.04f) Color.White else segColor
+                    }
+                    else -> {
+                        val breath = kotlin.math.sin(phase * 6.283f).toFloat() * 0.5f + 0.5f
+                        segColor.copy(alpha = (fillAlpha * (0.78f + breath * 0.22f)).coerceIn(0f, 1f))
+                    }
+                }
                 drawRoundRect(
-                    color = segColor.copy(alpha = fillAlpha),
+                    color = if (fxStyle == 3) fxColor else fxColor.copy(alpha = fillAlpha),
                     topLeft = Offset(x, 0f),
                     size = Size(segW, size.height),
                     cornerRadius = radius
                 )
                 drawRoundRect(
-                    color = Color.White.copy(alpha = 0.24f * fillAlpha),
+                    color = Color.White.copy(alpha = 0.22f * fillAlpha),
                     topLeft = Offset(x + 0.5f, 1f),
                     size = Size((segW - 1f).coerceAtLeast(1f), size.height * 0.3f),
+                    cornerRadius = radius
+                )
+            } else if (fxStyle == 2 && i == peakIdx && animPeak > 0.05f) {
+                drawRoundRect(
+                    color = activeEnd.copy(alpha = 0.88f),
+                    topLeft = Offset(x, 0f),
+                    size = Size(segW, size.height),
                     cornerRadius = radius
                 )
             }

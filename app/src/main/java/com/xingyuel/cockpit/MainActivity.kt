@@ -290,25 +290,28 @@ class MainActivity : ComponentActivity() {
         // V15.68 若用户开启「启动自动投屏」，启动即强制先归 DIM=0 初始化（即使原本是 0 也发一次），
         // 再使用上次保存的 active_skin_id 与 cast_display_id 重新投射
         if (prefs.getBoolean("auto_cast_on_launch", false)) {
+            fun tryAutoCast() {
+                runCatching {
+                    if (clusterPresentation != null) return@runCatching
+                    val displays = listDisplays()
+                    val savedDispId = prefs.getInt("cast_display_id", -1)
+                    val targetId = displays.firstOrNull { it.displayId == savedDispId }?.displayId
+                        ?: displays.firstOrNull { it.displayId == 2 }?.displayId
+                        ?: displays.firstOrNull { it.displayId == 1 }?.displayId
+                    if (targetId != null) {
+                        val savedSkinId = prefs.getString("active_skin_id", null)
+                        val allSkins = ClusterSkinCatalog.loadAllSkins(this)
+                        val skin = allSkins.firstOrNull { it.id == savedSkinId } ?: allSkins.first()
+                        GeelyDimProjection.currentMode = GeelyDimProjection.currentMode.takeIf { it in 1..4 } ?: 3
+                        startClusterCast(targetId, skin, VehicleSnapshot())
+                    }
+                }
+            }
             Thread {
                 runCatching { GeelyDimProjection.setProjection(false, applicationContext, 0) }
                 runCatching { Thread.sleep(320L) }
-                window.decorView.postDelayed({
-                    runCatching {
-                        val displays = listDisplays()
-                        val savedDispId = prefs.getInt("cast_display_id", -1)
-                        val targetId = displays.firstOrNull { it.displayId == savedDispId }?.displayId
-                            ?: displays.firstOrNull { it.displayId == 2 }?.displayId
-                            ?: displays.firstOrNull { it.displayId == 1 }?.displayId
-                        if (targetId != null && clusterPresentation == null) {
-                            val savedSkinId = prefs.getString("active_skin_id", null)
-                            val allSkins = ClusterSkinCatalog.loadAllSkins(this)
-                            val skin = allSkins.firstOrNull { it.id == savedSkinId } ?: allSkins.first()
-                            GeelyDimProjection.currentMode = GeelyDimProjection.currentMode.takeIf { it in 1..4 } ?: 3
-                            startClusterCast(targetId, skin, VehicleSnapshot())
-                        }
-                    }
-                }, 700L)
+                window.decorView.postDelayed({ tryAutoCast() }, 700L)
+                window.decorView.postDelayed({ if (clusterPresentation == null) tryAutoCast() }, 2200L)
             }.start()
         }
 
@@ -657,7 +660,6 @@ private enum class CockpitTab(val title: String) {
     OVERVIEW("实时监控"),
     CLUSTER("仪表投射"),
     WALLPAPER("壁纸屏保"),
-    CHARTS("数据曲线"),
     CONTROL("车控开关"),
     SOUND("音效提示"),
     AI_ASSISTANT("AI助手"),
@@ -1848,7 +1850,9 @@ private fun CockpitApp(
     }
 
     LaunchedEffect(snapshot, activeSkin, casting) {
-        if (casting) onUpdateCast(snapshot, activeSkin)
+        val activeNow = com.xingyuel.cockpit.cluster.ClusterOverlayConfig.activePresentation?.get() != null
+        if (activeNow != casting) casting = activeNow
+        onUpdateCast(snapshot, activeSkin)
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize().background(v8Palette.bgBrush)) {
@@ -2670,71 +2674,6 @@ private fun CockpitApp(
                                 },
                                 onToast = onToast
                             )
-                            CockpitTab.CHARTS -> TelemetryChartScreen(
-                                samples = chartSamples,
-                                roundSamples = roundSamples.toList(),
-                                showRoundOnly = showRoundCurvesOnly,
-                                onToggleRoundOnly = { showRoundCurvesOnly = it },
-                                onOpenRoundReport = {
-                                    activeTripReport = buildTripRoundReport(
-                                        startMs = roundStartMs,
-                                        endMs = System.currentTimeMillis(),
-                                        startOdoKm = roundStartOdo,
-                                        endOdoKm = snapshot.odoKm,
-                                        samples = roundSamples.toList(),
-                                        avgFuelL100 = snapshot.avgFuelL100,
-                                        hardAccelCount = roundHardAccel,
-                                        hardBrakeCount = roundHardBrake,
-                                        triggerLabel = if (engineRunning) "发动机运行中 · 当前回合实时报告" else "本回合行程总结"
-                                    )
-                                },
-                                onOpenTripReport = { tripSamples, titleLabel ->
-                                    if (tripSamples.size >= 2) {
-                                        val hAccel = tripSamples.count { it.throttlePercent >= 65f }
-                                        val hBrake = tripSamples.count { it.brakePercent >= 50f }
-                                        val avgFuel = tripSamples.map { it.coolantC }.filter { it > 0.5f }
-                                            .takeIf { it.isNotEmpty() }?.average()?.toFloat()
-                                        activeTripReport = buildTripRoundReport(
-                                            startMs = tripSamples.first().ts,
-                                            endMs = tripSamples.last().ts,
-                                            startOdoKm = null,
-                                            endOdoKm = null,
-                                            samples = tripSamples,
-                                            avgFuelL100 = avgFuel,
-                                            hardAccelCount = hAccel,
-                                            hardBrakeCount = hBrake,
-                                            triggerLabel = titleLabel
-                                        )
-                                    }
-                                },
-                                selectedCurves = selectedCurves,
-                                onToggleCurve = { metric ->
-                                    val next = if (metric in selectedCurves) {
-                                        if (selectedCurves.size > 1) selectedCurves - metric else selectedCurves
-                                    } else {
-                                        selectedCurves + metric
-                                    }
-                                    selectedCurves = next
-                                    historyStore.saveSelectedCurves(next)
-                                },
-                                retentionDays = retentionDays,
-                                storageKb = historyStore.storageKb(),
-                                onChangeRetention = { days ->
-                                    historyStore.retentionDays = days
-                                    retentionDays = days
-                                    chartSamples = historyStore.getSamples(0L)
-                                },
-                                onClearHistory = {
-                                    historyStore.clearAll()
-                                    chartSamples = emptyList()
-                                },
-                                bgPanel = ui.bgPanel,
-                                bgCard = ui.bgCard,
-                                border = ui.border,
-                                textPrimary = ui.textPrimary,
-                                textSecondary = ui.textSecondary,
-                                accent = ui.accent
-                            )
                             CockpitTab.CLUSTER -> ClusterCastScreen(
                                 activeSkin = activeSkin,
                                 snapshot = snapshot,
@@ -2982,7 +2921,7 @@ private fun CockpitApp(
                                                     "LIVE", "OVERVIEW" -> { activeTab = CockpitTab.OVERVIEW; executed.add("已打开实时监控") }
                                                     "CLUSTER" -> { activeTab = CockpitTab.CLUSTER; executed.add("已打开仪表投射") }
                                                     "WALLPAPER" -> { activeTab = CockpitTab.WALLPAPER; executed.add("已打开壁纸屏保中心") }
-                                                    "CHARTS" -> { activeTab = CockpitTab.CHARTS; executed.add("已打开数据曲线") }
+                                                    "CHARTS" -> { activeTab = CockpitTab.OVERVIEW; executed.add("已打开实时监控（点任意指标查看实时曲线）") }
                                                     "CONTROL" -> { activeTab = CockpitTab.CONTROL; executed.add("已打开车控开关") }
                                                     "SOUND" -> { activeTab = CockpitTab.SOUND; executed.add("已打开音效提示") }
                                                     "AI", "AI_ASSISTANT" -> { activeTab = CockpitTab.AI_ASSISTANT; executed.add("已打开 AI 助手") }
@@ -3356,7 +3295,7 @@ private fun CockpitApp(
                                                     coolantC = data.coolantC ?: snapshot.coolantC,
                                                     voltage = data.voltage ?: snapshot.voltage
                                                 )
-                                                if (casting) onUpdateCast(snapshot, activeSkin)
+                                                onUpdateCast(snapshot, activeSkin)
                                             }
                                         )
                                     }
@@ -3764,7 +3703,7 @@ private fun CockpitApp(
                                     coolantC = data.coolantC ?: snapshot.coolantC,
                                     voltage = data.voltage ?: snapshot.voltage
                                 )
-                                if (casting) onUpdateCast(snapshot, activeSkin)
+                                onUpdateCast(snapshot, activeSkin)
                             }
                         )
                     }
