@@ -978,7 +978,7 @@ fun WheelKeySettingsSection(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(Color.Black.copy(alpha = 0.68f))
-                    .clickable(enabled = false) {},
+                    .noRippleClickable {},
                 contentAlignment = Alignment.Center
             ) {
                 Column(
@@ -987,7 +987,7 @@ fun WheelKeySettingsSection(
                         .clip(RoundedCornerShape(22.dp))
                         .background(bgPanel)
                         .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(22.dp))
-                        .clickable(enabled = false) {}
+                        .noRippleClickable {}
                         .padding(18.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -1120,7 +1120,7 @@ fun WheelKeySettingsSection(
                             .clip(RoundedCornerShape(22.dp))
                             .background(bgPanel)
                             .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(22.dp))
-                            .clickable(enabled = false) {}
+                            .noRippleClickable {}
                             .padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {

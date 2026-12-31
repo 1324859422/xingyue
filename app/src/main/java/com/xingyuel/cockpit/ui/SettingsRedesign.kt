@@ -264,7 +264,7 @@ fun AutoStartAppsOverlay(
                 .clip(RoundedCornerShape(22.dp))
                 .background(modalBg)
                 .border(1.5.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(22.dp))
-                .clickable(enabled = false) {}
+                .noRippleClickable {}
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {

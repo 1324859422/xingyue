@@ -31,7 +31,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.graphics.Bitmap
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
@@ -116,65 +121,75 @@ fun InAppFilePickerOverlay(
         )
     }
 
-    val recentMediaEntries = remember(showRecentMedia, filter, permRefreshTick) {
-        if (!showRecentMedia) return@remember emptyList<RecentMediaEntry>()
-        val list = mutableListOf<RecentMediaEntry>()
-        val cr = pickerCtx.contentResolver
-        fun queryMedia(contentUri: Uri, isVideo: Boolean) {
-            runCatching {
-                val projection = arrayOf(
-                    MediaStore.MediaColumns._ID,
-                    MediaStore.MediaColumns.DISPLAY_NAME,
-                    MediaStore.MediaColumns.SIZE,
-                    MediaStore.MediaColumns.DATE_MODIFIED
-                )
-                cr.query(
-                    contentUri,
-                    projection,
-                    null,
-                    null,
-                    "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
-                )?.use { c ->
-                    val idIdx = c.getColumnIndex(MediaStore.MediaColumns._ID)
-                    val nameIdx = c.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
-                    val sizeIdx = c.getColumnIndex(MediaStore.MediaColumns.SIZE)
-                    val modIdx = c.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
-                    var count = 0
-                    while (c.moveToNext() && count < 80) {
-                        val id = if (idIdx >= 0) c.getLong(idIdx) else continue
-                        val name = if (nameIdx >= 0) c.getString(nameIdx) ?: "media_$id" else "media_$id"
-                        val size = if (sizeIdx >= 0) c.getLong(sizeIdx) else 0L
-                        val mod = if (modIdx >= 0) c.getLong(modIdx) else 0L
-                        val itemUri = ContentUris.withAppendedId(contentUri, id)
-                        list.add(RecentMediaEntry(itemUri, name, size, isVideo, mod))
-                        count++
+    var recentMediaEntries by remember { mutableStateOf<List<RecentMediaEntry>>(emptyList()) }
+    var entries by remember { mutableStateOf<List<File>>(emptyList()) }
+    var isScanning by remember { mutableStateOf(false) }
+
+    LaunchedEffect(showRecentMedia, currentDir, filter, permRefreshTick) {
+        isScanning = true
+        if (showRecentMedia) {
+            val loaded = withContext(Dispatchers.IO) {
+                val list = mutableListOf<RecentMediaEntry>()
+                val cr = pickerCtx.contentResolver
+                fun queryMedia(contentUri: Uri, isVideo: Boolean) {
+                    runCatching {
+                        val projection = arrayOf(
+                            MediaStore.MediaColumns._ID,
+                            MediaStore.MediaColumns.DISPLAY_NAME,
+                            MediaStore.MediaColumns.SIZE,
+                            MediaStore.MediaColumns.DATE_MODIFIED
+                        )
+                        cr.query(
+                            contentUri,
+                            projection,
+                            null,
+                            null,
+                            "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
+                        )?.use { c ->
+                            val idIdx = c.getColumnIndex(MediaStore.MediaColumns._ID)
+                            val nameIdx = c.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+                            val sizeIdx = c.getColumnIndex(MediaStore.MediaColumns.SIZE)
+                            val modIdx = c.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED)
+                            var count = 0
+                            while (c.moveToNext() && count < 80) {
+                                val id = if (idIdx >= 0) c.getLong(idIdx) else continue
+                                val name = if (nameIdx >= 0) c.getString(nameIdx) ?: "media_$id" else "media_$id"
+                                val size = if (sizeIdx >= 0) c.getLong(sizeIdx) else 0L
+                                val mod = if (modIdx >= 0) c.getLong(modIdx) else 0L
+                                val itemUri = ContentUris.withAppendedId(contentUri, id)
+                                list.add(RecentMediaEntry(itemUri, name, size, isVideo, mod))
+                                count++
+                            }
+                        }
                     }
                 }
+                queryMedia(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, false)
+                if (filter != PickerMediaFilter.IMAGE_ONLY) {
+                    queryMedia(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true)
+                }
+                list.sortedByDescending { it.modifiedSec }.take(100)
             }
-        }
-        queryMedia(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, false)
-        if (filter != PickerMediaFilter.IMAGE_ONLY) {
-            queryMedia(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true)
-        }
-        list.sortedByDescending { it.modifiedSec }.take(100)
-    }
-
-    val entries = remember(currentDir, filter, permRefreshTick, showRecentMedia) {
-        if (showRecentMedia) return@remember emptyList<File>()
-        val raw = runCatching { currentDir.listFiles()?.toList().orEmpty() }.getOrDefault(emptyList())
-        val dirs = raw.filter { it.isDirectory && !it.name.startsWith(".") }.sortedBy { it.name.lowercase(Locale.US) }
-        val files = raw.filter { f ->
-            if (!f.isFile || f.name.startsWith(".")) return@filter false
-            val lower = f.name.lowercase(Locale.US)
-            val isImg = lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".png") || lower.endsWith(".webp")
-            val isVid = lower.endsWith(".mp4") || lower.endsWith(".webm") || lower.endsWith(".mkv") || lower.endsWith(".mov")
-            when (filter) {
-                PickerMediaFilter.IMAGE_ONLY -> isImg
-                PickerMediaFilter.IMAGE_AND_VIDEO -> isImg || isVid
-                PickerMediaFilter.ALL_FILES -> true
+            recentMediaEntries = loaded
+        } else {
+            val loaded = withContext(Dispatchers.IO) {
+                val raw = runCatching { currentDir.listFiles()?.toList().orEmpty() }.getOrDefault(emptyList())
+                val dirs = raw.filter { it.isDirectory && !it.name.startsWith(".") }.sortedBy { it.name.lowercase(Locale.US) }
+                val files = raw.filter { f ->
+                    if (!f.isFile || f.name.startsWith(".")) return@filter false
+                    val lower = f.name.lowercase(Locale.US)
+                    val isImg = lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".png") || lower.endsWith(".webp")
+                    val isVid = lower.endsWith(".mp4") || lower.endsWith(".webm") || lower.endsWith(".mkv") || lower.endsWith(".mov")
+                    when (filter) {
+                        PickerMediaFilter.IMAGE_ONLY -> isImg
+                        PickerMediaFilter.IMAGE_AND_VIDEO -> isImg || isVid
+                        PickerMediaFilter.ALL_FILES -> true
+                    }
+                }.sortedByDescending { it.lastModified() }
+                dirs + files
             }
-        }.sortedByDescending { it.lastModified() }
-        dirs + files
+            entries = loaded
+        }
+        isScanning = false
     }
 
     fun formatSize(bytes: Long): String = when {
@@ -196,21 +211,37 @@ fun InAppFilePickerOverlay(
         }
     }
 
+    var pickerDismissing by remember { mutableStateOf(false) }
+    val safeDismiss: () -> Unit = {
+        if (!pickerDismissing) {
+            pickerDismissing = true
+            onDismiss()
+        }
+    }
+
+    Dialog(
+        onDismissRequest = safeDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnBackPress = true,
+            dismissOnClickOutside = false
+        )
+    ) {
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.68f))
-            .clickable(enabled = true) { onDismiss() },
+            .noRippleClickable {},
         contentAlignment = Alignment.Center
     ) {
         Column(
             modifier = Modifier
+                .widthIn(max = 820.dp)
                 .fillMaxWidth(if (LocalCompactLayout.current) 0.94f else 0.78f)
                 .fillMaxHeight(if (LocalCompactLayout.current) 0.84f else 0.88f)
                 .clip(RoundedCornerShape(22.dp))
                 .background(bgPanel)
                 .border(1.2.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(22.dp))
-                .clickable(enabled = false) {}
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -246,11 +277,13 @@ fun InAppFilePickerOverlay(
                     }
                     Box(
                         modifier = Modifier
+                            .heightIn(min = 34.dp)
                             .clip(RoundedCornerShape(999.dp))
                             .background(accent)
-                            .bubbleClickable { onDismiss() }
-                            .padding(horizontal = 12.dp, vertical = 5.dp)
-                    ) { Text("✕ 返回", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                            .bubbleClickable { safeDismiss() }
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                        contentAlignment = Alignment.Center
+                    ) { Text("✕ 返回", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold) }
                 }
             }
 
@@ -356,7 +389,16 @@ fun InAppFilePickerOverlay(
                     .padding(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                if (showRecentMedia) {
+                if (isScanning) {
+                    item {
+                        Box(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 36.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("正在读取文件列表…", color = textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                } else if (showRecentMedia) {
                     if (recentMediaEntries.isEmpty()) {
                         item {
                             Box(
@@ -464,11 +506,13 @@ fun InAppFilePickerOverlay(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             if (isImg) {
-                                val thumb = remember(f.absolutePath) {
-                                    runCatching {
-                                        val opts = BitmapFactory.Options().apply { inSampleSize = 8 }
-                                        BitmapFactory.decodeFile(f.absolutePath, opts)
-                                    }.getOrNull()
+                                val thumb by produceState<Bitmap?>(initialValue = null, key1 = f.absolutePath) {
+                                    value = withContext(Dispatchers.IO) {
+                                        runCatching {
+                                            val opts = BitmapFactory.Options().apply { inSampleSize = 8 }
+                                            BitmapFactory.decodeFile(f.absolutePath, opts)
+                                        }.getOrNull()
+                                    }
                                 }
                                 if (thumb != null) {
                                     Image(
@@ -511,5 +555,6 @@ fun InAppFilePickerOverlay(
                 }
             }
         }
+    }
     }
 }

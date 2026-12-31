@@ -32,6 +32,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.xingyuel.cockpit.link.CarPhoneLinkManager
 import com.xingyuel.cockpit.link.LinkRole
 import java.util.Locale
@@ -98,22 +100,37 @@ fun CarPhoneLinkOverlay(
         }
     }
 
+    var linkDismissing by remember { mutableStateOf(false) }
+    val safeDismiss: () -> Unit = {
+        if (!linkDismissing) {
+            linkDismissing = true
+            onDismiss()
+        }
+    }
+
+    Dialog(
+        onDismissRequest = safeDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnBackPress = true,
+            dismissOnClickOutside = false
+        )
+    ) {
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.56f))
-            .noRippleClickable { onDismiss() },
+            .noRippleClickable {},
         contentAlignment = Alignment.Center
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth(if (isCompact) 0.95f else 0.92f)
                 .widthIn(max = 980.dp)
+                .fillMaxWidth(if (isCompact) 0.95f else 0.92f)
                 .fillMaxHeight(0.88f)
                 .clip(RoundedCornerShape(22.dp))
                 .background(bgMain)
                 .border(1.2.dp, border, RoundedCornerShape(22.dp))
-                .clickable(enabled = false) {}
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -155,7 +172,7 @@ fun CarPhoneLinkOverlay(
                             .clip(RoundedCornerShape(50))
                             .background(bgCard)
                             .border(1.dp, border, RoundedCornerShape(50))
-                            .bubbleClickable { onDismiss() }
+                            .bubbleClickable { safeDismiss() }
                             .padding(horizontal = 13.dp, vertical = 5.dp)
                     ) {
                         Text("关闭", color = textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
@@ -320,7 +337,7 @@ fun CarPhoneLinkOverlay(
                                 .clip(RoundedCornerShape(50))
                                 .background(bgCard)
                                 .border(1.dp, border, RoundedCornerShape(50))
-                                .bubbleClickable { onDismiss() }
+                                .bubbleClickable { safeDismiss() }
                                 .padding(horizontal = 12.dp, vertical = 5.dp)
                         ) {
                             Text("关闭", color = textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
@@ -967,12 +984,12 @@ fun CarPhoneLinkOverlay(
             ) {
                 Column(
                     modifier = Modifier
-                        .fillMaxWidth(0.82f)
                         .widthIn(max = 380.dp)
+                        .fillMaxWidth(0.82f)
                         .clip(RoundedCornerShape(20.dp))
                         .background(bgMain)
                         .border(1.2.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(20.dp))
-                        .clickable(enabled = false) {}
+                        .noRippleClickable {}
                         .padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
@@ -1027,12 +1044,12 @@ fun CarPhoneLinkOverlay(
             ) {
                 Column(
                     modifier = Modifier
-                        .fillMaxWidth(0.86f)
                         .widthIn(max = 420.dp)
+                        .fillMaxWidth(0.86f)
                         .clip(RoundedCornerShape(20.dp))
                         .background(bgMain)
                         .border(1.2.dp, accent.copy(alpha = 0.6f), RoundedCornerShape(20.dp))
-                        .clickable(enabled = false) {}
+                        .noRippleClickable {}
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
@@ -1132,5 +1149,6 @@ fun CarPhoneLinkOverlay(
                 }
             }
         }
+    }
     }
 }

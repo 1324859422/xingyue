@@ -918,12 +918,12 @@ private fun PassengerWelcomeRecorderDialog(
         ) {
             Column(
                 modifier = Modifier
-                    .fillMaxWidth()
                     .widthIn(max = 820.dp)
+                    .fillMaxWidth()
                     .clip(RoundedCornerShape(24.dp))
                     .background(if (isLightMode) Color(0xFFF8FAFC) else Color(0xFF0C1829))
                     .border(1.3.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(24.dp))
-                    .clickable(enabled = false) {}
+                    .noRippleClickable {}
                     .padding(16.dp)
                     .then(if (isPortrait) Modifier.verticalScroll(rememberScrollState()) else Modifier),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -1306,12 +1306,12 @@ private fun PassengerWelcomeRecorderDialog(
                 ) {
                     Column(
                         modifier = Modifier
-                            .fillMaxWidth(0.92f)
                             .widthIn(max = 420.dp)
+                            .fillMaxWidth(0.92f)
                             .clip(RoundedCornerShape(22.dp))
                             .background(if (isLightMode) Color(0xFFF8FAFC) else Color(0xFF0F1D32))
                             .border(1.4.dp, accent.copy(alpha = 0.7f), RoundedCornerShape(22.dp))
-                            .clickable(enabled = false) {}
+                            .noRippleClickable {}
                             .padding(18.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
@@ -2014,7 +2014,7 @@ fun KnobModeFloatingOverlay(
                 .clip(RoundedCornerShape(24.dp))
                 .background(Color(0xE60B1D33))
                 .border(1.5.dp, accent.copy(alpha = 0.7f), RoundedCornerShape(24.dp))
-                .clickable(enabled = false) {}
+                .noRippleClickable {}
                 .padding(horizontal = 22.dp, vertical = 18.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp)

@@ -105,7 +105,7 @@ fun AiSignupGuideOverlay(
                 .clip(RoundedCornerShape(22.dp))
                 .background(bgPanel)
                 .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(22.dp))
-                .clickable(enabled = false) {}
+                .noRippleClickable {}
                 .padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
             horizontalAlignment = Alignment.CenterHorizontally

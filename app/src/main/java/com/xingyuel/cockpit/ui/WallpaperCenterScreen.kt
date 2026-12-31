@@ -369,13 +369,13 @@ fun WallpaperCenterScreen(
             ) {
                 Column(
                     modifier = Modifier
-                        .fillMaxWidth(if (isCompact) 0.94f else 0.86f)
                         .widthIn(max = 820.dp)
+                        .fillMaxWidth(if (isCompact) 0.94f else 0.86f)
                         .heightIn(max = if (isCompact) 620.dp else 440.dp)
                         .clip(RoundedCornerShape(22.dp))
                         .background(bgPanel)
                         .border(1.dp, border, RoundedCornerShape(22.dp))
-                        .clickable(enabled = false) {}
+                        .noRippleClickable {}
                         .verticalScroll(rememberScrollState())
                         .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -465,11 +465,13 @@ fun WallpaperCenterScreen(
                                 modifier = Modifier.fillMaxSize()
                             )
                         } else {
-                            val bmp = remember(targetFile.absolutePath) {
-                                runCatching {
-                                    val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
-                                    BitmapFactory.decodeFile(targetFile.absolutePath, opts)
-                                }.getOrNull()
+                            val bmp by produceState<android.graphics.Bitmap?>(initialValue = null, key1 = targetFile.absolutePath) {
+                                value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    runCatching {
+                                        val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
+                                        BitmapFactory.decodeFile(targetFile.absolutePath, opts)
+                                    }.getOrNull()
+                                }
                             }
                             if (bmp != null) {
                                 Image(
@@ -619,13 +621,13 @@ fun WallpaperCenterScreen(
             ) {
                 Column(
                     modifier = Modifier
-                        .fillMaxWidth(if (isCompact) 0.94f else 0.72f)
                         .widthIn(max = 680.dp)
+                        .fillMaxWidth(if (isCompact) 0.94f else 0.72f)
                         .heightIn(max = if (isCompact) 520.dp else 440.dp)
                         .clip(RoundedCornerShape(22.dp))
                         .background(bgPanel)
                         .border(1.dp, border, RoundedCornerShape(22.dp))
-                        .clickable(enabled = false) {}
+                        .noRippleClickable {}
                         .padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -1124,7 +1126,11 @@ fun CustomScreensaverOverlay(
                 modifier = Modifier.fillMaxSize()
             )
         } else if (hasMedia) {
-            val bmp = remember(mediaPath) { runCatching { BitmapFactory.decodeFile(mediaPath) }.getOrNull() }
+            val bmp by produceState<android.graphics.Bitmap?>(initialValue = null, key1 = mediaPath) {
+                value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    runCatching { BitmapFactory.decodeFile(mediaPath) }.getOrNull()
+                }
+            }
             if (bmp != null) {
                 Image(
                     bitmap = bmp.asImageBitmap(),

@@ -1,5 +1,9 @@
 package com.xingyuel.cockpit.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
+import java.io.File
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -617,8 +621,87 @@ private fun SoundEventEditorOverlay(
     var lead1 by remember(event) { mutableIntStateOf(initLeads[1]) }
     var lead2 by remember(event) { mutableIntStateOf(initLeads[2]) }
     var maxCap by remember(event) { mutableIntStateOf(soundManager.getDueMaxPerDay(event)) }
+    val context = LocalContext.current
     val hasRaw = soundManager.hasBuiltinRaw(event)
-    val customFile = soundManager.findCustomFile(event)
+    var audioRefreshTick by remember(event) { mutableIntStateOf(0) }
+    var audioFeedback by remember(event) { mutableStateOf("") }
+    val customFile = remember(event, audioRefreshTick) { soundManager.findCustomFile(event) }
+
+    fun clearOtherExts(dir: File, base: String, keepExt: String) {
+        listOf("mp3", "wav", "m4a", "ogg", "aac", "flac").forEach { e ->
+            if (!e.equals(keepExt, ignoreCase = true)) {
+                runCatching { File(dir, "$base.$e").delete() }
+            }
+        }
+    }
+
+    fun bindExistingAudioFile(src: File) {
+        runCatching {
+            val ext = src.extension.lowercase().takeIf { it in setOf("mp3", "wav", "m4a", "ogg", "aac", "flac") } ?: "mp3"
+            val dir = com.xingyuel.cockpit.storage.BinzStorage.soundDir(context)
+            if (!dir.exists()) dir.mkdirs()
+            clearOtherExts(dir, event.fileBase, ext)
+            val dst = File(dir, "${event.fileBase}.$ext")
+            if (src.absolutePath != dst.absolutePath) {
+                src.copyTo(dst, overwrite = true)
+            }
+            soundManager.refreshFileCache()
+            soundManager.setSourceMode(event, SoundSourceMode.CUSTOM_FILE)
+            mode = SoundSourceMode.CUSTOM_FILE
+            audioRefreshTick++
+            audioFeedback = "已绑定：${src.name}"
+        }.onFailure {
+            audioFeedback = "绑定失败：${it.message ?: "无法读取文件"}"
+        }
+    }
+
+    val audioPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        runCatching {
+            var displayName = "audio.mp3"
+            context.contentResolver.query(
+                uri,
+                arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                null, null, null
+            )?.use { c ->
+                if (c.moveToFirst()) {
+                    val idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) c.getString(idx)?.takeIf { it.isNotBlank() }?.let { displayName = it }
+                }
+            }
+            val rawExt = displayName.substringAfterLast('.', "").lowercase()
+            val ext = if (rawExt in setOf("mp3", "wav", "m4a", "ogg", "aac", "flac")) rawExt else "mp3"
+            val dir = com.xingyuel.cockpit.storage.BinzStorage.soundDir(context)
+            if (!dir.exists()) dir.mkdirs()
+            clearOtherExts(dir, event.fileBase, ext)
+            val dst = File(dir, "${event.fileBase}.$ext")
+            context.contentResolver.openInputStream(uri)?.use { ins ->
+                dst.outputStream().use { fos -> ins.copyTo(fos) }
+            } ?: error("无法读取音频流")
+            soundManager.refreshFileCache()
+            soundManager.setSourceMode(event, SoundSourceMode.CUSTOM_FILE)
+            mode = SoundSourceMode.CUSTOM_FILE
+            audioRefreshTick++
+            audioFeedback = "已导入并绑定：$displayName"
+        }.onFailure {
+            audioFeedback = "导入音频失败：${it.message ?: "请重试"}"
+        }
+    }
+
+    val libraryAudios by produceState<List<java.io.File>>(initialValue = emptyList(), key1 = audioRefreshTick) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val exts = setOf("mp3", "wav", "m4a", "ogg", "aac", "flac")
+            val dirs = listOf(
+                com.xingyuel.cockpit.storage.BinzStorage.soundDir(context),
+                com.xingyuel.cockpit.storage.BinzStorage.transferDir(context)
+            )
+            dirs.flatMap { d -> d.listFiles()?.toList().orEmpty() }
+                .filter { it.isFile && it.extension.lowercase() in exts }
+                .distinctBy { it.absolutePath }
+                .sortedByDescending { it.lastModified() }
+                .take(12)
+        }
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -634,8 +717,8 @@ private fun SoundEventEditorOverlay(
         ) {
             Column(
                 modifier = Modifier
-                    .fillMaxWidth(if (LocalCompactLayout.current) 0.96f else 0.72f)
-                    .widthIn(max = 640.dp)
+                    .widthIn(max = 520.dp)
+                    .fillMaxWidth(if (LocalCompactLayout.current) 0.94f else 0.56f)
                     .heightIn(max = 560.dp)
                     .clip(RoundedCornerShape(24.dp))
                     .background(Brush.verticalGradient(listOf(bgPanel, bgCard)))
@@ -721,22 +804,97 @@ private fun SoundEventEditorOverlay(
                         }
                     }
 
-                    OutlinedTextField(
-                        value = textInput,
-                        onValueChange = { textInput = it },
-                        label = { Text("自定义播报文案（车机文字播报时朗读）", fontSize = 12.sp) },
-                        singleLine = true,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = textPrimary,
-                            unfocusedTextColor = textPrimary,
-                            focusedBorderColor = accent,
-                            unfocusedBorderColor = border,
-                            focusedLabelColor = accent,
-                            unfocusedLabelColor = textSecondary
-                        ),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    if (mode == SoundSourceMode.CUSTOM_FILE) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(bgCard)
+                                .border(1.dp, accent.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (customFile != null) "当前音频：${customFile.name}" else "暂未绑定 MP3 / WAV 音频",
+                                        color = if (customFile != null) textPrimary else textSecondary,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = audioFeedback.ifBlank { "支持 MP3 / WAV / M4A / OGG，选择后自动绑定到「${event.label}」" },
+                                        color = if (audioFeedback.startsWith("已")) accent else textSecondary,
+                                        fontSize = 10.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(accent)
+                                        .bubbleClickable { audioPicker.launch(arrayOf("audio/*")) }
+                                        .padding(horizontal = 12.dp, vertical = 7.dp)
+                                ) {
+                                    Text("+ 选择本地音频", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                }
+                            }
+                            if (libraryAudios.isNotEmpty()) {
+                                Text("已存音频库（含双机传过来的音频，点选即绑定）：", color = textSecondary, fontSize = 10.5.sp)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    libraryAudios.forEach { f ->
+                                        val isCur = customFile?.absolutePath == f.absolutePath
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(if (isCur) accent.copy(alpha = 0.18f) else bgPanel)
+                                                .border(1.dp, if (isCur) accent else border, RoundedCornerShape(10.dp))
+                                                .bubbleClickable { bindExistingAudioFile(f) }
+                                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                                        ) {
+                                            Text(
+                                                text = f.name,
+                                                color = if (isCur) accent else textPrimary,
+                                                fontSize = 10.5.sp,
+                                                fontWeight = if (isCur) FontWeight.Bold else FontWeight.Medium,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        OutlinedTextField(
+                            value = textInput,
+                            onValueChange = { textInput = it },
+                            label = { Text("自定义播报文案（车机文字播报时朗读）", fontSize = 12.sp) },
+                            singleLine = true,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = textPrimary,
+                                unfocusedTextColor = textPrimary,
+                                focusedBorderColor = accent,
+                                unfocusedBorderColor = border,
+                                focusedLabelColor = accent,
+                                unfocusedLabelColor = textSecondary
+                            ),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
 
                     if (isDueEvent) {
                         Column(

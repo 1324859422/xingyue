@@ -266,23 +266,27 @@ fun ClusterEditorOverlay(
     var showSafeZones by remember { mutableStateOf(true) }
     var canvasSize by remember { mutableStateOf(IntSize(1, 1)) }
 
-    val skinBgBitmap: ImageBitmap? = remember(skin.id, skin.customImagePath, skin.bgDrawableRes) {
-        when {
-            skin.customImagePath != null -> {
-                val f = File(skin.customImagePath)
-                if (f.exists()) runCatching { BitmapFactory.decodeFile(skin.customImagePath)?.asImageBitmap() }.getOrNull() else null
+    val skinBgBitmap: ImageBitmap? by produceState<ImageBitmap?>(initialValue = null, skin.id, skin.customImagePath, skin.bgDrawableRes) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            when {
+                skin.customImagePath != null -> {
+                    val f = File(skin.customImagePath)
+                    if (f.exists()) runCatching { BitmapFactory.decodeFile(skin.customImagePath)?.asImageBitmap() }.getOrNull() else null
+                }
+                skin.bgDrawableRes != null -> {
+                    runCatching { BitmapFactory.decodeResource(context.resources, skin.bgDrawableRes)?.asImageBitmap() }.getOrNull()
+                }
+                else -> null
             }
-            skin.bgDrawableRes != null -> {
-                runCatching { BitmapFactory.decodeResource(context.resources, skin.bgDrawableRes)?.asImageBitmap() }.getOrNull()
-            }
-            else -> null
         }
     }
-    val skinOverlayBitmap: ImageBitmap? = remember(skin.id, skin.overlayImagePath) {
-        val op = skin.overlayImagePath
-        if (op != null && File(op).exists()) {
-            runCatching { BitmapFactory.decodeFile(op)?.asImageBitmap() }.getOrNull()
-        } else null
+    val skinOverlayBitmap: ImageBitmap? by produceState<ImageBitmap?>(initialValue = null, skin.id, skin.overlayImagePath) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val op = skin.overlayImagePath
+            if (op != null && File(op).exists()) {
+                runCatching { BitmapFactory.decodeFile(op)?.asImageBitmap() }.getOrNull()
+            } else null
+        }
     }
 
     var entered by remember { mutableStateOf(false) }
@@ -342,8 +346,8 @@ fun ClusterEditorOverlay(
         val maxCanvasH = (screenHdp * 0.44f).dp.coerceIn(132.dp, 260.dp)
         Column(
             modifier = Modifier
-                .fillMaxWidth(if (isCompact) 0.97f else 0.93f)
                 .widthIn(max = 1080.dp)
+                .fillMaxWidth(if (isCompact) 0.97f else 0.93f)
                 .heightIn(max = (screenHdp * 0.94f).dp)
                 .graphicsLayer {
                     scaleX = panelScale
@@ -353,7 +357,7 @@ fun ClusterEditorOverlay(
                 .clip(RoundedCornerShape(22.dp))
                 .background(modalBg)
                 .border(1.dp, border, RoundedCornerShape(22.dp))
-                .clickable(enabled = false) {}
+                .noRippleClickable {}
                 .verticalScroll(rememberScrollState())
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)

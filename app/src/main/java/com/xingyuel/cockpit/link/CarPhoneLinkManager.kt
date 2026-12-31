@@ -495,18 +495,22 @@ object CarPhoneLinkManager {
                 if (localIp.count { it == '.' } == 3) {
                     val prefix = localIp.substringBeforeLast('.')
                     val pool = Executors.newFixedThreadPool(12)
-                    for (host in 1..254) {
-                        val candidate = "$prefix.$host"
-                        if (candidate == localIp) continue
-                        pool.submit {
-                            val info = probePeerPing(candidate, 260)
-                            if (info != null) {
-                                recordDiscoveredPeer(info)
+                    try {
+                        for (host in 1..254) {
+                            val candidate = "$prefix.$host"
+                            if (candidate == localIp) continue
+                            pool.submit {
+                                val info = probePeerPing(candidate, 260)
+                                if (info != null) {
+                                    recordDiscoveredPeer(info)
+                                }
                             }
                         }
+                        pool.shutdown()
+                        pool.awaitTermination(4500L, TimeUnit.MILLISECONDS)
+                    } finally {
+                        pool.shutdownNow()
                     }
-                    pool.shutdown()
-                    pool.awaitTermination(4500L, TimeUnit.MILLISECONDS)
                 }
                 val found = _state.value.discoveredWifiPeers.size
                 _state.update { it.copy(
@@ -665,7 +669,7 @@ object CarPhoneLinkManager {
                     return@Thread
                 }
                 val sent = runCatching {
-                    synchronized(sock) {
+                    synchronized(btIoLock) {
                         sock.outputStream.write("OFFER:$offerJson\n".toByteArray(Charsets.UTF_8))
                         sock.outputStream.flush()
                     }
@@ -703,7 +707,7 @@ object CarPhoneLinkManager {
             val sock = btSocket
             if (st.btConnected && sock != null && sock.isConnected) {
                 val sent = runCatching {
-                    synchronized(sock) {
+                    synchronized(btIoLock) {
                         sock.outputStream.write("PULL_REQ:$reqJson\n".toByteArray(Charsets.UTF_8))
                         sock.outputStream.flush()
                     }
@@ -736,7 +740,7 @@ object CarPhoneLinkManager {
                     btSocket?.let { s ->
                         if (s.isConnected) {
                             runCatching {
-                                synchronized(s) {
+                                synchronized(btIoLock) {
                                     s.outputStream.write("PULL_REPLY:$replyJson\n".toByteArray(Charsets.UTF_8))
                                     s.outputStream.flush()
                                 }
@@ -821,7 +825,7 @@ object CarPhoneLinkManager {
                 btSocket?.let { s ->
                     if (s.isConnected) {
                         runCatching {
-                            synchronized(s) {
+                            synchronized(btIoLock) {
                                 s.outputStream.write("OFFER_REPLY:$replyJson\n".toByteArray(Charsets.UTF_8))
                                 s.outputStream.flush()
                             }

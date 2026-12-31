@@ -4905,7 +4905,7 @@ private fun CockpitApp(
                     .clip(RoundedCornerShape(20.dp))
                     .background(ui.bgPanel.copy(alpha = 0.97f))
                     .border(1.dp, ui.accent.copy(alpha = 0.35f), RoundedCornerShape(20.dp))
-                    .clickable(enabled = false) {}
+                    .noRippleClickable {}
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
@@ -5031,18 +5031,18 @@ private fun CockpitApp(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = 0.66f))
-                .clickable(enabled = false) {},
+                .noRippleClickable {},
             contentAlignment = Alignment.Center
         ) {
             Column(
                 modifier = Modifier
-                    .fillMaxWidth(0.92f)
                     .widthIn(max = 960.dp)
+                    .fillMaxWidth(0.92f)
                     .fillMaxHeight(0.88f)
                     .clip(RoundedCornerShape(22.dp))
                     .background(ui.bgPanel)
                     .border(1.dp, ui.accent.copy(alpha = 0.45f), RoundedCornerShape(22.dp))
-                    .clickable(enabled = false) {}
+                    .noRippleClickable {}
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -5100,11 +5100,7 @@ private fun CockpitApp(
         }
     }
 
-    AnimatedVisibility(
-        visible = showLinkOverlay,
-        enter = CockpitMotion.modalEnter(),
-        exit = CockpitMotion.modalExit()
-    ) {
+    if (showLinkOverlay) {
         CarPhoneLinkOverlay(
             bgMain = ui.bgMain,
             bgPanel = ui.bgPanel,
@@ -5123,11 +5119,7 @@ private fun CockpitApp(
         )
     }
 
-    AnimatedVisibility(
-        visible = showLinkFilePickerOverlay,
-        enter = CockpitMotion.modalEnter(),
-        exit = CockpitMotion.modalExit()
-    ) {
+    if (showLinkFilePickerOverlay) {
         InAppFilePickerOverlay(
             title = "选择要发送的${pendingLinkSendCategory.label}",
             filter = when (pendingLinkSendCategory) {
@@ -5161,6 +5153,14 @@ private fun CockpitApp(
     // V15.63 收到对端文件传输请求时全局弹窗确认（车机端/手机端通用）
     linkState.pendingIncomingOffer?.let { offer ->
         val fromLabel = if (offer.senderRole == "car") "车机端" else "手机端"
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = {},
+            properties = androidx.compose.ui.window.DialogProperties(
+                usePlatformDefaultWidth = false,
+                dismissOnBackPress = false,
+                dismissOnClickOutside = false
+            )
+        ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -5170,8 +5170,8 @@ private fun CockpitApp(
         ) {
             Column(
                 modifier = Modifier
-                    .fillMaxWidth(if (LocalCompactLayout.current) 0.90f else 0.46f)
                     .widthIn(max = 460.dp)
+                    .fillMaxWidth(if (LocalCompactLayout.current) 0.90f else 0.46f)
                     .clip(RoundedCornerShape(24.dp))
                     .background(v8Palette.modalBg)
                     .border(1.4.dp, ui.accent.copy(alpha = 0.65f), RoundedCornerShape(24.dp))
@@ -5248,6 +5248,7 @@ private fun CockpitApp(
                 }
             }
         }
+        }
     }
 
     // V16.86 统一双机互传弹窗（音频 / 壁纸与屏保 / 仪表表盘）
@@ -5299,6 +5300,14 @@ private fun CockpitApp(
     linkState.pendingIncomingPull?.let { pullReq ->
         val pullCat = com.xingyuel.cockpit.link.LinkTransferCategory.fromId(pullReq.category)
         val fromLabel = if (pullReq.senderRole == "car") "车机端" else "手机端"
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = {},
+            properties = androidx.compose.ui.window.DialogProperties(
+                usePlatformDefaultWidth = false,
+                dismissOnBackPress = false,
+                dismissOnClickOutside = false
+            )
+        ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -5308,8 +5317,8 @@ private fun CockpitApp(
         ) {
             Column(
                 modifier = Modifier
-                    .fillMaxWidth(if (LocalCompactLayout.current) 0.90f else 0.46f)
                     .widthIn(max = 460.dp)
+                    .fillMaxWidth(if (LocalCompactLayout.current) 0.90f else 0.46f)
                     .clip(RoundedCornerShape(24.dp))
                     .background(v8Palette.modalBg)
                     .border(1.4.dp, ui.accent.copy(alpha = 0.65f), RoundedCornerShape(24.dp))
@@ -5379,6 +5388,7 @@ private fun CockpitApp(
                     }
                 }
             }
+        }
         }
     }
 
@@ -8879,7 +8889,7 @@ private fun ImportSkinDialog(ui: UiPalette, onDismiss: () -> Unit, onConfirm: (S
         contentAlignment = Alignment.Center
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth(if (LocalCompactLayout.current) 0.94f else 0.56f).widthIn(max = 520.dp).clip(RoundedCornerShape(22.dp)).clickable(enabled = false) {}.background(ui.bgPanel).border(1.dp, ui.border, RoundedCornerShape(22.dp)).padding(18.dp),
+            modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth(if (LocalCompactLayout.current) 0.94f else 0.56f).clip(RoundedCornerShape(22.dp)).noRippleClickable {}.background(ui.bgPanel).border(1.dp, ui.border, RoundedCornerShape(22.dp)).padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text("把图片做成仪表盘皮肤", color = ui.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
@@ -9034,8 +9044,8 @@ private fun SafetyConfirmOverlay(req: SafetyConfirmRequest, ui: UiPalette, onDis
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth(0.84f)
                 .widthIn(max = 420.dp)
+                .fillMaxWidth(0.84f)
                 .graphicsLayer {
                     scaleX = cardScale
                     scaleY = cardScale
@@ -9185,9 +9195,9 @@ private fun ThemePreviewDialog(
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth(if (LocalCompactLayout.current) 0.94f else 0.86f)
                 .widthIn(max = 900.dp)
-                .clickable(enabled = false) {}
+                .fillMaxWidth(if (LocalCompactLayout.current) 0.94f else 0.86f)
+                .noRippleClickable {}
                 .clip(RoundedCornerShape(22.dp))
                 .background(ui.bgPanel)
                 .border(1.dp, ui.border, RoundedCornerShape(22.dp))
@@ -9988,7 +9998,7 @@ private fun ClusterCastScreen(
                     .clip(RoundedCornerShape(20.dp))
                     .background(ui.bgPanel.copy(alpha = 0.98f))
                     .border(1.4.dp, ui.accent.copy(alpha = 0.55f), RoundedCornerShape(20.dp))
-                    .clickable(enabled = false) {}
+                    .noRippleClickable {}
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
@@ -10052,12 +10062,12 @@ private fun ClusterCastScreen(
         ) {
             Column(
                 modifier = Modifier
-                    .fillMaxWidth(if (LocalCompactLayout.current) 0.94f else 0.76f)
                     .widthIn(max = 760.dp)
+                    .fillMaxWidth(if (LocalCompactLayout.current) 0.94f else 0.76f)
                     .clip(RoundedCornerShape(20.dp))
                     .background(ui.bgPanel)
                     .border(1.dp, ui.border, RoundedCornerShape(20.dp))
-                    .clickable(enabled = false) {}
+                    .noRippleClickable {}
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -10304,12 +10314,12 @@ private fun StartupSelfCheckOverlay(
         ) {
             Column(
                 modifier = Modifier
-                    .fillMaxWidth(if (LocalCompactLayout.current) 0.94f else 0.54f)
                     .widthIn(max = 560.dp)
+                    .fillMaxWidth(if (LocalCompactLayout.current) 0.94f else 0.54f)
                     .clip(RoundedCornerShape(24.dp))
                     .background(palette.modalBg)
                     .border(1.5.dp, statusColor.copy(alpha = 0.55f), RoundedCornerShape(24.dp))
-                    .clickable(enabled = false) {}
+                    .noRippleClickable {}
                     .padding(horizontal = 22.dp, vertical = 18.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -10447,12 +10457,12 @@ private fun VinEditorOverlay(
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth(if (LocalCompactLayout.current) 0.94f else 0.52f)
                 .widthIn(max = 480.dp)
+                .fillMaxWidth(if (LocalCompactLayout.current) 0.94f else 0.52f)
                 .clip(RoundedCornerShape(22.dp))
                 .background(palette.modalBg)
                 .border(1.5.dp, palette.accent.copy(alpha = 0.5f), RoundedCornerShape(22.dp))
-                .clickable(enabled = false) {}
+                .noRippleClickable {}
                 .padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -10614,9 +10624,9 @@ private fun AutoUpdateOverlay(
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth(if (LocalCompactLayout.current) 0.90f else 0.46f)
                 .widthIn(max = 500.dp)
-                .clickable(enabled = false) {}
+                .fillMaxWidth(if (LocalCompactLayout.current) 0.90f else 0.46f)
+                .noRippleClickable {}
                 .clip(RoundedCornerShape(26.dp))
                 .background(palette.modalBg)
                 .border(
@@ -10836,7 +10846,7 @@ private fun UnifiedProbeReportOverlay(
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth(if (LocalCompactLayout.current) 0.94f else 0.80f).widthIn(max = 820.dp).clickable(enabled = false) {}
+                .widthIn(max = 820.dp).fillMaxWidth(if (LocalCompactLayout.current) 0.94f else 0.80f).noRippleClickable {}
                 .clip(RoundedCornerShape(20.dp))
                 .background(ui.bgPanel)
                 .border(1.dp, ui.border, RoundedCornerShape(20.dp))
@@ -10931,7 +10941,7 @@ private fun SensorProbeReportOverlay(
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth(if (LocalCompactLayout.current) 0.94f else 0.76f).widthIn(max = 780.dp).clickable(enabled = false) {}
+                .widthIn(max = 780.dp).fillMaxWidth(if (LocalCompactLayout.current) 0.94f else 0.76f).noRippleClickable {}
                 .clip(RoundedCornerShape(20.dp))
                 .background(palette.modalBg)
                 .border(1.dp, palette.border, RoundedCornerShape(20.dp))
@@ -11122,10 +11132,10 @@ private fun ServiceStatusCenterOverlay(
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth(if (LocalCompactLayout.current) 0.94f else 0.78f)
                 .widthIn(max = 820.dp)
+                .fillMaxWidth(if (LocalCompactLayout.current) 0.94f else 0.78f)
                 .heightIn(max = 560.dp)
-                .clickable(enabled = false) {}
+                .noRippleClickable {}
                 .clip(RoundedCornerShape(22.dp))
                 .background(palette.modalBg)
                 .border(1.dp, palette.border, RoundedCornerShape(22.dp))

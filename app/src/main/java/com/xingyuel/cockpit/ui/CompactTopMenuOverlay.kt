@@ -109,7 +109,7 @@ fun CompactTopMenuOverlay(
                 .clip(RoundedCornerShape(18.dp))
                 .background(modalBg)
                 .border(1.dp, border, RoundedCornerShape(18.dp))
-                .clickable(enabled = false) {}
+                .noRippleClickable {}
                 .verticalScroll(rememberScrollState())
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)

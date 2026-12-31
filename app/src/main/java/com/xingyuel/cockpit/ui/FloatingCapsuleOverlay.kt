@@ -185,7 +185,7 @@ fun GlobalFloatingCapsuleOverlay(
                                 .clip(RoundedCornerShape(999.dp))
                                 .background(capsuleBg)
                                 .border(1.3.dp, activeAccent.copy(alpha = 0.72f), RoundedCornerShape(999.dp))
-                                .clickable(enabled = false) {}
+                                .noRippleClickable {}
                                 .padding(horizontal = 12.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -249,7 +249,7 @@ fun GlobalFloatingCapsuleOverlay(
                                 .clip(RoundedCornerShape(22.dp))
                                 .background(capsuleBg)
                                 .border(1.3.dp, Color(0xFFF59E0B).copy(alpha = 0.72f), RoundedCornerShape(22.dp))
-                                .clickable(enabled = false) {}
+                                .noRippleClickable {}
                                 .padding(horizontal = 14.dp, vertical = 10.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
@@ -363,7 +363,7 @@ fun GlobalFloatingCapsuleOverlay(
                                 .clip(RoundedCornerShape(22.dp))
                                 .background(capsuleBg)
                                 .border(1.3.dp, accent.copy(alpha = 0.72f), RoundedCornerShape(22.dp))
-                                .clickable(enabled = false) {}
+                                .noRippleClickable {}
                                 .padding(horizontal = 16.dp, vertical = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
@@ -447,7 +447,7 @@ fun GlobalFloatingCapsuleOverlay(
                                 .clip(RoundedCornerShape(999.dp))
                                 .background(capsuleBg)
                                 .border(1.3.dp, accent.copy(alpha = 0.72f), RoundedCornerShape(999.dp))
-                                .clickable(enabled = false) {}
+                                .noRippleClickable {}
                                 .padding(horizontal = 12.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp)
@@ -501,7 +501,7 @@ fun GlobalFloatingCapsuleOverlay(
                                 .clip(RoundedCornerShape(22.dp))
                                 .background(capsuleBg)
                                 .border(1.3.dp, accent.copy(alpha = 0.65f), RoundedCornerShape(22.dp))
-                                .clickable(enabled = false) {}
+                                .noRippleClickable {}
                                 .padding(horizontal = 14.dp, vertical = 11.dp),
                             verticalArrangement = Arrangement.spacedBy(9.dp)
                         ) {

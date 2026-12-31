@@ -122,12 +122,12 @@ fun UiStylePickerOverlay(
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth(if (LocalCompactLayout.current) 0.94f else 0.84f)
                 .widthIn(max = 880.dp)
+                .fillMaxWidth(if (LocalCompactLayout.current) 0.94f else 0.84f)
                 .clip(RoundedCornerShape(24.dp))
                 .background(palette.modalBg)
                 .border(1.5.dp, palette.border, RoundedCornerShape(24.dp))
-                .clickable(enabled = false) {}
+                .noRippleClickable {}
                 .padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -294,7 +294,7 @@ fun InterfaceStatusCenterDialog(
                 .clip(RoundedCornerShape(22.dp))
                 .background(palette.modalBg)
                 .border(1.dp, palette.border, RoundedCornerShape(22.dp))
-                .clickable(enabled = false) {}
+                .noRippleClickable {}
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -2379,12 +2379,12 @@ fun ProfileDatePickerOverlay(
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth(if (LocalCompactLayout.current) 0.94f else 0.56f)
                 .widthIn(max = 520.dp)
+                .fillMaxWidth(if (LocalCompactLayout.current) 0.94f else 0.56f)
                 .clip(RoundedCornerShape(22.dp))
                 .background(palette.modalBg)
                 .border(1.5.dp, palette.accent.copy(alpha = 0.5f), RoundedCornerShape(22.dp))
-                .clickable(enabled = false) {}
+                .noRippleClickable {}
                 .padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -2516,7 +2516,7 @@ fun NapModeOverlay(
         modifier = Modifier
             .fillMaxSize()
             .background(Color(0xFF04060A))
-            .clickable(enabled = false) {}
+            .noRippleClickable {}
     ) {
         Column(
             modifier = Modifier
@@ -2610,12 +2610,12 @@ fun PermissionCheckCenterDialog(
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth(if (LocalCompactLayout.current) 0.94f else 0.80f)
                 .widthIn(max = 840.dp)
+                .fillMaxWidth(if (LocalCompactLayout.current) 0.94f else 0.80f)
                 .clip(RoundedCornerShape(24.dp))
                 .background(palette.modalBg)
                 .border(1.dp, palette.border, RoundedCornerShape(24.dp))
-                .clickable(enabled = false) {}
+                .noRippleClickable {}
                 .padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {

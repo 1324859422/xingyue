@@ -236,7 +236,7 @@ fun TripRoundReportOverlay(
                 .clip(RoundedCornerShape(20.dp))
                 .background(modalBg)
                 .border(1.5.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(20.dp))
-                .clickable(enabled = false) {}
+                .noRippleClickable {}
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {

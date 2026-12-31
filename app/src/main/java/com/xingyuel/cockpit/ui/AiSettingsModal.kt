@@ -93,13 +93,13 @@ fun AiSettingsModal(
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth(if (isPortrait) 0.96f else 0.92f)
                 .widthIn(max = 920.dp)
+                .fillMaxWidth(if (isPortrait) 0.96f else 0.92f)
                 .fillMaxHeight(if (isPortrait) 0.88f else 0.86f)
                 .clip(RoundedCornerShape(22.dp))
                 .background(bgPanel)
                 .border(1.dp, border.copy(alpha = 0.85f), RoundedCornerShape(22.dp))
-                .clickable(enabled = false) {}
+                .noRippleClickable {}
                 .padding(horizontal = 14.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -660,7 +660,7 @@ private fun ModelSettingsTabContent(
                                     .clip(RoundedCornerShape(24.dp))
                                     .background(bgPanel)
                                     .border(1.3.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(24.dp))
-                                    .clickable(enabled = false) {}
+                                    .noRippleClickable {}
                                     .padding(16.dp),
                                 verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
