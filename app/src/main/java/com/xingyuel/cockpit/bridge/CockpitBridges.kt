@@ -745,6 +745,26 @@ object MediaNotificationStore {
         }.getOrNull()
     }
 
+    /** 检查指定播放器当前是否已建立活跃的 MediaSession 播放通道 */
+    fun hasActiveSessionForPackage(context: Context, pkg: String): Boolean {
+        if (pkg.isBlank() || !isNotificationAccessEnabled(context)) return false
+        return runCatching {
+            val mgr = context.getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager ?: return false
+            val comp = ComponentName(context, CockpitNotificationListener::class.java)
+            mgr.getActiveSessions(comp).any { it.packageName == pkg }
+        }.getOrDefault(false)
+    }
+
+    /** 检查当前系统是否有任意活跃 MediaSession 播放通道 */
+    fun hasAnyActiveSession(context: Context): Boolean {
+        if (!isNotificationAccessEnabled(context)) return false
+        return runCatching {
+            val mgr = context.getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager ?: return false
+            val comp = ComponentName(context, CockpitNotificationListener::class.java)
+            mgr.getActiveSessions(comp).isNotEmpty()
+        }.getOrDefault(false)
+    }
+
     /** 尝试直接唤醒指定包名的活跃媒体会话（手机与车机均可用，无需跳转离开） */
     fun controlMediaSessionForPackage(context: Context, pkg: String, keyCode: Int): Boolean {
         if (pkg.isBlank() || !isNotificationAccessEnabled(context)) return false

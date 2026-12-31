@@ -1493,36 +1493,68 @@ private fun CockpitApp(
     }
 
     var lastMediaKeyDispatchMs = 0L
+    val mediaDispatchBusy = remember { java.util.concurrent.atomic.AtomicBoolean(false) }
 
     fun sendMediaKeySmart(keyCode: Int) {
         val now = System.currentTimeMillis()
         if (now - lastMediaKeyDispatchMs < 280L) return
+        if (!mediaDispatchBusy.compareAndSet(false, true)) return
         lastMediaKeyDispatchMs = now
 
         scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            // 1. 优先通过系统 MediaSessionManager 直控当前活跃音乐播放器（实车 QQ音乐/网易云/蓝牙音乐最稳）
-            val sessionOk = runCatching {
-                MediaNotificationStore.controlActiveMediaSession(context, keyCode)
-            }.getOrDefault(false)
-            if (sessionOk) return@launch
+            try {
+                val notifyOk = MediaNotificationStore.isNotificationAccessEnabled(context)
+                val prefPkg = MediaNotificationStore.preferredPackage
+                val hasPrefSession = prefPkg.isNotBlank() && MediaNotificationStore.hasActiveSessionForPackage(context, prefPkg)
+                val hasAnySession = if (hasPrefSession) true else MediaNotificationStore.hasAnyActiveSession(context)
 
-            // 2. 若已连本机 ADB，依次尝试 media_session 命令与 input keyevent 兜底
-            if (adbConnected) {
-                val cmdName = when (keyCode) {
-                    KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> "play-pause"
-                    KeyEvent.KEYCODE_MEDIA_NEXT -> "next"
-                    KeyEvent.KEYCODE_MEDIA_PREVIOUS -> "previous"
-                    else -> null
+                // 1. 优先通过系统 MediaSessionManager 直控当前活跃音乐播放器（实车 QQ音乐/网易云/蓝牙音乐最稳）
+                if (hasAnySession) {
+                    val sessionOk = runCatching {
+                        MediaNotificationStore.controlActiveMediaSession(context, keyCode)
+                    }.getOrDefault(false)
+                    if (sessionOk) return@launch
                 }
-                val okCmd = if (cmdName != null) {
-                    adbClient.execShell("cmd media_session dispatch $cmdName").ok
-                } else false
-                val okKey = adbClient.sendKeyEvent(keyCode)
-                if (okCmd || okKey) ApiCallTracker.markCalled("adb_media_key")
-                if (!okCmd && !okKey) onSendMediaKeyFallback(keyCode)
-            } else {
-                // 3. 无 ADB 且未开通知权限时，走 AudioManager + 媒体按键广播（已在 IO 线程，不阻塞主线程）
+
+                // 2. 若通知权已开且未建立任何播放器通道，直接友好提示，避免向死通道连发 ADB/广播导致车机卡顿
+                if (notifyOk && !hasAnySession) {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                        val srcLabel = selectedMusicSource.ifBlank { "播放器" }
+                        onToast("$srcLabel 尚未建立播放通道，请先打开并点播一首歌")
+                    }
+                    return@launch
+                }
+
+                // 3. 若已连本机 ADB，依次尝试 media_session 命令（带超时），失败才退回 keyevent，绝不同时连发两遍
+                if (adbConnected) {
+                    val cmdName = when (keyCode) {
+                        KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> "play-pause"
+                        KeyEvent.KEYCODE_MEDIA_NEXT -> "next"
+                        KeyEvent.KEYCODE_MEDIA_PREVIOUS -> "previous"
+                        else -> null
+                    }
+                    val okCmd = if (cmdName != null) {
+                        kotlinx.coroutines.withTimeoutOrNull(1800L) {
+                            adbClient.execShell("cmd media_session dispatch $cmdName").ok
+                        } ?: false
+                    } else false
+                    if (okCmd) {
+                        ApiCallTracker.markCalled("adb_media_key")
+                        return@launch
+                    }
+                    val okKey = kotlinx.coroutines.withTimeoutOrNull(1800L) {
+                        adbClient.sendKeyEvent(keyCode)
+                    } ?: false
+                    if (okKey) {
+                        ApiCallTracker.markCalled("adb_media_key")
+                        return@launch
+                    }
+                }
+
+                // 4. 最后兜底：AudioManager + 媒体按键广播（已在 IO 线程，不阻塞主线程）
                 onSendMediaKeyFallback(keyCode)
+            } finally {
+                mediaDispatchBusy.set(false)
             }
         }
     }
@@ -4087,28 +4119,49 @@ private fun CockpitApp(
                     MediaNotificationStore.preferredPackage = pkg
                     prefs.edit().putString("music_src", name).putString("music_pkg", pkg).apply()
                     if (pkg.isNotBlank()) {
-                        if (adbConnected) {
-                            scope.launch {
-                                adbClient.launchAppInBackground(pkg, context.packageName)
-                                onToast("已切换并在后台唤醒 $name")
+                        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                            val wokenViaSession = runCatching {
+                                MediaNotificationStore.controlMediaSessionForPackage(context, pkg, KeyEvent.KEYCODE_MEDIA_PLAY)
+                            }.getOrDefault(false)
+                            if (wokenViaSession) {
+                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                    isMusicPlaying = true
+                                    onToast("已直接切换到 $name 播放")
+                                }
+                                return@launch
                             }
-                        } else if (MediaNotificationStore.controlMediaSessionForPackage(context, pkg, KeyEvent.KEYCODE_MEDIA_PLAY)) {
-                            isMusicPlaying = true
-                            onToast("已直接切换到 $name 播放")
-                        } else {
-                            val launch = context.packageManager.getLaunchIntentForPackage(pkg)
-                            if (launch != null) {
-                                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                runCatching { context.startActivity(launch) }
-                                onToast("已打开 $name")
-                            } else onToast("已切换音源为 $name")
+                            if (adbConnected) {
+                                val ok = kotlinx.coroutines.withTimeoutOrNull(3500L) {
+                                    adbClient.launchAppInBackground(pkg, context.packageName)
+                                } ?: false
+                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                    onToast(
+                                        if (ok) "已在后台唤醒 $name（若未自动播放，请先点播一首建立通道）"
+                                        else "唤醒 $name 超时，请手动打开并点播一首"
+                                    )
+                                }
+                            } else {
+                                val launch = context.packageManager.getLaunchIntentForPackage(pkg)
+                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                    if (launch != null) {
+                                        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        runCatching { context.startActivity(launch) }
+                                        onToast("已打开 $name（开始播放后切回即可同步）")
+                                    } else {
+                                        onToast("已切换音源为 $name")
+                                    }
+                                }
+                            }
                         }
                     } else onToast("已切换音源为 $name")
                 },
                 onPrev = { sendMediaKeySmart(KeyEvent.KEYCODE_MEDIA_PREVIOUS) },
                 onPlayPause = {
-                    isMusicPlaying = !isMusicPlaying
-                    sendMediaKeySmart(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+                    val nowClick = System.currentTimeMillis()
+                    if (nowClick - lastMediaKeyDispatchMs >= 280L) {
+                        isMusicPlaying = !isMusicPlaying
+                        sendMediaKeySmart(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+                    }
                 },
                 onNext = { sendMediaKeySmart(KeyEvent.KEYCODE_MEDIA_NEXT) },
                 onVolumeStep = { deltaPct ->
@@ -4121,7 +4174,11 @@ private fun CockpitApp(
                     volumePercent = targetPct.coerceIn(0, 100)
                     onSetVolumePercent(volumePercent)
                 },
-                onSeekTo = { posMs -> MediaNotificationStore.seekActiveMediaSession(context, posMs) },
+                onSeekTo = { posMs ->
+                    scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                        runCatching { MediaNotificationStore.seekActiveMediaSession(context, posMs) }
+                    }
+                },
                 onDismiss = { showMusicDetailOverlay = false }
             )
         }
