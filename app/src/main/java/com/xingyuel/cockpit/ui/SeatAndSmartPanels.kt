@@ -6,6 +6,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -45,8 +46,12 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.graphics.lerp
 import com.xingyuel.cockpit.automation.*
 import java.util.Locale
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.sqrt
 
 /**
  * V16.5 全新对称式「座椅总控台」：
@@ -99,10 +104,18 @@ fun DualSeatModelingSection(
     var passAnimDir by remember { mutableIntStateOf(0) }
     var showRecorderDialog by remember { mutableStateOf(false) }
 
-    val capsuleSurface = if (isLightMode) Color(0xFFE6ECF5) else bgCard.copy(alpha = 0.86f)
-    val capsuleBorderCol = if (isLightMode) Color(0xFF94A3B8) else border.copy(alpha = 0.65f)
-    val capsuleTextCol = if (isLightMode) Color(0xFF0F172A) else textPrimary
-    val capsuleShadow = if (isLightMode) 4.dp else 2.dp
+    val capsuleSurface = if (isLightMode) {
+        Color.White.copy(alpha = 0.88f)
+    } else {
+        bgCard.copy(alpha = 0.88f)
+    }
+    val capsuleBorderCol = if (isLightMode) {
+        border.copy(alpha = 0.85f)
+    } else {
+        border.copy(alpha = 0.65f)
+    }
+    val capsuleTextCol = textPrimary
+    val capsuleShadow = if (isLightMode) 3.dp else 2.dp
 
     LaunchedEffect(context) {
         SeatMotorController.ensureLoaded(context)
@@ -140,17 +153,23 @@ fun DualSeatModelingSection(
                 .clip(RoundedCornerShape(20.dp))
                 .background(
                     if (isLightMode) {
-                        Brush.verticalGradient(listOf(Color(0xFFF8FAFC), Color(0xFFEEF3F9)))
+                        Brush.verticalGradient(
+                            listOf(
+                                Color.White.copy(alpha = 0.86f),
+                                bgCard.copy(alpha = 0.92f)
+                            )
+                        )
                     } else {
-                        Brush.verticalGradient(listOf(bgPanel.copy(alpha = 0.78f), bgPanel.copy(alpha = 0.40f)))
+                        Brush.verticalGradient(
+                            listOf(
+                                bgPanel.copy(alpha = 0.88f),
+                                bgCard.copy(alpha = 0.62f)
+                            )
+                        )
                     }
                 )
-                .border(
-                    1.dp,
-                    if (isLightMode) Color(0xFFCBD5E1) else border.copy(alpha = 0.45f),
-                    RoundedCornerShape(20.dp)
-                )
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+                .border(1.dp, border.copy(alpha = 0.72f), RoundedCornerShape(20.dp))
+                .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             // 标题行
@@ -179,129 +198,66 @@ fun DualSeatModelingSection(
                 headerRight()
             }
 
-            // 视觉中心舞台：自适应车机超宽屏与手机横竖屏高度，默认渲染轻量 3D 座椅并支持矢量兜底
+            // 视觉中心舞台：严格分离「左控 + 原生 3D 座椅 + 右控」与底部滑轨控制栏，彻底杜绝任何遮挡或重叠
             val screenH = LocalConfiguration.current.screenHeightDp
-            val stageH = if (isPortrait) 260.dp else (screenH * 0.41f).coerceIn(208f, 286f).dp
-            Box(
+            val stageRowH = if (isPortrait) 216.dp else (screenH * 0.31f).coerceIn(176f, 224f).dp
+
+            var heightLevel by remember { mutableFloatStateOf(0.42f) }
+            var reclineLevel by remember { mutableFloatStateOf(0.35f) }
+            var cushionLevel by remember { mutableFloatStateOf(0.30f) }
+            LaunchedEffect(animAxis, animDir) {
+                while (animAxis != null && animDir != 0) {
+                    when (animAxis) {
+                        SeatAxis.HEIGHT -> heightLevel = (heightLevel + animDir * 0.04f).coerceIn(0f, 1f)
+                        SeatAxis.RECLINE -> reclineLevel = (reclineLevel - animDir * 0.04f).coerceIn(0f, 1f)
+                        SeatAxis.CUSHION -> cushionLevel = (cushionLevel + animDir * 0.04f).coerceIn(0f, 1f)
+                        else -> {}
+                    }
+                    kotlinx.coroutines.delay(50L)
+                }
+            }
+
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(stageH)
                     .clip(RoundedCornerShape(16.dp))
                     .background(
                         Brush.radialGradient(
                             colors = if (isLightMode) {
-                                listOf(Color(0xFFFFFFFF), Color(0xFFE9EFF8))
+                                listOf(
+                                    Color.White.copy(alpha = 0.78f),
+                                    accent.copy(alpha = 0.06f)
+                                )
                             } else {
-                                listOf(Color.White.copy(alpha = 0.055f), Color.Transparent)
+                                listOf(
+                                    accent.copy(alpha = 0.10f),
+                                    bgPanel.copy(alpha = 0.42f)
+                                )
                             }
                         )
                     )
+                    .border(1.dp, border.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                var heightLevel by remember { mutableFloatStateOf(0.42f) }
-                var reclineLevel by remember { mutableFloatStateOf(0.35f) }
-                var cushionLevel by remember { mutableFloatStateOf(0.30f) }
-                LaunchedEffect(animAxis, animDir) {
-                    while (animAxis != null && animDir != 0) {
-                        when (animAxis) {
-                            SeatAxis.HEIGHT -> heightLevel = (heightLevel + animDir * 0.04f).coerceIn(0f, 1f)
-                            SeatAxis.RECLINE -> reclineLevel = (reclineLevel - animDir * 0.04f).coerceIn(0f, 1f)
-                            SeatAxis.CUSHION -> cushionLevel = (cushionLevel + animDir * 0.04f).coerceIn(0f, 1f)
-                            else -> {}
-                        }
-                        kotlinx.coroutines.delay(50L)
-                    }
-                }
-                var useFallback25D by remember { mutableStateOf(false) }
-                var seat3dReady by remember { mutableStateOf(false) }
-                LaunchedEffect(useFallback25D) {
-                    if (!useFallback25D && !seat3dReady) {
-                        kotlinx.coroutines.delay(1600L)
-                        if (!seat3dReady) useFallback25D = true
-                    }
-                }
-                if (useFallback25D || !seat3dReady) {
-                    AnimatedSeatDiagram(
-                        heatLevel = heat,
-                        ventLevel = vent,
-                        activeAxis = animAxis,
-                        activeDir = animDir,
-                        slideProgress = slideProgress,
-                        accent = accent,
-                        isLightMode = isLightMode,
-                        modifier = Modifier
-                            .align(Alignment.Center)
-                            .padding(top = 6.dp, bottom = 52.dp)
-                            .size(width = if (isPortrait) 216.dp else 232.dp, height = (stageH - 54.dp).coerceAtLeast(150.dp))
-                    )
-                }
-                if (!useFallback25D) {
-                    Seat3DStage(
-                        isDark = !isLightMode,
-                        bgColor = if (isLightMode) Color(0xFFE9EFF8) else Color(0xFF0B1220),
-                        accent = accent,
-                        slideProgress = slideProgress,
-                        heightProgress = heightLevel,
-                        reclineProgress = reclineLevel,
-                        cushionProgress = cushionLevel,
-                        heatLevel = heat,
-                        ventLevel = vent,
-                        activeAxis = animAxis?.name ?: "",
-                        activeDir = animDir,
-                        onReady = { seat3dReady = true },
-                        onFallback = { useFallback25D = true },
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(bottom = 44.dp)
-                    )
-                }
-
-                // 左侧控制列：▲升/▼降 与 ↑抬/↓放 垂直排列，彻底杜绝重叠
-                Column(
+                // 上半区：左控按钮列 | 原生可拖拽旋转 3D 座椅 | 右控按钮列
+                Row(
                     modifier = Modifier
-                        .align(Alignment.CenterStart)
-                        .padding(start = 8.dp, bottom = 44.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                        .fillMaxWidth()
+                        .height(stageRowH),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    // 1. 升降（▲ 升 / ▼ 降）
-                    FloatingCapsulePair(
-                        topLabel = "▲ 升",
-                        bottomLabel = "▼ 降",
-                        topActive = animAxis == SeatAxis.HEIGHT && animDir > 0,
-                        bottomActive = animAxis == SeatAxis.HEIGHT && animDir < 0,
-                        surfaceColor = capsuleSurface,
-                        borderColor = capsuleBorderCol,
-                        textColor = capsuleTextCol,
-                        shadowDp = capsuleShadow,
-                        accent = accent,
-                        onTopPress = {
-                            CockpitBannerBus.setInteractionHold(true)
-                            onAnimChange(SeatAxis.HEIGHT, 1)
-                            SeatMotorController.startMove(context, SeatAxis.HEIGHT, true, areaId)
-                        },
-                        onTopRelease = {
-                            CockpitBannerBus.setInteractionHold(false)
-                            onAnimChange(null, 0)
-                            SeatMotorController.stopAxis(context, SeatAxis.HEIGHT, areaId)
-                        },
-                        onBottomPress = {
-                            CockpitBannerBus.setInteractionHold(true)
-                            onAnimChange(SeatAxis.HEIGHT, -1)
-                            SeatMotorController.startMove(context, SeatAxis.HEIGHT, false, areaId)
-                        },
-                        onBottomRelease = {
-                            CockpitBannerBus.setInteractionHold(false)
-                            onAnimChange(null, 0)
-                            SeatMotorController.stopAxis(context, SeatAxis.HEIGHT, areaId)
-                        }
-                    )
-
-                    // 3. 坐垫（↑ 抬 / ↓ 放）：仅主驾保留
-                    if (showCushionControls) {
+                    // 左侧控制列：▲升/▼降 与 ↑抬/↓放
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
                         FloatingCapsulePair(
-                            topLabel = "↑ 抬",
-                            bottomLabel = "↓ 放",
-                            topActive = animAxis == SeatAxis.CUSHION && animDir > 0,
-                            bottomActive = animAxis == SeatAxis.CUSHION && animDir < 0,
+                            topLabel = "▲ 升",
+                            bottomLabel = "▼ 降",
+                            topActive = animAxis == SeatAxis.HEIGHT && animDir > 0,
+                            bottomActive = animAxis == SeatAxis.HEIGHT && animDir < 0,
                             surfaceColor = capsuleSurface,
                             borderColor = capsuleBorderCol,
                             textColor = capsuleTextCol,
@@ -309,70 +265,130 @@ fun DualSeatModelingSection(
                             accent = accent,
                             onTopPress = {
                                 CockpitBannerBus.setInteractionHold(true)
-                                onAnimChange(SeatAxis.CUSHION, 1)
-                                SeatMotorController.startMove(context, SeatAxis.CUSHION, true, areaId)
+                                onAnimChange(SeatAxis.HEIGHT, 1)
+                                SeatMotorController.startMove(context, SeatAxis.HEIGHT, true, areaId)
                             },
                             onTopRelease = {
                                 CockpitBannerBus.setInteractionHold(false)
                                 onAnimChange(null, 0)
-                                SeatMotorController.stopAxis(context, SeatAxis.CUSHION, areaId)
+                                SeatMotorController.stopAxis(context, SeatAxis.HEIGHT, areaId)
                             },
                             onBottomPress = {
                                 CockpitBannerBus.setInteractionHold(true)
-                                onAnimChange(SeatAxis.CUSHION, -1)
-                                SeatMotorController.startMove(context, SeatAxis.CUSHION, false, areaId)
+                                onAnimChange(SeatAxis.HEIGHT, -1)
+                                SeatMotorController.startMove(context, SeatAxis.HEIGHT, false, areaId)
                             },
                             onBottomRelease = {
                                 CockpitBannerBus.setInteractionHold(false)
                                 onAnimChange(null, 0)
-                                SeatMotorController.stopAxis(context, SeatAxis.CUSHION, areaId)
+                                SeatMotorController.stopAxis(context, SeatAxis.HEIGHT, areaId)
                             }
                         )
+
+                        if (showCushionControls) {
+                            FloatingCapsulePair(
+                                topLabel = "↑ 抬",
+                                bottomLabel = "↓ 放",
+                                topActive = animAxis == SeatAxis.CUSHION && animDir > 0,
+                                bottomActive = animAxis == SeatAxis.CUSHION && animDir < 0,
+                                surfaceColor = capsuleSurface,
+                                borderColor = capsuleBorderCol,
+                                textColor = capsuleTextCol,
+                                shadowDp = capsuleShadow,
+                                accent = accent,
+                                onTopPress = {
+                                    CockpitBannerBus.setInteractionHold(true)
+                                    onAnimChange(SeatAxis.CUSHION, 1)
+                                    SeatMotorController.startMove(context, SeatAxis.CUSHION, true, areaId)
+                                },
+                                onTopRelease = {
+                                    CockpitBannerBus.setInteractionHold(false)
+                                    onAnimChange(null, 0)
+                                    SeatMotorController.stopAxis(context, SeatAxis.CUSHION, areaId)
+                                },
+                                onBottomPress = {
+                                    CockpitBannerBus.setInteractionHold(true)
+                                    onAnimChange(SeatAxis.CUSHION, -1)
+                                    SeatMotorController.startMove(context, SeatAxis.CUSHION, false, areaId)
+                                },
+                                onBottomRelease = {
+                                    CockpitBannerBus.setInteractionHold(false)
+                                    onAnimChange(null, 0)
+                                    SeatMotorController.stopAxis(context, SeatAxis.CUSHION, areaId)
+                                }
+                            )
+                        }
                     }
+
+                    // 中央：纯原生可旋转 3D 座椅模型（零 WebView/WebGL 兼容问题，100% 适配所有主题）
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                    ) {
+                        InteractiveSeat3DCanvas(
+                            isDark = !isLightMode,
+                            accent = accent,
+                            textSecondary = textSecondary,
+                            slideProgress = slideProgress,
+                            heightProgress = heightLevel,
+                            reclineProgress = reclineLevel,
+                            cushionProgress = cushionLevel,
+                            heatLevel = heat,
+                            ventLevel = vent,
+                            isAdjusting = animAxis != null,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        Text(
+                            text = "3D · 拖动旋转",
+                            color = textSecondary.copy(alpha = 0.65f),
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = 2.dp)
+                        )
+                    }
+
+                    // 右侧控制列：↖立 / ↘仰
+                    FloatingCapsulePair(
+                        topLabel = "↖ 立",
+                        bottomLabel = "↘ 仰",
+                        topActive = animAxis == SeatAxis.RECLINE && animDir > 0,
+                        bottomActive = animAxis == SeatAxis.RECLINE && animDir < 0,
+                        surfaceColor = capsuleSurface,
+                        borderColor = capsuleBorderCol,
+                        textColor = capsuleTextCol,
+                        shadowDp = capsuleShadow,
+                        accent = accent,
+                        onTopPress = {
+                            CockpitBannerBus.setInteractionHold(true)
+                            onAnimChange(SeatAxis.RECLINE, 1)
+                            SeatMotorController.startMove(context, SeatAxis.RECLINE, true, areaId)
+                        },
+                        onTopRelease = {
+                            CockpitBannerBus.setInteractionHold(false)
+                            onAnimChange(null, 0)
+                            SeatMotorController.stopAxis(context, SeatAxis.RECLINE, areaId)
+                        },
+                        onBottomPress = {
+                            CockpitBannerBus.setInteractionHold(true)
+                            onAnimChange(SeatAxis.RECLINE, -1)
+                            SeatMotorController.startMove(context, SeatAxis.RECLINE, false, areaId)
+                        },
+                        onBottomRelease = {
+                            CockpitBannerBus.setInteractionHold(false)
+                            onAnimChange(null, 0)
+                            SeatMotorController.stopAxis(context, SeatAxis.RECLINE, areaId)
+                        }
+                    )
                 }
 
-                // 2. 靠背（↖ 立 / ↘ 仰）
-                FloatingCapsulePair(
-                    topLabel = "↖ 立",
-                    bottomLabel = "↘ 仰",
-                    topActive = animAxis == SeatAxis.RECLINE && animDir > 0,
-                    bottomActive = animAxis == SeatAxis.RECLINE && animDir < 0,
-                    surfaceColor = capsuleSurface,
-                    borderColor = capsuleBorderCol,
-                    textColor = capsuleTextCol,
-                    shadowDp = capsuleShadow,
-                    accent = accent,
-                    onTopPress = {
-                        CockpitBannerBus.setInteractionHold(true)
-                        onAnimChange(SeatAxis.RECLINE, 1)
-                        SeatMotorController.startMove(context, SeatAxis.RECLINE, true, areaId)
-                    },
-                    onTopRelease = {
-                        CockpitBannerBus.setInteractionHold(false)
-                        onAnimChange(null, 0)
-                        SeatMotorController.stopAxis(context, SeatAxis.RECLINE, areaId)
-                    },
-                    onBottomPress = {
-                        CockpitBannerBus.setInteractionHold(true)
-                        onAnimChange(SeatAxis.RECLINE, -1)
-                        SeatMotorController.startMove(context, SeatAxis.RECLINE, false, areaId)
-                    },
-                    onBottomRelease = {
-                        CockpitBannerBus.setInteractionHold(false)
-                        onAnimChange(null, 0)
-                        SeatMotorController.stopAxis(context, SeatAxis.RECLINE, areaId)
-                    },
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .padding(end = 8.dp, bottom = 36.dp)
-                )
-
-                // 4. 滑轨下方：实时线性刻度尺（前 —— · —— 后）+ 横向实体长胶囊（◀ 前 | 后 ▶）
+                // 下半区：独立滑轨刻度尺 + ◀ 前 | 后 ▶ 横向胶囊
                 Column(
                     modifier = Modifier
-                        .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                        .padding(horizontal = 6.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
@@ -383,17 +399,17 @@ fun DualSeatModelingSection(
                         accent = accent,
                         textSecondary = textSecondary,
                         isLightMode = isLightMode,
-                        modifier = Modifier.fillMaxWidth(0.86f)
+                        modifier = Modifier.fillMaxWidth(0.92f)
                     )
 
                     Row(
                         modifier = Modifier
-                            .fillMaxWidth(0.84f)
+                            .fillMaxWidth(0.88f)
                             .shadow(capsuleShadow, RoundedCornerShape(999.dp))
                             .clip(RoundedCornerShape(999.dp))
                             .background(capsuleSurface)
                             .border(
-                                1.3.dp,
+                                1.2.dp,
                                 if (animAxis == SeatAxis.SLIDE) accent else capsuleBorderCol,
                                 RoundedCornerShape(999.dp)
                             )
@@ -419,9 +435,9 @@ fun DualSeatModelingSection(
                         )
                         Box(
                             modifier = Modifier
-                                .width(1.2.dp)
+                                .width(1.dp)
                                 .height(16.dp)
-                                .background(capsuleBorderCol.copy(alpha = 0.7f))
+                                .background(capsuleBorderCol.copy(alpha = 0.6f))
                         )
                         FloatingCapsuleArrow(
                             label = "后 ▶",
@@ -1444,24 +1460,24 @@ private fun FloatingCapsulePair(
 ) {
     Column(
         modifier = modifier
-            .shadow(shadowDp, RoundedCornerShape(22.dp))
-            .clip(RoundedCornerShape(22.dp))
+            .shadow(shadowDp, RoundedCornerShape(18.dp))
+            .clip(RoundedCornerShape(18.dp))
             .background(surfaceColor)
             .border(
-                1.3.dp,
+                1.1.dp,
                 if (topActive || bottomActive) accent else borderColor,
-                RoundedCornerShape(22.dp)
+                RoundedCornerShape(18.dp)
             )
-            .padding(4.dp),
+            .padding(3.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(3.dp)
+        verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
         FloatingCapsuleArrow(topLabel, topActive, textColor, accent, onTopPress, onTopRelease)
         Box(
             modifier = Modifier
-                .width(34.dp)
+                .width(30.dp)
                 .height(1.dp)
-                .background(borderColor.copy(alpha = 0.55f))
+                .background(borderColor.copy(alpha = 0.45f))
         )
         FloatingCapsuleArrow(bottomLabel, bottomActive, textColor, accent, onBottomPress, onBottomRelease)
     }
@@ -1497,13 +1513,13 @@ private fun FloatingCapsuleArrow(
                     }
                 )
             }
-            .padding(horizontal = 13.dp, vertical = 9.dp),
+            .padding(horizontal = 11.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center
     ) {
         Text(
             label,
             color = if (hi) Color.White else textColor,
-            fontSize = 12.sp,
+            fontSize = 11.sp,
             fontWeight = FontWeight.ExtraBold,
             maxLines = 1,
             softWrap = false
@@ -2073,95 +2089,293 @@ private fun MiniStepper(
     }
 }
 
-@SuppressLint("SetJavaScriptEnabled")
+/**
+ * 纯原生 Compose 3D 座椅渲染器（真实透视投影 + 深度排序 + 双光源明暗着色 + 拖拽旋转 + 双击复位）：
+ * - 彻底告别 WebView/WebGL 在车机上黑屏/空白/主题不搭的问题
+ * - 100% 跟随任意主题色（浅色/深色/粉/绿/蓝等）与 4 轴实时运动
+ */
+private data class Vec3(val x: Float, val y: Float, val z: Float)
+private data class Face3D(val v0: Vec3, val v1: Vec3, val v2: Vec3, val v3: Vec3, val baseColor: Color, val strokeAlpha: Float = 0.22f, val emissive: Float = 0f)
+
 @Composable
-private fun Seat3DStage(
+private fun InteractiveSeat3DCanvas(
     isDark: Boolean,
-    bgColor: Color,
     accent: Color,
+    textSecondary: Color,
     slideProgress: Float,
     heightProgress: Float,
     reclineProgress: Float,
     cushionProgress: Float,
     heatLevel: Int,
     ventLevel: Int,
-    activeAxis: String,
-    activeDir: Int,
-    onReady: () -> Unit,
-    onFallback: () -> Unit,
+    isAdjusting: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val accentHex = remember(accent) {
-        String.format("#%06X", 0xFFFFFF and accent.toArgb())
-    }
-    val bgHex = remember(bgColor) {
-        String.format("#%06X", 0xFFFFFF and bgColor.toArgb())
-    }
-    var webViewRef by remember { mutableStateOf<WebView?>(null) }
-    var pageLoaded by remember { mutableStateOf(false) }
+    // 默认 3/4 侧前左视角，一眼就能看出立体感；拖动可 3D 旋转，双击平滑复位
+    var targetYaw by remember { mutableFloatStateOf(-0.34f) }
+    var targetPitch by remember { mutableFloatStateOf(0.24f) }
 
-    val stateJson = remember(
-        isDark, bgHex, accentHex, slideProgress, heightProgress, reclineProgress,
-        cushionProgress, heatLevel, ventLevel, activeAxis, activeDir
-    ) {
-        "{\"isDark\":$isDark,\"bgHex\":\"$bgHex\",\"accentHex\":\"$accentHex\",\"slide\":$slideProgress," +
-            "\"height\":$heightProgress,\"recline\":$reclineProgress,\"cushion\":$cushionProgress," +
-            "\"heat\":$heatLevel,\"vent\":$ventLevel,\"activeAxis\":\"$activeAxis\",\"activeDir\":$activeDir}"
-    }
-
-    LaunchedEffect(pageLoaded, stateJson) {
-        if (pageLoaded) {
-            webViewRef?.evaluateJavascript("window.Seat3D && window.Seat3D.setState($stateJson);", null)
-        }
-    }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            webViewRef?.let { wv ->
-                runCatching {
-                    wv.evaluateJavascript("window.Seat3D && window.Seat3D.setActive(false);", null)
-                    wv.onPause()
-                    wv.destroy()
-                }
-            }
-            webViewRef = null
-        }
-    }
-
-    AndroidView(
-        factory = { ctx ->
-            WebView(ctx).apply {
-                setBackgroundColor(bgColor.toArgb())
-                setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
-                settings.javaScriptEnabled = true
-                settings.domStorageEnabled = false
-                settings.allowFileAccess = true
-                settings.useWideViewPort = true
-                settings.loadWithOverviewMode = true
-                isVerticalScrollBarEnabled = false
-                isHorizontalScrollBarEnabled = false
-                addJavascriptInterface(object {
-                    @JavascriptInterface
-                    fun onSeat3DReady() {
-                        post { onReady() }
-                    }
-
-                    @JavascriptInterface
-                    fun onWebGLError(@Suppress("UNUSED_PARAMETER") code: String) {
-                        post { onFallback() }
-                    }
-                }, "AndroidSeat3D")
-                webViewClient = object : WebViewClient() {
-                    override fun onPageFinished(view: WebView?, url: String?) {
-                        pageLoaded = true
-                        view?.evaluateJavascript("window.Seat3D && window.Seat3D.setState($stateJson);", null)
-                    }
-                }
-                loadUrl("file:///android_asset/seat3d.html")
-                webViewRef = this
-            }
-        },
-        modifier = modifier
+    val yaw by animateFloatAsState(
+        targetValue = targetYaw,
+        animationSpec = tween(durationMillis = 120),
+        label = "seat3d_yaw"
     )
+    val pitch by animateFloatAsState(
+        targetValue = targetPitch,
+        animationSpec = tween(durationMillis = 120),
+        label = "seat3d_pitch"
+    )
+    val slide by animateFloatAsState(
+        targetValue = slideProgress.coerceIn(0f, 1f),
+        animationSpec = tween(durationMillis = 90),
+        label = "seat3d_slide"
+    )
+    val height by animateFloatAsState(
+        targetValue = heightProgress.coerceIn(0f, 1f),
+        animationSpec = tween(durationMillis = 90),
+        label = "seat3d_height"
+    )
+    val recline by animateFloatAsState(
+        targetValue = reclineProgress.coerceIn(0f, 1f),
+        animationSpec = tween(durationMillis = 90),
+        label = "seat3d_recline"
+    )
+    val cushion by animateFloatAsState(
+        targetValue = cushionProgress.coerceIn(0f, 1f),
+        animationSpec = tween(durationMillis = 90),
+        label = "seat3d_cushion"
+    )
+
+    // 根据当前主题色柔和调出皮革主色、侧翼深色与金属滑轨色
+    val leatherMain = remember(isDark, accent) {
+        if (isDark) lerp(Color(0xFF334155), accent, 0.14f)
+        else lerp(Color(0xFF64748B), accent, 0.16f)
+    }
+    val leatherBolster = remember(isDark, accent) {
+        if (isDark) lerp(Color(0xFF1E293B), accent, 0.18f)
+        else lerp(Color(0xFF475569), accent, 0.20f)
+    }
+    val metalRail = if (isDark) Color(0xFF94A3B8) else Color(0xFF8C9AAD)
+    val thermalColor = when {
+        heatLevel > 0 -> if (heatLevel >= 3) Color(0xFFEF4444) else Color(0xFFF97316)
+        ventLevel > 0 -> Color(0xFF06B6D4)
+        else -> Color.Transparent
+    }
+    val thermalStrength = when {
+        heatLevel > 0 -> 0.28f + heatLevel * 0.18f
+        ventLevel > 0 -> 0.26f + ventLevel * 0.18f
+        else -> 0f
+    }
+
+    Canvas(
+        modifier = modifier
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onDoubleTap = {
+                        targetYaw = -0.34f
+                        targetPitch = 0.24f
+                    }
+                )
+            }
+            .pointerInput(Unit) {
+                detectDragGestures { change, dragAmount ->
+                    change.consume()
+                    targetYaw = (targetYaw - dragAmount.x * 0.0085f).coerceIn(-1.25f, 1.25f)
+                    targetPitch = (targetPitch + dragAmount.y * 0.0065f).coerceIn(0.02f, 0.68f)
+                }
+            }
+    ) {
+        val w = size.width
+        val h = size.height
+        if (w < 10f || h < 10f) return@Canvas
+
+        val scaleBase = minOf(w * 0.44f, h * 0.48f)
+        val cx = w * 0.50f
+        val cy = h * 0.58f
+        val camDist = 3.65f
+
+        val cosY = cos(yaw)
+        val sinY = sin(yaw)
+        val cosP = cos(pitch)
+        val sinP = sin(pitch)
+
+        fun rotZ(p: Vec3, pivot: Vec3, angle: Float): Vec3 {
+            val dx = p.x - pivot.x
+            val dy = p.y - pivot.y
+            val ca = cos(angle)
+            val sa = sin(angle)
+            return Vec3(
+                pivot.x + dx * ca - dy * sa,
+                pivot.y + dx * sa + dy * ca,
+                p.z
+            )
+        }
+
+        fun transformCam(p: Vec3): Vec3 {
+            // Rotate around Y (yaw)
+            val x1 = p.x * cosY + p.z * sinY
+            val z1 = -p.x * sinY + p.z * cosY
+            // Rotate around X (pitch)
+            val y2 = p.y * cosP - z1 * sinP
+            val z2 = p.y * sinP + z1 * cosP
+            return Vec3(x1, y2, z2)
+        }
+
+        fun project(cp: Vec3): Offset {
+            val persp = camDist / (camDist - cp.z).coerceAtLeast(0.8f)
+            return Offset(cx + cp.x * scaleBase * persp, cy - cp.y * scaleBase * persp)
+        }
+
+        val faces = ArrayList<Face3D>(96)
+
+        fun addBox(
+            minX: Float, maxX: Float,
+            minY: Float, maxY: Float,
+            minZ: Float, maxZ: Float,
+            color: Color,
+            strokeAlpha: Float = 0.22f,
+            emissive: Float = 0f,
+            xform: (Vec3) -> Vec3 = { it }
+        ) {
+            val v000 = xform(Vec3(minX, minY, minZ))
+            val v100 = xform(Vec3(maxX, minY, minZ))
+            val v110 = xform(Vec3(maxX, maxY, minZ))
+            val v010 = xform(Vec3(minX, maxY, minZ))
+            val v001 = xform(Vec3(minX, minY, maxZ))
+            val v101 = xform(Vec3(maxX, minY, maxZ))
+            val v111 = xform(Vec3(maxX, maxY, maxZ))
+            val v011 = xform(Vec3(minX, maxY, maxZ))
+            // 6 outward faces
+            faces.add(Face3D(v001, v101, v111, v011, color, strokeAlpha, emissive)) // front +Z
+            faces.add(Face3D(v100, v000, v010, v110, color, strokeAlpha, emissive)) // back -Z
+            faces.add(Face3D(v101, v100, v110, v111, color, strokeAlpha, emissive)) // right +X
+            faces.add(Face3D(v000, v001, v011, v010, color, strokeAlpha, emissive)) // left -X
+            faces.add(Face3D(v011, v111, v110, v010, color, strokeAlpha, emissive)) // top +Y
+            faces.add(Face3D(v000, v100, v101, v001, color, strokeAlpha, emissive)) // bottom -Y
+        }
+
+        // 1. 固定金属滑轨（-X 朝左车头，+X 朝右车尾）
+        addBox(-0.88f, 0.88f, -0.56f, -0.49f, 0.24f, 0.33f, metalRail, 0.28f)
+        addBox(-0.88f, 0.88f, -0.56f, -0.49f, -0.33f, -0.24f, metalRail, 0.28f)
+
+        // 地面柔和投影椭圆
+        val slideX = (0.5f - slide) * 0.44f
+        val shadowCenter = project(transformCam(Vec3(slideX, -0.58f, 0f)))
+        drawOval(
+            color = if (isDark) Color.Black.copy(alpha = 0.36f) else textSecondary.copy(alpha = 0.16f),
+            topLeft = Offset(shadowCenter.x - scaleBase * 0.72f, shadowCenter.y - scaleBase * 0.16f),
+            size = Size(scaleBase * 1.44f, scaleBase * 0.32f)
+        )
+
+        // 2. 座椅整体随滑轨 X 与高度 Y 移动
+        val liftY = (height - 0.42f) * 0.18f
+        val baseXform: (Vec3) -> Vec3 = { p -> Vec3(p.x + slideX, p.y + liftY, p.z) }
+
+        // 底部电动升降金属支架
+        addBox(-0.34f, 0.34f, -0.49f, -0.34f, -0.26f, 0.26f, metalRail.copy(alpha = 0.9f), 0.24f, 0f, baseXform)
+
+        // 3. 坐垫（绕后部枢轴旋转，抬放前端）
+        val cushionPivot = Vec3(0.24f, -0.27f, 0f)
+        val cushionAngle = -cushion * 0.18f
+        val cushionXform: (Vec3) -> Vec3 = { p -> baseXform(rotZ(p, cushionPivot, cushionAngle)) }
+
+        addBox(-0.56f, 0.24f, -0.33f, -0.17f, -0.30f, 0.30f, leatherMain, 0.20f, 0f, cushionXform)
+        // 前端腿托圆润凸起
+        addBox(-0.68f, -0.54f, -0.31f, -0.19f, -0.29f, 0.29f, leatherMain, 0.18f, 0f, cushionXform)
+        // 坐垫两侧包裹侧翼
+        addBox(-0.52f, 0.20f, -0.29f, -0.11f, 0.24f, 0.38f, leatherBolster, 0.22f, 0f, cushionXform)
+        addBox(-0.52f, 0.20f, -0.29f, -0.11f, -0.38f, -0.24f, leatherBolster, 0.22f, 0f, cushionXform)
+        // 坐垫加热/通风发光垫
+        if (thermalStrength > 0f) {
+            addBox(-0.44f, 0.12f, -0.165f, -0.145f, -0.20f, 0.20f, thermalColor, 0.1f, thermalStrength, cushionXform)
+        }
+
+        // 4. 靠背（绕髋部枢轴后仰/立起）
+        val backPivot = Vec3(0.24f, -0.20f, 0f)
+        val backAngle = -(0.14f + recline * 0.52f)
+        val backXform: (Vec3) -> Vec3 = { p -> baseXform(rotZ(p, backPivot, backAngle)) }
+
+        // 靠背主骨架
+        addBox(0.16f, 0.34f, -0.20f, 0.72f, -0.28f, 0.28f, leatherMain, 0.20f, 0f, backXform)
+        // 腰托微凸
+        addBox(0.11f, 0.18f, -0.02f, 0.24f, -0.24f, 0.24f, leatherMain, 0.16f, 0f, backXform)
+        // 靠背左右运动侧翼
+        addBox(0.10f, 0.33f, -0.16f, 0.68f, 0.23f, 0.37f, leatherBolster, 0.22f, 0f, backXform)
+        addBox(0.10f, 0.33f, -0.16f, 0.68f, -0.37f, -0.23f, leatherBolster, 0.22f, 0f, backXform)
+        // 主题色缝线饰条（调节时高亮发光）
+        val trimEmissive = if (isAdjusting) 0.55f else 0.18f
+        addBox(0.09f, 0.14f, 0.02f, 0.62f, 0.21f, 0.245f, accent, 0.1f, trimEmissive, backXform)
+        addBox(0.09f, 0.14f, 0.02f, 0.62f, -0.245f, -0.21f, accent, 0.1f, trimEmissive, backXform)
+        // 靠背加热/通风发光垫
+        if (thermalStrength > 0f) {
+            addBox(0.14f, 0.165f, 0.04f, 0.58f, -0.19f, 0.19f, thermalColor, 0.1f, thermalStrength, backXform)
+        }
+
+        // 头枕双金属支杆与圆润头枕
+        addBox(0.22f, 0.26f, 0.72f, 0.87f, 0.09f, 0.13f, metalRail, 0.24f, 0f, backXform)
+        addBox(0.22f, 0.26f, 0.72f, 0.87f, -0.13f, -0.09f, metalRail, 0.24f, 0f, backXform)
+        addBox(0.13f, 0.31f, 0.85f, 1.07f, -0.18f, 0.18f, leatherBolster, 0.22f, 0f, backXform)
+        addBox(0.09f, 0.15f, 0.87f, 1.05f, -0.16f, 0.16f, leatherMain, 0.16f, 0f, backXform)
+
+        // 光照向量（归一化）
+        fun norm(v: Vec3): Vec3 {
+            val l = sqrt(v.x * v.x + v.y * v.y + v.z * v.z).coerceAtLeast(1e-5f)
+            return Vec3(v.x / l, v.y / l, v.z / l)
+        }
+        val keyLight = norm(Vec3(-0.45f, 0.72f, 0.62f))
+        val rimLight = norm(Vec3(0.65f, 0.35f, -0.55f))
+
+        // 变换并按平均深度 Z 从远到近排序（画家算法）
+        data class DrawFace(val path: Path, val depth: Float, val fill: Color, val stroke: Color)
+        val drawList = ArrayList<DrawFace>(faces.size)
+        for (f in faces) {
+            val c0 = transformCam(f.v0)
+            val c1 = transformCam(f.v1)
+            val c2 = transformCam(f.v2)
+            val c3 = transformCam(f.v3)
+
+            // Face normal in camera space
+            val e1x = c1.x - c0.x; val e1y = c1.y - c0.y; val e1z = c1.z - c0.z
+            val e2x = c2.x - c0.x; val e2y = c2.y - c0.y; val e2z = c2.z - c0.z
+            val nx = e1y * e2z - e1z * e2y
+            val ny = e1z * e2x - e1x * e2z
+            val nz = e1x * e2y - e1y * e2x
+            // Back-face culling
+            if (nz <= 0f) continue
+
+            val n = norm(Vec3(nx, ny, nz))
+            val dKey = (n.x * keyLight.x + n.y * keyLight.y + n.z * keyLight.z).coerceAtLeast(0f)
+            val dRim = (n.x * rimLight.x + n.y * rimLight.y + n.z * rimLight.z).coerceAtLeast(0f)
+            val lit = (0.42f + dKey * 0.56f + dRim * 0.24f + f.emissive).coerceIn(0.28f, 1.28f)
+
+            val shaded = Color(
+                red = (f.baseColor.red * lit).coerceIn(0f, 1f),
+                green = (f.baseColor.green * lit).coerceIn(0f, 1f),
+                blue = (f.baseColor.blue * lit).coerceIn(0f, 1f),
+                alpha = f.baseColor.alpha
+            )
+
+            val p0 = project(c0)
+            val p1 = project(c1)
+            val p2 = project(c2)
+            val p3 = project(c3)
+            val path = Path().apply {
+                moveTo(p0.x, p0.y)
+                lineTo(p1.x, p1.y)
+                lineTo(p2.x, p2.y)
+                lineTo(p3.x, p3.y)
+                close()
+            }
+            val depth = (c0.z + c1.z + c2.z + c3.z) * 0.25f
+            val strokeCol = if (isDark) Color.White.copy(alpha = f.strokeAlpha * 0.5f) else Color.Black.copy(alpha = f.strokeAlpha * 0.45f)
+            drawList.add(DrawFace(path, depth, shaded, strokeCol))
+        }
+        drawList.sortBy { it.depth }
+        for (df in drawList) {
+            drawPath(df.path, df.fill)
+            drawPath(df.path, df.stroke, style = Stroke(width = 0.8f))
+        }
+    }
 }
+
 
