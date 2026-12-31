@@ -1298,6 +1298,23 @@ private fun CockpitApp(
             }
         }
     }
+    // V16.83 虚拟车机模拟循环（仅未连接实车 VHAL 时生效，供双机联调测试）
+    val virtualSimState by com.xingyuel.cockpit.car.VirtualCarSimulator.state.collectAsState()
+    LaunchedEffect(virtualSimState.enabled, virtualSimState.scenario) {
+        if (!virtualSimState.enabled) return@LaunchedEffect
+        var tick = 0
+        while (virtualSimState.enabled) {
+            if (!onBridge.isConnected) {
+                val next = com.xingyuel.cockpit.car.VirtualCarSimulator.applyTo(snapshot, tick)
+                snapshot = next
+                CarPhoneLinkManager.updateSnapshot(next)
+                SeatMotorController.onVehicleTelemetry(context, next.doorFrOpen, next.gear, next.speedKmh ?: 0)
+            }
+            tick++
+            val waitMs = if (virtualSimState.scenario == com.xingyuel.cockpit.car.SimScenario.PARKED_NO_DATA) 450L else 100L
+            delay(waitMs)
+        }
+    }
     DisposableEffect(Unit) {
         FloatingBallActions.isCasting = { fbCastState || ClusterOverlayConfig.activePresentation?.get() != null }
         FloatingBallActions.onToggleCast = {
@@ -2390,6 +2407,17 @@ private fun CockpitApp(
                             maxLines = 1,
                             softWrap = false
                         )
+                    }
+                    if (virtualSimState.enabled && !onBridge.isConnected) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(Color(0xFFF59E0B).copy(alpha = 0.22f))
+                                .border(1.dp, Color(0xFFF59E0B).copy(alpha = 0.65f), RoundedCornerShape(50))
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        ) {
+                            Text("● 模拟车机", color = Color(0xFFF59E0B), fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
                     }
                     if (casting) {
                         Box(modifier = Modifier.clip(RoundedCornerShape(50)).background(ui.accentSoft).padding(horizontal = 8.dp, vertical = 3.dp)) {
@@ -8356,6 +8384,109 @@ private fun ToolsScreen(
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         SmallToggle(if (simDriving) "停止试驾模拟" else "开启试驾模拟", simDriving, ui, Modifier.weight(1f), onToggleSimDriving)
                         SmallToggle("接口通道 / 数据字典", false, ui, Modifier.weight(1f), onOpenUnifiedProbe)
+                    }
+                    // V16.83 虚拟车机模拟（双机联调专用）
+                    run {
+                        val vSim by com.xingyuel.cockpit.car.VirtualCarSimulator.state.collectAsState()
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(ui.bgCard)
+                                .border(1.dp, if (vSim.enabled) Color(0xFFF59E0B).copy(alpha = 0.7f) else ui.border, RoundedCornerShape(14.dp))
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        "虚拟车机模拟（双机联调）",
+                                        color = if (vSim.enabled) Color(0xFFF59E0B) else ui.textPrimary,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
+                                    Text(
+                                        if (vSim.enabled) "当前：${vSim.scenario.desc}" else "A手机选车机端开启，B手机选手机端即可联调",
+                                        color = ui.textSecondary,
+                                        fontSize = 10.sp
+                                    )
+                                }
+                                SmallToggle(if (vSim.enabled) "关闭模拟" else "开启模拟", vSim.enabled, ui, Modifier.width(86.dp)) {
+                                    com.xingyuel.cockpit.car.VirtualCarSimulator.setEnabled(!vSim.enabled)
+                                    CockpitBannerBus.show(if (!vSim.enabled) "已开启虚拟车机模拟" else "已关闭虚拟车机模拟")
+                                }
+                            }
+                            if (vSim.enabled) {
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    com.xingyuel.cockpit.car.SimScenario.values().forEach { sc ->
+                                        SmallToggle(sc.label, vSim.scenario == sc, ui, Modifier.weight(1f)) {
+                                            com.xingyuel.cockpit.car.VirtualCarSimulator.selectScenario(sc)
+                                        }
+                                    }
+                                }
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    SmallToggle(if (vSim.emptyFuel) "油量:空包" else "油量:正常", vSim.emptyFuel, ui, Modifier.weight(1f)) {
+                                        com.xingyuel.cockpit.car.VirtualCarSimulator.update { it.copy(emptyFuel = !it.emptyFuel) }
+                                    }
+                                    SmallToggle(if (vSim.emptyTpms) "胎压:空包" else "胎压:正常", vSim.emptyTpms, ui, Modifier.weight(1f)) {
+                                        com.xingyuel.cockpit.car.VirtualCarSimulator.update { it.copy(emptyTpms = !it.emptyTpms) }
+                                    }
+                                    SmallToggle(if (vSim.doorFrOpen) "副驾门:开" else "副驾门:关", vSim.doorFrOpen, ui, Modifier.weight(1f)) {
+                                        com.xingyuel.cockpit.car.VirtualCarSimulator.update { it.copy(doorFrOpen = !it.doorFrOpen) }
+                                    }
+                                }
+                                if (vSim.scenario == com.xingyuel.cockpit.car.SimScenario.MANUAL) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text("车速 ${vSim.speedKmh} km/h · 挡位 ${vSim.gear}", color = ui.textSecondary, fontSize = 10.sp)
+                                        Slider(
+                                            value = vSim.speedKmh.toFloat(),
+                                            onValueChange = { v ->
+                                                val spd = v.toInt()
+                                                com.xingyuel.cockpit.car.VirtualCarSimulator.update {
+                                                    it.copy(speedKmh = spd, rpm = 780 + spd * 30, gear = if (spd == 0) "P" else "D")
+                                                }
+                                            },
+                                            valueRange = 0f..180f,
+                                            modifier = Modifier.height(24.dp)
+                                        )
+                                        Text("油门 ${vSim.accelPct.toInt()}% · 刹车 ${vSim.brakePct.toInt()}%", color = ui.textSecondary, fontSize = 10.sp)
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Slider(
+                                                value = vSim.accelPct,
+                                                onValueChange = { v -> com.xingyuel.cockpit.car.VirtualCarSimulator.update { it.copy(accelPct = v) } },
+                                                valueRange = 0f..100f,
+                                                modifier = Modifier.weight(1f).height(24.dp)
+                                            )
+                                            Slider(
+                                                value = vSim.brakePct,
+                                                onValueChange = { v -> com.xingyuel.cockpit.car.VirtualCarSimulator.update { it.copy(brakePct = v) } },
+                                                valueRange = 0f..100f,
+                                                modifier = Modifier.weight(1f).height(24.dp)
+                                            )
+                                        }
+                                        Text("方向盘 ${vSim.steeringDeg.toInt()}° · 油量 ${vSim.fuelPct.toInt()}%", color = ui.textSecondary, fontSize = 10.sp)
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Slider(
+                                                value = vSim.steeringDeg,
+                                                onValueChange = { v -> com.xingyuel.cockpit.car.VirtualCarSimulator.update { it.copy(steeringDeg = v) } },
+                                                valueRange = -540f..540f,
+                                                modifier = Modifier.weight(1f).height(24.dp)
+                                            )
+                                            Slider(
+                                                value = vSim.fuelPct,
+                                                onValueChange = { v -> com.xingyuel.cockpit.car.VirtualCarSimulator.update { it.copy(fuelPct = v) } },
+                                                valueRange = 0f..100f,
+                                                modifier = Modifier.weight(1f).height(24.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         SmallToggle("吉利工程模式", false, ui, Modifier.weight(1f)) {
