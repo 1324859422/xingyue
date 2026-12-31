@@ -812,7 +812,7 @@ private fun LinearSlideRuler(
                     cap = StrokeCap.Round
                 )
                 // 已归零自检时，在最右端绘制原点高亮段与锚点
-                val dotX = (size.width * smoothProgress).coerceIn(5f, size.width - 5f)
+                val dotX = if (size.width > 10f) (size.width * smoothProgress).coerceIn(5f, size.width - 5f) else size.width / 2f
                 if (homedRightAnchor) {
                     drawLine(
                         color = accent.copy(alpha = 0.55f),

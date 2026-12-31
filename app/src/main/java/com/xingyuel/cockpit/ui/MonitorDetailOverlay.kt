@@ -152,10 +152,10 @@ fun MonitorDetailOverlay(
     val heroValue = when (kind) {
         MonitorDetailKind.SPEED -> "${snapshot.speedKmh ?: 0}"
         MonitorDetailKind.RPM -> "${snapshot.rpm ?: 0}"
-        MonitorDetailKind.PEDALS -> "${snapshot.accelPercent?.toInt() ?: 0} / ${snapshot.brakePercent?.toInt() ?: 0}"
-        MonitorDetailKind.STEERING -> "${(snapshot.steeringAngleRaw ?: 0f).roundToInt()}"
+        MonitorDetailKind.PEDALS -> "${snapshot.accelPercent?.takeIf { it.isFinite() }?.toInt() ?: 0} / ${snapshot.brakePercent?.takeIf { it.isFinite() }?.toInt() ?: 0}"
+        MonitorDetailKind.STEERING -> "${(snapshot.steeringAngleRaw?.takeIf { it.isFinite() } ?: 0f).roundToInt()}"
         MonitorDetailKind.TEMP -> "${snapshot.indoorTempC?.let { String.format(Locale.US, "%.1f", it) } ?: "--"}° / ${snapshot.ambientTempC?.let { String.format(Locale.US, "%.1f", it) } ?: "--"}°"
-        MonitorDetailKind.FUEL -> "${snapshot.fuelPercent.toInt()}%"
+        MonitorDetailKind.FUEL -> "${snapshot.fuelPercent.takeIf { it.isFinite() }?.toInt() ?: 0}%"
         MonitorDetailKind.OIL_FUEL -> snapshot.oilLevelPct?.let { "$it%" } ?: "--"
         MonitorDetailKind.TPMS -> if (snapshot.tpmsIsLive) "实时监测中" else "待采集"
     }

@@ -1305,9 +1305,23 @@ private fun CockpitApp(
         var tick = 0
         while (virtualSimState.enabled) {
             if (!onBridge.isConnected) {
-                val next = com.xingyuel.cockpit.car.VirtualCarSimulator.applyTo(snapshot, tick)
+                val rawNext = com.xingyuel.cockpit.car.VirtualCarSimulator.applyTo(snapshot, tick)
+                // 边界压测原始异常值（NaN/Infinity）照常喂给蓝牙/局域网通道检验过滤能力，本地 UI 使用清洗后的安全快照防止渲染崩溃
+                CarPhoneLinkManager.updateSnapshot(rawNext)
+                val next = rawNext.copy(
+                    steeringAngleRaw = rawNext.steeringAngleRaw?.takeIf { it.isFinite() }?.coerceIn(-720f, 720f),
+                    accelPercent = rawNext.accelPercent?.takeIf { it.isFinite() }?.coerceIn(0f, 100f),
+                    brakePercent = rawNext.brakePercent?.takeIf { it.isFinite() }?.coerceIn(0f, 100f),
+                    fuelPercent = rawNext.fuelPercent.takeIf { it.isFinite() }?.coerceIn(0f, 100f) ?: 0f,
+                    fuelLiters = rawNext.fuelLiters.takeIf { it.isFinite() }?.coerceIn(0f, 120f) ?: 0f,
+                    rangeKm = rawNext.rangeKm?.takeIf { it >= 0 },
+                    avgFuelL100 = rawNext.avgFuelL100?.takeIf { it.isFinite() && it in 0f..60f },
+                    tpmsFlBar = rawNext.tpmsFlBar?.takeIf { it.isFinite() && it in 0.5f..5.0f },
+                    tpmsFrBar = rawNext.tpmsFrBar?.takeIf { it.isFinite() && it in 0.5f..5.0f },
+                    tpmsRlBar = rawNext.tpmsRlBar?.takeIf { it.isFinite() && it in 0.5f..5.0f },
+                    tpmsRrBar = rawNext.tpmsRrBar?.takeIf { it.isFinite() && it in 0.5f..5.0f }
+                )
                 snapshot = next
-                CarPhoneLinkManager.updateSnapshot(next)
                 SeatMotorController.onVehicleTelemetry(context, next.doorFrOpen, next.gear, next.speedKmh ?: 0)
             }
             tick++
@@ -5591,7 +5605,7 @@ private fun HomeScreenV9(
                     modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(999.dp)).background(ui.bgCard)
                 ) {
                     Box(
-                        modifier = Modifier.fillMaxWidth((snapshot.fuelPercent / 100f).coerceIn(0.04f, 1f)).fillMaxHeight().clip(RoundedCornerShape(999.dp)).background(palette.green)
+                        modifier = Modifier.fillMaxWidth(((snapshot.fuelPercent.takeIf { it.isFinite() } ?: 0f) / 100f).coerceIn(0.04f, 1f)).fillMaxHeight().clip(RoundedCornerShape(999.dp)).background(palette.green)
                     )
                 }
                 Row(

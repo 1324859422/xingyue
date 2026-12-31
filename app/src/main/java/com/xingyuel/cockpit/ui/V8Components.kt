@@ -1181,17 +1181,21 @@ fun V8TelemetryStrip(
     snapshot: VehicleSnapshot,
     modifier: Modifier = Modifier
 ) {
+    val safeFuelPct = snapshot.fuelPercent.takeIf { it.isFinite() }?.coerceIn(0f, 100f) ?: 0f
+    val safeFuelL = snapshot.fuelLiters.takeIf { it.isFinite() }?.coerceIn(0f, 120f) ?: 0f
+    val safeBrakePct = snapshot.brakePercent?.takeIf { it.isFinite() }?.coerceIn(0f, 100f)
+    val safeAccelPct = snapshot.accelPercent?.takeIf { it.isFinite() }?.coerceIn(0f, 100f)
     val items = listOf(
-        Triple("油量", "${snapshot.fuelPercent.toInt()}%", String.format("%.1fL", snapshot.fuelLiters)),
+        Triple("油量", "${safeFuelPct.toInt()}%", String.format("%.1fL", safeFuelL)),
         Triple("转速", snapshot.rpm?.toString() ?: "--", "RPM"),
-        Triple("刹车", snapshot.brakePercent?.let { "${it.toInt()}%" } ?: "--", "踏板"),
-        Triple("油门", snapshot.accelPercent?.let { "${it.toInt()}%" } ?: "--", "开合度")
+        Triple("刹车", safeBrakePct?.let { "${it.toInt()}%" } ?: "--", "踏板"),
+        Triple("油门", safeAccelPct?.let { "${it.toInt()}%" } ?: "--", "开合度")
     )
     val fillRatios = listOf(
-        (snapshot.fuelPercent / 100f).coerceIn(0f, 1f),
+        (safeFuelPct / 100f).coerceIn(0f, 1f),
         ((snapshot.rpm ?: 0) / 6500f).coerceIn(0f, 1f),
-        ((snapshot.brakePercent ?: 0f) / 100f).coerceIn(0f, 1f),
-        ((snapshot.accelPercent ?: 0f) / 100f).coerceIn(0f, 1f)
+        ((safeBrakePct ?: 0f) / 100f).coerceIn(0f, 1f),
+        ((safeAccelPct ?: 0f) / 100f).coerceIn(0f, 1f)
     )
     val liquidColors = listOf(
         if (snapshot.fuelPercent in 0.1f..15f) palette.danger else palette.accent,
@@ -1226,7 +1230,8 @@ fun V8TelemetryStrip(
             ) {
                 // 液位比例填充层（从底部向上填充 + 顶部水面高光线）
                 if (animatedFill > 0.005f) {
-                    androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
+                    androidx.compose.foundation.Canvas(modifier = Modifier.matchParentSize()) {
+                        if (size.height < 2f || size.width < 2f) return@Canvas
                         val fillH = (size.height * animatedFill).coerceIn(2f, size.height)
                         val topY = size.height - fillH
                         val isLightText = palette.telemetryTileLightText
@@ -1922,7 +1927,7 @@ fun CarProfileScreen(
                 ) {
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth(fuelRatio.coerceAtLeast(0.03f))
+                            .fillMaxWidth((if (fuelRatio.isFinite()) fuelRatio else 0f).coerceIn(0.03f, 1f))
                             .fillMaxHeight()
                             .clip(RoundedCornerShape(50))
                             .background(fuelColor)

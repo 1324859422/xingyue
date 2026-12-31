@@ -1519,8 +1519,8 @@ object CarPhoneLinkManager {
         }
         // 油门/刹车属于高频驾驶数据，跟随 driving/power 即时推送
         if (f.power || f.driving) {
-            snap.accelPercent?.let { putFiniteDouble(j, "accelPct", it.coerceIn(0f, 100f)) }
-            snap.brakePercent?.let { putFiniteDouble(j, "brakePct", it.coerceIn(0f, 100f)) }
+            snap.accelPercent?.takeIf { it.isFinite() }?.let { putFiniteDouble(j, "accelPct", it.coerceIn(0f, 100f)) }
+            snap.brakePercent?.takeIf { it.isFinite() }?.let { putFiniteDouble(j, "brakePct", it.coerceIn(0f, 100f)) }
         }
         if (includeLowFreq) {
             if (f.tpms) {

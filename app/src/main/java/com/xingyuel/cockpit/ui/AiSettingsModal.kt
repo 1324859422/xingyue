@@ -37,6 +37,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.xingyuel.cockpit.ai.*
 import kotlin.math.roundToInt
 
@@ -638,45 +640,131 @@ private fun ModelSettingsTabContent(
                         Text(if (showPresetMenu) "收起 ▴" else "切换模型 ▾", color = accent, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
                     }
                 }
-                androidx.compose.material3.DropdownMenu(
-                    expanded = showPresetMenu,
-                    onDismissRequest = { showPresetMenu = false },
-                    modifier = Modifier
-                        .background(bgPanel)
-                        .border(1.dp, border, RoundedCornerShape(12.dp))
-                        .widthIn(min = 240.dp, max = 380.dp)
-                ) {
-                    presets.forEach { preset ->
-                        val selected = formModel.trim() == preset.modelId
-                        androidx.compose.material3.DropdownMenuItem(
-                            text = {
-                                Column {
+                if (showPresetMenu) {
+                    Dialog(
+                        onDismissRequest = { showPresetMenu = false },
+                        properties = DialogProperties(usePlatformDefaultWidth = false)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black.copy(alpha = 0.48f))
+                                .clickable { showPresetMenu = false }
+                                .padding(horizontal = if (isPortrait) 16.dp else 64.dp, vertical = 24.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .widthIn(max = if (isPortrait) 420.dp else 680.dp)
+                                    .clip(RoundedCornerShape(24.dp))
+                                    .background(bgPanel)
+                                    .border(1.3.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(24.dp))
+                                    .clickable(enabled = false) {}
+                                    .padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
                                     Text(
-                                        preset.label,
-                                        color = if (selected) accent else textPrimary,
-                                        fontSize = 11.5.sp,
-                                        fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Bold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        "选择模型 · ${formProvider.label}",
+                                        color = textPrimary,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.ExtraBold
                                     )
-                                    Text(
-                                        preset.modelId,
-                                        color = textSecondary,
-                                        fontSize = 9.5.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .height(28.dp)
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(accentSoft)
+                                            .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+                                            .bubbleClickable { showPresetMenu = false }
+                                            .padding(horizontal = 12.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text("关闭", color = accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    }
                                 }
-                            },
-                            onClick = {
-                                val autoEp = if (formProvider == AiProvider.CUSTOM) {
-                                    AiModelPresets.recommendedEndpointForCustomModel(preset.modelId)
-                                } else null
-                                formModel = preset.modelId
-                                if (autoEp != null) formEndpoint = autoEp
-                                showPresetMenu = false
+                                val presetRows = if (isPortrait) presets.chunked(1) else presets.chunked(2)
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = if (isPortrait) 420.dp else 280.dp)
+                                        .verticalScroll(rememberScrollState()),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    presetRows.forEach { rowPresets ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            rowPresets.forEach { preset ->
+                                                val selected = formModel.trim() == preset.modelId
+                                                Row(
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .clip(RoundedCornerShape(16.dp))
+                                                        .background(if (selected) accentSoft else bgCard)
+                                                        .border(
+                                                            if (selected) 1.5.dp else 1.dp,
+                                                            if (selected) accent else border,
+                                                            RoundedCornerShape(16.dp)
+                                                        )
+                                                        .bubbleClickable {
+                                                            val autoEp = if (formProvider == AiProvider.CUSTOM) {
+                                                                AiModelPresets.recommendedEndpointForCustomModel(preset.modelId)
+                                                            } else null
+                                                            formModel = preset.modelId
+                                                            if (autoEp != null) formEndpoint = autoEp
+                                                            showPresetMenu = false
+                                                        }
+                                                        .padding(horizontal = 13.dp, vertical = 10.dp),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Column(
+                                                        modifier = Modifier.weight(1f),
+                                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                                    ) {
+                                                        Text(
+                                                            preset.label,
+                                                            color = if (selected) accent else textPrimary,
+                                                            fontSize = 12.5.sp,
+                                                            fontWeight = FontWeight.ExtraBold,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                        Text(
+                                                            preset.modelId,
+                                                            color = textSecondary,
+                                                            fontSize = 10.sp,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+                                                    if (selected) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .clip(RoundedCornerShape(999.dp))
+                                                                .background(accent)
+                                                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                                                        ) {
+                                                            Text("当前", color = onAccentText, fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            if (!isPortrait && rowPresets.size == 1) {
+                                                Spacer(modifier = Modifier.weight(1f))
+                                            }
+                                        }
+                                    }
+                                }
                             }
-                        )
+                        }
                     }
                 }
             }
@@ -1088,9 +1176,10 @@ private fun VoiceAndCallTabContent(
     onOpenSignupGuide: (AiSignupTarget) -> Unit
 ) {
     val context = LocalContext.current
-    var asrKeyDraft by remember { mutableStateOf("") }
+    val onAccentText = if (accent.luminance() > 0.56f) Color(0xFF0B1220) else Color.White
+    var asrKeyDraft by remember(asrConfig.apiKey) { mutableStateOf(asrConfig.apiKey) }
     var showAsrAdv by remember { mutableStateOf(false) }
-    var rtKeyDraft by remember { mutableStateOf("") }
+    var rtKeyDraft by remember(rtConfig.apiKey) { mutableStateOf(rtConfig.apiKey) }
     var showRtPro by remember { mutableStateOf(false) }
 
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1100,7 +1189,7 @@ private fun VoiceAndCallTabContent(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(16.dp))
                 .background(bgCard.copy(alpha = 0.72f))
-                .border(1.dp, if (asrConfig.isReady) Color(0xFF16A34A).copy(alpha = 0.45f) else border, RoundedCornerShape(16.dp))
+                .border(1.dp, if (asrConfig.isReady) accent.copy(alpha = 0.45f) else border, RoundedCornerShape(16.dp))
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -1108,7 +1197,7 @@ private fun VoiceAndCallTabContent(
                 Text("① 语音转文字（🎤 说话 / 连续对话）", color = textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.weight(1f))
                 Text(
                     if (asrConfig.isReady) "● 已启用" else "○ 待填 Key",
-                    color = if (asrConfig.isReady) Color(0xFF16A34A) else Color(0xFFD97706),
+                    color = if (asrConfig.isReady) accent else Color(0xFFD97706),
                     fontSize = 10.5.sp,
                     fontWeight = FontWeight.Bold
                 )
@@ -1143,20 +1232,19 @@ private fun VoiceAndCallTabContent(
                     modifier = Modifier
                         .height(36.dp)
                         .clip(RoundedCornerShape(999.dp))
-                        .background(Color(0xFF16A34A))
+                        .background(accent)
                         .bubbleClickable {
                             if (asrKeyDraft.isNotBlank()) {
                                 val next = asrConfig.copy(apiKey = asrKeyDraft.trim())
                                 onAsrConfigChange(next)
                                 CloudAsrConfigStore.save(context, next)
-                                asrKeyDraft = ""
-                                CockpitBannerBus.show("已保存云端语音识别 Key，输入框已清空")
+                                CockpitBannerBus.show("已保存云端语音识别 Key")
                             }
                         }
                         .padding(horizontal = 14.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("保存", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                    Text("保存", color = onAccentText, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
                 }
             }
             Text(
@@ -1191,7 +1279,7 @@ private fun VoiceAndCallTabContent(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(16.dp))
                 .background(bgCard.copy(alpha = 0.72f))
-                .border(1.dp, if (rtConfig.isConfigured) Color(0xFF16A34A).copy(alpha = 0.45f) else border, RoundedCornerShape(16.dp))
+                .border(1.dp, if (rtConfig.isConfigured) accent.copy(alpha = 0.45f) else border, RoundedCornerShape(16.dp))
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -1199,7 +1287,7 @@ private fun VoiceAndCallTabContent(
                 Text("② 实时通话（📞 豆包全双工 · 专属 Key）", color = textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.weight(1f))
                 Text(
                     if (rtConfig.isConfigured) "● 已配置" else "○ 待填 Key",
-                    color = if (rtConfig.isConfigured) Color(0xFF16A34A) else Color(0xFFD97706),
+                    color = if (rtConfig.isConfigured) accent else Color(0xFFD97706),
                     fontSize = 10.5.sp,
                     fontWeight = FontWeight.Bold
                 )
@@ -1215,8 +1303,8 @@ private fun VoiceAndCallTabContent(
                                 modifier = Modifier
                                     .weight(1f)
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(if (sel) Color(0x2016A34A) else bgPanel)
-                                    .border(1.dp, if (sel) Color(0xFF16A34A) else border, RoundedCornerShape(12.dp))
+                                    .background(if (sel) accentSoft else bgPanel)
+                                    .border(if (sel) 1.4.dp else 1.dp, if (sel) accent else border, RoundedCornerShape(12.dp))
                                     .bubbleClickable {
                                         val next = rtConfig.copy(speaker = v.id)
                                         onRtConfigChange(next)
@@ -1225,7 +1313,7 @@ private fun VoiceAndCallTabContent(
                                     .padding(vertical = 7.dp, horizontal = 6.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
-                                Text(v.label, color = if (sel) Color(0xFF16A34A) else textPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(v.label, color = if (sel) accent else textPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(v.desc, color = textSecondary, fontSize = 8.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
@@ -1260,20 +1348,19 @@ private fun VoiceAndCallTabContent(
                     modifier = Modifier
                         .height(36.dp)
                         .clip(RoundedCornerShape(999.dp))
-                        .background(Color(0xFF16A34A))
+                        .background(accent)
                         .bubbleClickable {
                             if (rtKeyDraft.isNotBlank()) {
                                 val next = rtConfig.copy(apiKey = rtKeyDraft.trim())
                                 onRtConfigChange(next)
                                 DoubaoRealtimeConfigStore.save(context, next)
-                                rtKeyDraft = ""
                                 CockpitBannerBus.show("已保存实时语音 Key，点底部「📞 通话」即可开聊")
                             }
                         }
                         .padding(horizontal = 14.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("保存", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                    Text("保存", color = onAccentText, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
                 }
             }
             val rtToggles = listOf(
@@ -1290,12 +1377,12 @@ private fun VoiceAndCallTabContent(
             if (isPortrait) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     rtToggles.take(2).forEach { (lbl, on, act) ->
-                        MiniSwitchPill(lbl, on, bgPanel, border, textSecondary, act)
+                        MiniSwitchPill(lbl, on, bgPanel, border, textSecondary, accent, act)
                     }
                 }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     val (lbl, on, act) = rtToggles[2]
-                    MiniSwitchPill(lbl, on, bgPanel, border, textSecondary, act)
+                    MiniSwitchPill(lbl, on, bgPanel, border, textSecondary, accent, act)
                     Text(
                         if (showRtPro) "收起专业 ▴" else "专业设置 ▾",
                         color = accent,
@@ -1307,7 +1394,7 @@ private fun VoiceAndCallTabContent(
             } else {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     rtToggles.forEach { (lbl, on, act) ->
-                        MiniSwitchPill(lbl, on, bgPanel, border, textSecondary, act)
+                        MiniSwitchPill(lbl, on, bgPanel, border, textSecondary, accent, act)
                     }
                     Spacer(modifier = Modifier.weight(1f))
                     Text(
@@ -1395,14 +1482,14 @@ private fun UsageAndKeepAliveTabContent(
             )
             if (isPortrait) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    statusItems.take(2).forEach { (lbl, on) -> MiniSwitchPill(lbl, on, bgPanel, border, textSecondary) {} }
+                    statusItems.take(2).forEach { (lbl, on) -> MiniSwitchPill(lbl, on, bgPanel, border, textSecondary, accent) {} }
                 }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    MiniSwitchPill(statusItems[2].first, statusItems[2].second, bgPanel, border, textSecondary) {}
+                    MiniSwitchPill(statusItems[2].first, statusItems[2].second, bgPanel, border, textSecondary, accent) {}
                 }
             } else {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    statusItems.forEach { (lbl, on) -> MiniSwitchPill(lbl, on, bgPanel, border, textSecondary) {} }
+                    statusItems.forEach { (lbl, on) -> MiniSwitchPill(lbl, on, bgPanel, border, textSecondary, accent) {} }
                 }
             }
             val prefItems = listOf(
@@ -1412,14 +1499,14 @@ private fun UsageAndKeepAliveTabContent(
             )
             if (isPortrait) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    prefItems.take(2).forEach { (lbl, on, act) -> MiniSwitchPill(lbl, on, bgPanel, border, textSecondary, act) }
+                    prefItems.take(2).forEach { (lbl, on, act) -> MiniSwitchPill(lbl, on, bgPanel, border, textSecondary, accent, act) }
                 }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    MiniSwitchPill(prefItems[2].first, prefItems[2].second, bgPanel, border, textSecondary, prefItems[2].third)
+                    MiniSwitchPill(prefItems[2].first, prefItems[2].second, bgPanel, border, textSecondary, accent, prefItems[2].third)
                 }
             } else {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    prefItems.forEach { (lbl, on, act) -> MiniSwitchPill(lbl, on, bgPanel, border, textSecondary, act) }
+                    prefItems.forEach { (lbl, on, act) -> MiniSwitchPill(lbl, on, bgPanel, border, textSecondary, accent, act) }
                 }
             }
         }
@@ -1439,30 +1526,59 @@ private fun CompactInputBox(
     isPassword: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    Box(
+    var revealed by remember { mutableStateOf(false) }
+    Row(
         modifier = modifier
             .height(36.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(bgPanel)
             .border(1.dp, border, RoundedCornerShape(10.dp))
-            .padding(horizontal = 10.dp),
-        contentAlignment = Alignment.CenterStart
+            .padding(start = 10.dp, end = if (isPassword) 6.dp else 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        BasicTextField(
-            value = value,
-            onValueChange = onValueChange,
-            singleLine = true,
-            visualTransformation = if (isPassword) PasswordVisualTransformation() else VisualTransformation.None,
-            textStyle = TextStyle(color = textPrimary, fontSize = 11.5.sp),
-            cursorBrush = SolidColor(accent),
-            modifier = Modifier.fillMaxWidth(),
-            decorationBox = { inner ->
-                if (value.isEmpty()) {
-                    Text(placeholder, color = textSecondary.copy(alpha = 0.72f), fontSize = 10.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                singleLine = true,
+                visualTransformation = if (isPassword && !revealed) PasswordVisualTransformation() else VisualTransformation.None,
+                textStyle = TextStyle(color = textPrimary, fontSize = 11.5.sp),
+                cursorBrush = SolidColor(accent),
+                modifier = Modifier.fillMaxWidth(),
+                decorationBox = { inner ->
+                    if (value.isEmpty()) {
+                        Text(placeholder, color = textSecondary.copy(alpha = 0.72f), fontSize = 10.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    inner()
                 }
-                inner()
+            )
+        }
+        if (isPassword) {
+            Box(
+                modifier = Modifier
+                    .height(24.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(if (revealed) accent.copy(alpha = 0.16f) else Color.Transparent)
+                    .border(
+                        1.dp,
+                        if (revealed) accent.copy(alpha = 0.5f) else border.copy(alpha = 0.7f),
+                        RoundedCornerShape(999.dp)
+                    )
+                    .clickable { revealed = !revealed }
+                    .padding(horizontal = 8.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    if (revealed) "隐藏" else "显示",
+                    color = if (revealed) accent else textSecondary,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false
+                )
             }
-        )
+        }
     }
 }
 
@@ -1473,19 +1589,20 @@ private fun MiniSwitchPill(
     bgPanel: Color,
     border: Color,
     textSecondary: Color,
+    accent: Color = Color(0xFF2563EB),
     onClick: () -> Unit
 ) {
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(999.dp))
-            .background(if (on) Color(0x1E16A34A) else bgPanel)
-            .border(1.dp, if (on) Color(0x6616A34A) else border, RoundedCornerShape(999.dp))
+            .background(if (on) accent.copy(alpha = 0.16f) else bgPanel)
+            .border(1.dp, if (on) accent.copy(alpha = 0.55f) else border, RoundedCornerShape(999.dp))
             .bubbleClickable { onClick() }
             .padding(horizontal = 11.dp, vertical = 6.dp)
     ) {
         Text(
             if (on) "✓ $label" else label,
-            color = if (on) Color(0xFF16A34A) else textSecondary,
+            color = if (on) accent else textSecondary,
             fontSize = 10.sp,
             fontWeight = FontWeight.Bold,
             maxLines = 1,

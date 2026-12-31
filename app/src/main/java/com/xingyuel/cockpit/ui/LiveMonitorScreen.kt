@@ -153,8 +153,8 @@ fun LiveMonitorScreen(
         ) {
             val spd = snapshot.speedKmh ?: 0
             val rpm = snapshot.rpm ?: 0
-            val accel = (snapshot.accelPercent ?: 0f).coerceIn(0f, 100f)
-            val brake = (snapshot.brakePercent ?: 0f).coerceIn(0f, 100f)
+            val accel = (snapshot.accelPercent?.takeIf { it.isFinite() } ?: 0f).coerceIn(0f, 100f)
+            val brake = (snapshot.brakePercent?.takeIf { it.isFinite() } ?: 0f).coerceIn(0f, 100f)
             val isDarkSurface = (bgPanel.red * 0.299f + bgPanel.green * 0.587f + bgPanel.blue * 0.114f) < 0.48f
             val speedTextColor = if (isDarkSurface) Color(0xFF60A5FA) else Color(0xFF1D4ED8)
             val rpmTextColor = if (isDarkSurface) Color(0xFFA5B4FC) else Color(0xFF4F46E5)
@@ -951,7 +951,7 @@ private fun SmoothFxBar(
         drawRoundRect(color = trackColor, size = size, cornerRadius = r)
         val fillW = (size.width * animFraction).coerceAtLeast(0f)
         if (fxStyle == 2 && animPeak > animFraction + 0.01f) {
-            val peakX = (size.width * animPeak).coerceIn(4f, size.width)
+            val peakX = if (size.width > 4f) (size.width * animPeak).coerceIn(4f, size.width) else 0f
             drawRoundRect(
                 color = activeEnd.copy(alpha = 0.25f),
                 topLeft = Offset(fillW, 0f),
@@ -1207,7 +1207,7 @@ private fun NeonPulseBar(
         drawRoundRect(trackColor, Offset(0f, cy - barH / 2f), Size(size.width, barH), r)
         val fillW = (size.width * animFraction).coerceAtLeast(0f)
         if (fxStyle == 2 && animPeak > animFraction + 0.01f) {
-            val peakX = (size.width * animPeak).coerceIn(4f, size.width)
+            val peakX = if (size.width > 4f) (size.width * animPeak).coerceIn(4f, size.width) else 0f
             drawRoundRect(
                 color = activeEnd.copy(alpha = 0.28f),
                 topLeft = Offset(fillW, cy - barH / 2f),
@@ -1702,7 +1702,7 @@ private fun SteeringWheelLiveCard(
 
 @Composable
 private fun MonitorProgressBar(fraction: Float, color: Color, trackColor: Color, heightDp: Int = 6) {
-    val safeFraction = fraction.coerceIn(0f, 1f)
+    val safeFraction = if (fraction.isFinite()) fraction.coerceIn(0f, 1f) else 0f
     Box(
         modifier = Modifier
             .fillMaxWidth()

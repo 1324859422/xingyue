@@ -1395,18 +1395,6 @@ fun AiAssistantScreen(
     }
 
         // V15.74 悬浮配置切换条：只显示已保存的模型配置（不再混入全部未保存的内置预设）
-        val curGuide = signupGuideTarget
-        if (curGuide != null) {
-            AiSignupGuideOverlay(
-                target = curGuide,
-                bgPanel = bgPanel,
-                border = border,
-                textPrimary = textPrimary,
-                textSecondary = textSecondary,
-                accent = accent,
-                onDismiss = { signupGuideTarget = null }
-            )
-        }
         if (showModelPopup) {
             Row(
                 modifier = Modifier
@@ -1543,6 +1531,20 @@ fun AiAssistantScreen(
                 accentSoft = accentSoft,
                 onOpenSignupGuide = { target -> signupGuideTarget = target },
                 onClose = { settingsExpanded = false }
+            )
+        }
+
+        // V16.85 申请引导弹窗置于 AI 设置弹窗之上，确保点「去申请」浮在最顶层不被遮挡
+        val curGuide = signupGuideTarget
+        if (curGuide != null) {
+            AiSignupGuideOverlay(
+                target = curGuide,
+                bgPanel = bgPanel,
+                border = border,
+                textPrimary = textPrimary,
+                textSecondary = textSecondary,
+                accent = accent,
+                onDismiss = { signupGuideTarget = null }
             )
         }
 

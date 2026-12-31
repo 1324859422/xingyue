@@ -98,7 +98,7 @@ object SteeringAngle360Controller {
                 val probed = withTimeoutOrNull(PROBE_TIMEOUT_MS) {
                     probeSteeringAngleSafely(appCtx)
                 }
-                if (probed != null) {
+                if (probed != null && probed.isFinite()) {
                     _currentAbsAngle.value = abs(probed).roundToInt().coerceIn(0, 720)
                 }
                 delay(180L)
@@ -121,7 +121,7 @@ object SteeringAngle360Controller {
 
     fun onTelemetry(context: Context, steeringAngleRaw: Float?, speedKmh: Int) {
         ensureLoaded(context)
-        val deg = steeringAngleRaw?.let { abs(it).roundToInt() } ?: return
+        val deg = steeringAngleRaw?.takeIf { it.isFinite() }?.let { abs(it).roundToInt().coerceIn(0, 720) } ?: return
         _currentAbsAngle.value = deg
 
         val cfg = _config.value

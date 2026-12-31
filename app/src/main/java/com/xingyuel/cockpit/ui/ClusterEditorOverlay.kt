@@ -626,7 +626,7 @@ fun ClusterEditorOverlay(
                                     val rangeTxt = snapshot.rangeKm?.let { "${it}km" } ?: "--"
                                     Text("油量 ${snapshot.fuelPercent.toInt()}% · $rangeTxt", color = itemColor, fontSize = 8.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                                     Box(Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(50)).background(Color.White.copy(alpha = 0.16f))) {
-                                        Box(Modifier.fillMaxWidth((snapshot.fuelPercent / 100f).coerceIn(0.05f, 1f)).fillMaxHeight().background(itemColor))
+                                        Box(Modifier.fillMaxWidth(((snapshot.fuelPercent.takeIf { it.isFinite() } ?: 0f) / 100f).coerceIn(0.05f, 1f)).fillMaxHeight().background(itemColor))
                                     }
                                 }
                             }
