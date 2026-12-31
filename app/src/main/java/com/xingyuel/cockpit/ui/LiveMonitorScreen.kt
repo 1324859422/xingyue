@@ -42,6 +42,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
@@ -123,9 +124,19 @@ fun LiveMonitorScreen(
     val autoStatus by AutomationEngine.status.collectAsState()
     var livePopup by remember { mutableStateOf(CarZonePopup.NONE) }
     var liveFrontDefrost by remember { mutableStateOf(false) }
-    // V15.72 进度条样式切换：默认「方格 LED」，点顶栏小胶囊可一键切换「长条」并永久记住
+    // V16.53 驾驶动态进度条 6 种帅气样式：0=方格条, 1=平滑条, 2=斜切机甲, 3=蜂窝矩阵, 4=阶梯均衡, 5=霓虹脉冲
     val monitorUiPrefs = remember(context) { context.getSharedPreferences("binz_monitor_ui", Context.MODE_PRIVATE) }
-    var useSegmentedBars by remember { mutableStateOf(monitorUiPrefs.getBoolean("use_segmented_bars", true)) }
+    val barStyleLabels = remember {
+        listOf("▦ 方格条", "▬ 平滑条", "⚡ 斜切机甲", "⬡ 蜂窝矩阵", "▥ 阶梯均衡", "◈ 霓虹脉冲")
+    }
+    var barStyle by remember {
+        val initial = if (monitorUiPrefs.contains("bar_style")) {
+            monitorUiPrefs.getInt("bar_style", 0).coerceIn(0, barStyleLabels.lastIndex)
+        } else {
+            if (monitorUiPrefs.getBoolean("use_segmented_bars", true)) 0 else 1
+        }
+        mutableIntStateOf(initial)
+    }
     // V15.84 多种动态反馈样式：0=赛博流光, 1=能量波纹, 2=竞速拖尾, 3=极简呼吸
     var fxStyle by remember { mutableIntStateOf(monitorUiPrefs.getInt("fx_style", 0)) }
     val fxLabels = remember { listOf("⚡ 赛博流光", "🌊 能量波纹", "🔥 竞速拖尾", "✦ 极简呼吸") }
@@ -133,7 +144,7 @@ fun LiveMonitorScreen(
     // V15.70 无框扁平化重构（按实车反馈 36053.jpg 去掉嵌套蓝框，清晰呼吸感）：
     // 左列：实时车速 | 发动机转速 → 整行油门开合 → 整行刹车深度
     // 右列：转向角实时建模（与左列等高对齐）
-    // 下排：油量与续航 | 机油与油耗 | 车内 / 车外 三等宽
+    // 下排：油量与续航 | 机油与油耗 | 车内 / 车外 三等宽 + 2021星越L实车传感器快览条
     val drivingMetricsBlock: @Composable (Modifier) -> Unit = { mod ->
         Column(
             modifier = mod,
@@ -161,7 +172,7 @@ fun LiveMonitorScreen(
                         Text("$spd", color = Color(0xFF1D4ED8), fontSize = 28.sp, fontWeight = FontWeight.ExtraBold)
                         Text("km/h", color = textSecondary, fontSize = 11.sp, modifier = Modifier.padding(bottom = 4.dp))
                     }
-                    if (useSegmentedBars) SegmentedSportBar((spd / 160f).coerceIn(0f, 1f), Color(0xFF3B82F6), Color(0xFF06B6D4), bgCard, segments = 16, heightDp = 10, fxStyle = fxStyle) else MonitorProgressBar((spd / 160f).coerceIn(0f, 1f), Color(0xFF2563EB), bgCard, heightDp = 6)
+                    DynamicMetricBar((spd / 160f).coerceIn(0f, 1f), Color(0xFF3B82F6), Color(0xFF06B6D4), bgCard, segments = 16, heightDp = 10, barStyle = barStyle, fxStyle = fxStyle)
                 }
 
                 Column(
@@ -181,7 +192,7 @@ fun LiveMonitorScreen(
                         Text("$rpm", color = Color(0xFF6366F1), fontSize = 28.sp, fontWeight = FontWeight.ExtraBold)
                         Text("RPM", color = textSecondary, fontSize = 11.sp, modifier = Modifier.padding(bottom = 4.dp))
                     }
-                    if (useSegmentedBars) SegmentedSportBar((rpm / 6000f).coerceIn(0f, 1f), Color(0xFF6366F1), Color(0xFFEC4899), bgCard, segments = 16, heightDp = 10, fxStyle = fxStyle) else MonitorProgressBar((rpm / 6000f).coerceIn(0f, 1f), Color(0xFF6366F1), bgCard, heightDp = 6)
+                    DynamicMetricBar((rpm / 6000f).coerceIn(0f, 1f), Color(0xFF6366F1), Color(0xFFEC4899), bgCard, segments = 16, heightDp = 10, barStyle = barStyle, fxStyle = fxStyle)
                 }
             }
 
@@ -202,7 +213,7 @@ fun LiveMonitorScreen(
                     }
                     Text("${accel.toInt()}%", color = Color(0xFF059669), fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
                 }
-                if (useSegmentedBars) SegmentedSportBar(accel / 100f, Color(0xFF10B981), Color(0xFF059669), bgCard, segments = 24, heightDp = 11, fxStyle = fxStyle) else MonitorProgressBar(accel / 100f, Color(0xFF059669), bgCard, heightDp = 7)
+                DynamicMetricBar(accel / 100f, Color(0xFF10B981), Color(0xFF059669), bgCard, segments = 24, heightDp = 11, barStyle = barStyle, fxStyle = fxStyle)
             }
 
             // 整行刹车深度
@@ -222,7 +233,7 @@ fun LiveMonitorScreen(
                     }
                     Text("${brake.toInt()}%", color = Color(0xFFDC2626), fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
                 }
-                if (useSegmentedBars) SegmentedSportBar(brake / 100f, Color(0xFFF97316), Color(0xFFDC2626), bgCard, segments = 24, heightDp = 11, fxStyle = fxStyle) else MonitorProgressBar(brake / 100f, Color(0xFFDC2626), bgCard, heightDp = 7)
+                DynamicMetricBar(brake / 100f, Color(0xFFF97316), Color(0xFFDC2626), bgCard, segments = 24, heightDp = 11, barStyle = barStyle, fxStyle = fxStyle)
             }
         }
     }
@@ -283,6 +294,52 @@ fun LiveMonitorScreen(
                 }
                 Text(inTemp, color = Color(0xFF059669), fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
                 Text("车外 $outTemp", color = textSecondary, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        // 2021款星越L 至尊版 · 实车扩展接口快览胶囊条（电瓶电压 / 水温 / 总里程 / 保养余程）
+        val voltText = snapshot.voltage?.let { String.format(java.util.Locale.US, "%.1fV", it) } ?: "--"
+        val coolantText = snapshot.coolantC?.let { "${it}°C" } ?: "--"
+        val odoText = snapshot.odoKm?.let { "${it} km" } ?: "--"
+        val maintText = when {
+            snapshot.maintKm != null && snapshot.maintDays != null -> "${snapshot.maintKm}km / ${snapshot.maintDays}天"
+            snapshot.maintKm != null -> "${snapshot.maintKm}km"
+            snapshot.maintDays != null -> "${snapshot.maintDays}天"
+            else -> "--"
+        }
+        val voltWarn = (snapshot.voltage ?: 14f) < 11.8f
+        val coolantWarn = (snapshot.coolantC ?: 90) >= 105
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(bgPanel)
+                .border(1.dp, border.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                .padding(horizontal = 12.dp, vertical = 7.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            listOf(
+                Triple("电瓶电压", voltText, if (voltWarn) Color(0xFFEF4444) else Color(0xFF22C55E)),
+                Triple("冷却水温", coolantText, if (coolantWarn) Color(0xFFEF4444) else Color(0xFF38BDF8)),
+                Triple("总里程", odoText, accent),
+                Triple("保养余程", maintText, Color(0xFFF59E0B))
+            ).forEach { (lbl, valStr, dotCol) ->
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(bgCard)
+                        .padding(horizontal = 9.dp, vertical = 5.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(modifier = Modifier.size(5.dp).clip(CircleShape).background(dotCol))
+                        Text(lbl, color = textSecondary, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                    }
+                    Text(valStr, color = textPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
         }
     }
@@ -571,10 +628,10 @@ fun LiveMonitorScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(if (snapshot.ecarxAvailable) Color(0xFF059669) else accent))
+                    Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(if (snapshot.ecarxAvailable) Color(0xFF059669) else Color(0xFFEF4444)))
                     Text("核心驾驶动态", color = textPrimary, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold)
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
@@ -585,7 +642,7 @@ fun LiveMonitorScreen(
                                 fxStyle = next
                                 monitorUiPrefs.edit().putInt("fx_style", next).apply()
                             }
-                            .padding(horizontal = 9.dp, vertical = 3.dp)
+                            .padding(horizontal = 9.dp, vertical = 4.dp)
                     ) {
                         Text(
                             fxLabels[fxStyle.coerceIn(0, fxLabels.lastIndex)],
@@ -600,27 +657,34 @@ fun LiveMonitorScreen(
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
                             .background(bgPanel)
+                            .border(1.dp, border.copy(alpha = 0.7f), RoundedCornerShape(50))
                             .clickable {
-                                val next = !useSegmentedBars
-                                useSegmentedBars = next
-                                monitorUiPrefs.edit().putBoolean("use_segmented_bars", next).apply()
+                                val next = (barStyle + 1) % barStyleLabels.size
+                                barStyle = next
+                                monitorUiPrefs.edit().putInt("bar_style", next).apply()
                             }
-                            .padding(horizontal = 10.dp, vertical = 3.dp)
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
                     ) {
-                        Text(
-                            if (useSegmentedBars) "▦ 方格条" else "▬ 平滑条",
-                            color = textSecondary,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Box(modifier = Modifier.size(5.dp).clip(CircleShape).background(Color(0xFFEF4444)))
+                            Text(
+                                barStyleLabels[barStyle.coerceIn(0, barStyleLabels.lastIndex)],
+                                color = textPrimary,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
                     }
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
                             .background(accent.copy(alpha = 0.14f))
-                            .padding(horizontal = 10.dp, vertical = 3.dp)
+                            .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(50))
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
                     ) {
-                        Text("挡位 ${snapshot.gear}", color = accent, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                        Text("挡位 ${snapshot.gear}", color = accent, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                     }
                 }
             }
@@ -770,6 +834,228 @@ fun LiveMonitorScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun DynamicMetricBar(
+    fraction: Float,
+    activeStart: Color,
+    activeEnd: Color,
+    trackColor: Color,
+    segments: Int = 20,
+    heightDp: Int = 11,
+    barStyle: Int = 0,
+    fxStyle: Int = 0
+) {
+    when (barStyle) {
+        1 -> MonitorProgressBar(fraction, activeStart, trackColor, heightDp = (heightDp - 3).coerceAtLeast(6))
+        2 -> SlantedMechaBar(fraction, activeStart, activeEnd, trackColor, segments, heightDp, fxStyle)
+        3 -> DualRowMatrixBar(fraction, activeStart, activeEnd, trackColor, segments, heightDp, fxStyle)
+        4 -> SteppedEqBar(fraction, activeStart, activeEnd, trackColor, segments, heightDp, fxStyle)
+        5 -> NeonPulseBar(fraction, activeStart, activeEnd, trackColor, heightDp, fxStyle)
+        else -> SegmentedSportBar(fraction, activeStart, activeEnd, trackColor, segments, heightDp, fxStyle)
+    }
+}
+
+/**
+ * 样式2：斜切机甲能量条（超跑平行四边形分段 + 峰值锁定）
+ */
+@Composable
+private fun SlantedMechaBar(
+    fraction: Float,
+    activeStart: Color,
+    activeEnd: Color,
+    trackColor: Color,
+    segments: Int,
+    heightDp: Int,
+    fxStyle: Int
+) {
+    val clamped = fraction.coerceIn(0f, 1f)
+    val animFraction by animateFloatAsState(
+        targetValue = clamped,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = Spring.DampingRatioNoBouncy),
+        label = "mecha_bar"
+    )
+    var peakHold by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(clamped) {
+        if (clamped >= peakHold) peakHold = clamped else { kotlinx.coroutines.delay(420L); peakHold = clamped }
+    }
+    val animPeak by animateFloatAsState(peakHold, tween(500), label = "mecha_peak")
+    val inf = rememberInfiniteTransition(label = "mecha_fx")
+    val phase by inf.animateFloat(0f, 1f, infiniteRepeatable(tween(1500, easing = LinearEasing), RepeatMode.Restart), label = "mecha_p")
+
+    Canvas(modifier = Modifier.fillMaxWidth().height(heightDp.dp)) {
+        val skew = size.height * 0.42f
+        val gap = 2.5.dp.toPx()
+        val usableW = (size.width - skew).coerceAtLeast(10f)
+        val segW = ((usableW - gap * (segments - 1)) / segments).coerceAtLeast(2f)
+        val activeFloat = animFraction * segments
+        val peakIdx = (animPeak * segments).toInt().coerceIn(0, segments - 1)
+
+        for (i in 0 until segments) {
+            val x = i * (segW + gap)
+            val t = if (segments <= 1) 1f else i.toFloat() / (segments - 1)
+            val segColor = lerpColor(activeStart, activeEnd, t)
+            val fillAlpha = when {
+                i + 1 <= activeFloat -> 1f
+                i < activeFloat -> (activeFloat - i).coerceIn(0.25f, 1f)
+                else -> 0f
+            }
+            val path = Path().apply {
+                moveTo(x + skew, 0f)
+                lineTo(x + skew + segW, 0f)
+                lineTo(x + segW, size.height)
+                lineTo(x, size.height)
+                close()
+            }
+            drawPath(path, color = trackColor)
+            if (fillAlpha > 0f) {
+                val d = kotlin.math.abs(t - phase)
+                val col = if (fxStyle == 0 && d < 0.16f) lerpColor(segColor, Color.White, (1f - d / 0.16f) * 0.4f) else segColor
+                drawPath(path, color = col.copy(alpha = fillAlpha))
+            } else if (i == peakIdx && animPeak > 0.05f) {
+                drawPath(path, color = activeEnd.copy(alpha = 0.85f))
+            }
+        }
+    }
+}
+
+/**
+ * 样式3：双排蜂窝微粒 LED 矩阵
+ */
+@Composable
+private fun DualRowMatrixBar(
+    fraction: Float,
+    activeStart: Color,
+    activeEnd: Color,
+    trackColor: Color,
+    segments: Int,
+    heightDp: Int,
+    fxStyle: Int
+) {
+    val clamped = fraction.coerceIn(0f, 1f)
+    val animFraction by animateFloatAsState(clamped, spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = Spring.DampingRatioNoBouncy), label = "matrix_bar")
+    val inf = rememberInfiniteTransition(label = "matrix_fx")
+    val phase by inf.animateFloat(0f, 1f, infiniteRepeatable(tween(1800, easing = LinearEasing), RepeatMode.Restart), label = "matrix_p")
+
+    Canvas(modifier = Modifier.fillMaxWidth().height((heightDp + 2).dp)) {
+        val cols = segments.coerceAtLeast(12)
+        val gap = 2.5.dp.toPx()
+        val cellW = ((size.width - gap * (cols - 1)) / cols).coerceAtLeast(2f)
+        val cellH = ((size.height - gap) / 2f).coerceAtLeast(2f)
+        val activeFloat = animFraction * cols
+        val r = CornerRadius(cellH * 0.45f, cellH * 0.45f)
+
+        for (c in 0 until cols) {
+            val x = c * (cellW + gap)
+            val t = if (cols <= 1) 1f else c.toFloat() / (cols - 1)
+            val baseCol = lerpColor(activeStart, activeEnd, t)
+            for (row in 0..1) {
+                val y = row * (cellH + gap)
+                val offsetShift = if (row == 1) 0.35f else 0f
+                val alpha = when {
+                    c + 1 <= activeFloat -> 1f
+                    c < activeFloat - offsetShift -> ((activeFloat - offsetShift - c)).coerceIn(0.2f, 1f)
+                    else -> 0f
+                }
+                drawRoundRect(trackColor, Offset(x, y), Size(cellW, cellH), r)
+                if (alpha > 0f) {
+                    val pulse = if (fxStyle == 1) (kotlin.math.sin((t * 6.28f - phase * 6.28f)).toFloat() * 0.5f + 0.5f) * 0.25f else 0f
+                    drawRoundRect(lerpColor(baseCol, Color.White, pulse).copy(alpha = alpha), Offset(x, y), Size(cellW, cellH), r)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 样式4：F1 阶梯递增均衡条（从左到右逐渐升高，红线区更有冲击力）
+ */
+@Composable
+private fun SteppedEqBar(
+    fraction: Float,
+    activeStart: Color,
+    activeEnd: Color,
+    trackColor: Color,
+    segments: Int,
+    heightDp: Int,
+    fxStyle: Int
+) {
+    val clamped = fraction.coerceIn(0f, 1f)
+    val animFraction by animateFloatAsState(clamped, spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = Spring.DampingRatioNoBouncy), label = "eq_bar")
+    val inf = rememberInfiniteTransition(label = "eq_fx")
+    val phase by inf.animateFloat(0f, 1f, infiniteRepeatable(tween(1400, easing = LinearEasing), RepeatMode.Restart), label = "eq_p")
+
+    Canvas(modifier = Modifier.fillMaxWidth().height((heightDp + 3).dp)) {
+        val gap = 2.5.dp.toPx()
+        val segW = ((size.width - gap * (segments - 1)) / segments).coerceAtLeast(2f)
+        val activeFloat = animFraction * segments
+        val r = CornerRadius(2.dp.toPx(), 2.dp.toPx())
+
+        for (i in 0 until segments) {
+            val x = i * (segW + gap)
+            val t = if (segments <= 1) 1f else i.toFloat() / (segments - 1)
+            val h = size.height * (0.42f + 0.58f * t)
+            val y = size.height - h
+            val segCol = lerpColor(activeStart, activeEnd, t)
+            val alpha = when {
+                i + 1 <= activeFloat -> 1f
+                i < activeFloat -> (activeFloat - i).coerceIn(0.25f, 1f)
+                else -> 0f
+            }
+            drawRoundRect(trackColor, Offset(x, y), Size(segW, h), r)
+            if (alpha > 0f) {
+                val d = kotlin.math.abs(t - phase)
+                val col = if (fxStyle == 0 && d < 0.15f) lerpColor(segCol, Color.White, (1f - d / 0.15f) * 0.4f) else segCol
+                drawRoundRect(col.copy(alpha = alpha), Offset(x, y), Size(segW, h), r)
+            }
+        }
+    }
+}
+
+/**
+ * 样式5：霓虹激光脉冲条（渐变核心光柱 + 发光尾点）
+ */
+@Composable
+private fun NeonPulseBar(
+    fraction: Float,
+    activeStart: Color,
+    activeEnd: Color,
+    trackColor: Color,
+    heightDp: Int,
+    fxStyle: Int
+) {
+    val clamped = fraction.coerceIn(0f, 1f)
+    val animFraction by animateFloatAsState(clamped, spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = Spring.DampingRatioNoBouncy), label = "neon_bar")
+    val inf = rememberInfiniteTransition(label = "neon_fx")
+    val phase by inf.animateFloat(0f, 1f, infiniteRepeatable(tween(1600, easing = LinearEasing), RepeatMode.Restart), label = "neon_p")
+
+    Canvas(modifier = Modifier.fillMaxWidth().height(heightDp.dp)) {
+        val cy = size.height / 2f
+        val barH = (size.height * 0.58f).coerceAtLeast(4f)
+        val r = CornerRadius(barH / 2f, barH / 2f)
+        drawRoundRect(trackColor, Offset(0f, cy - barH / 2f), Size(size.width, barH), r)
+        val fillW = (size.width * animFraction).coerceAtLeast(0f)
+        if (fillW > 2f) {
+            drawRoundRect(
+                brush = Brush.horizontalGradient(listOf(activeStart, activeEnd), startX = 0f, endX = fillW.coerceAtLeast(4f)),
+                topLeft = Offset(0f, cy - barH / 2f),
+                size = Size(fillW, barH),
+                cornerRadius = r
+            )
+            // 核心高光细线
+            drawRoundRect(
+                color = Color.White.copy(alpha = 0.48f),
+                topLeft = Offset(2f, cy - barH * 0.16f),
+                size = Size((fillW - 4f).coerceAtLeast(1f), barH * 0.32f),
+                cornerRadius = r
+            )
+            // 发光脉冲光晕端点
+            val haloR = size.height * (0.55f + (if (fxStyle == 3) kotlin.math.sin(phase * 6.28f).toFloat() * 0.15f else 0.1f))
+            drawCircle(activeEnd.copy(alpha = 0.32f), radius = haloR, center = Offset(fillW, cy))
+            drawCircle(Color.White, radius = (barH * 0.42f).coerceAtLeast(2.5f), center = Offset(fillW, cy))
         }
     }
 }

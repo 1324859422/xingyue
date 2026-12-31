@@ -88,16 +88,28 @@ object ClusterSkinCatalog {
             textSecondary = Color(0xFF94A3B8)
         ),
         ClusterSkin(
-            id = "dual_blue_dark",
-            title = "经典双圆蓝",
-            subtitle = "深海黑蓝 + 霓虹电光蓝双表盘",
-            style = ClusterLayoutStyle.POINTER_DIAL,
-            bgStart = Color(0xFF050914),
-            bgEnd = Color(0xFF0D1B3E),
-            accent = Color(0xFF2563EB),
-            secondary = Color(0xFF38BDF8),
-            textPrimary = Color(0xFFEFF6FF),
-            textSecondary = Color(0xFF93C5FD)
+            id = "cyber_neon_purple",
+            title = "赛博霓虹紫",
+            subtitle = "暗夜紫黑 + 霓虹洋红/电光青 · 夜间超帅",
+            style = ClusterLayoutStyle.MECHA_WHITE,
+            bgStart = Color(0xFF0B0616),
+            bgEnd = Color(0xFF1A0B2E),
+            accent = Color(0xFFE879F9),
+            secondary = Color(0xFF22D3EE),
+            textPrimary = Color(0xFFFAF5FF),
+            textSecondary = Color(0xFFC084FC)
+        ),
+        ClusterSkin(
+            id = "cyber_gold_stealth",
+            title = "黑金战甲 HUD",
+            subtitle = "曜石炭黑 + 琥珀金/钛银 · 至尊旗舰质感",
+            style = ClusterLayoutStyle.MECHA_WHITE,
+            bgStart = Color(0xFF09090B),
+            bgEnd = Color(0xFF1C1917),
+            accent = Color(0xFFF59E0B),
+            secondary = Color(0xFF94A3B8),
+            textPrimary = Color(0xFFFEFCE8),
+            textSecondary = Color(0xFFFCD34D)
         ),
         ClusterSkin(
             id = "track_red_dark",
@@ -112,6 +124,42 @@ object ClusterSkinCatalog {
             textSecondary = Color(0xFFFCA5A5)
         ),
         ClusterSkin(
+            id = "dual_blue_dark",
+            title = "经典双圆蓝",
+            subtitle = "深海黑蓝 + 霓虹电光蓝双表盘",
+            style = ClusterLayoutStyle.POINTER_DIAL,
+            bgStart = Color(0xFF050914),
+            bgEnd = Color(0xFF0D1B3E),
+            accent = Color(0xFF2563EB),
+            secondary = Color(0xFF38BDF8),
+            textPrimary = Color(0xFFEFF6FF),
+            textSecondary = Color(0xFF93C5FD)
+        ),
+        ClusterSkin(
+            id = "dual_emerald_gt",
+            title = "翡翠 GT 双圆",
+            subtitle = "墨绿碳纤 + 翡翠绿/钛白双指针",
+            style = ClusterLayoutStyle.POINTER_DIAL,
+            bgStart = Color(0xFF041410),
+            bgEnd = Color(0xFF0A2920),
+            accent = Color(0xFF10B981),
+            secondary = Color(0xFF34D399),
+            textPrimary = Color(0xFFECFDF5),
+            textSecondary = Color(0xFF6EE7B7)
+        ),
+        ClusterSkin(
+            id = "dual_amber_retro",
+            title = "机械琥珀双圆",
+            subtitle = "经典德系黑棕 + 暖琥珀橙红双指针",
+            style = ClusterLayoutStyle.POINTER_DIAL,
+            bgStart = Color(0xFF110C08),
+            bgEnd = Color(0xFF24180F),
+            accent = Color(0xFFF97316),
+            secondary = Color(0xFFEF4444),
+            textPrimary = Color(0xFFFFF7ED),
+            textSecondary = Color(0xFFFDBA74)
+        ),
+        ClusterSkin(
             id = "horizon_cyan_dark",
             title = "居中海天青",
             subtitle = "午夜蓝 + 冰青高对比极简仪表",
@@ -122,6 +170,42 @@ object ClusterSkinCatalog {
             secondary = Color(0xFF34D399),
             textPrimary = Color(0xFFECFEFF),
             textSecondary = Color(0xFF67E8F9)
+        ),
+        ClusterSkin(
+            id = "apple_porcelain_light",
+            title = "极简瓷白双环",
+            subtitle = "日间高对比瓷白 + 苹果蓝双环",
+            style = ClusterLayoutStyle.APPLE_CLEAN,
+            bgStart = Color(0xFFF8FAFC),
+            bgEnd = Color(0xFFE2E8F0),
+            accent = Color(0xFF007AFF),
+            secondary = Color(0xFFFF3B30),
+            textPrimary = Color(0xFF0F172A),
+            textSecondary = Color(0xFF475569)
+        ),
+        ClusterSkin(
+            id = "sunny_aurora_cruise",
+            title = "极光轻巡航",
+            subtitle = "深空极光绿青 · 纯净大数字巡航模式",
+            style = ClusterLayoutStyle.SUNNY_MINIMAL,
+            bgStart = Color(0xFF041C24),
+            bgEnd = Color(0xFF0B3B3C),
+            accent = Color(0xFF2DD4BF),
+            secondary = Color(0xFF38BDF8),
+            textPrimary = Color(0xFFF0FDFA),
+            textSecondary = Color(0xFF99F6E4)
+        ),
+        ClusterSkin(
+            id = "split_citrus_pop",
+            title = "活力橙柠分屏",
+            subtitle = "暖阳渐变 + 悬浮白色车速胶囊卡片",
+            style = ClusterLayoutStyle.SPLIT_PLAYFUL,
+            bgStart = Color(0xFFFEF3C7),
+            bgEnd = Color(0xFFFCE7F3),
+            accent = Color(0xFFF97316),
+            secondary = Color(0xFFE11D48),
+            textPrimary = Color(0xFF1C1917),
+            textSecondary = Color(0xFF78716C)
         )
     )
 

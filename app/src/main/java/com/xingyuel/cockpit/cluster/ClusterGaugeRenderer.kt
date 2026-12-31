@@ -93,6 +93,18 @@ fun ClusterDashboardView(
             Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.24f)))
         }
 
+        val isLightBg = (skin.bgStart.red * 0.299f + skin.bgStart.green * 0.587f + skin.bgStart.blue * 0.114f) > 0.55f
+        val capsuleFrostBg = when {
+            customBitmap != null -> Color.Black.copy(alpha = 0.44f)
+            isLightBg -> Color.White.copy(alpha = 0.78f)
+            else -> Color.Black.copy(alpha = 0.38f)
+        }
+        val titleFrostBg = when {
+            customBitmap != null -> Color.Black.copy(alpha = 0.36f)
+            isLightBg -> Color.White.copy(alpha = 0.72f)
+            else -> Color.White.copy(alpha = 0.10f)
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -110,7 +122,8 @@ fun ClusterDashboardView(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
-                            .background(Color.White.copy(alpha = if (customBitmap != null) 0.22f else 0.72f))
+                            .background(titleFrostBg)
+                            .border(0.8.dp, skin.accent.copy(alpha = 0.32f), RoundedCornerShape(50))
                             .padding(horizontal = 10.dp, vertical = 2.dp)
                     ) {
                         Text(skin.title, color = if (customBitmap != null) Color.White else skin.textSecondary, fontSize = (10f * scale).coerceIn(9f, 12f).sp, fontWeight = FontWeight.SemiBold)
@@ -158,7 +171,7 @@ fun ClusterDashboardView(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(if (isSmall) 7.dp else 12.dp))
-                    .background(if (customBitmap != null) Color.Black.copy(alpha = 0.44f) else Color.White.copy(alpha = 0.78f))
+                    .background(capsuleFrostBg)
                     .padding(horizontal = if (isSmall) 8.dp else 14.dp, vertical = if (isSmall) 3.dp else 6.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
@@ -268,7 +281,7 @@ private fun MechaBarLayout(skin: ClusterSkin, speed: Float, rpm: Float, s: Vehic
     ) {
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(if (isSmall) 3.dp else 6.dp)) {
             Text("RPM 转速", color = skin.accent, fontSize = (9.5f * scale).coerceIn(7f, 12f).sp, fontWeight = FontWeight.SemiBold)
-            Box(modifier = Modifier.fillMaxWidth().height((9f * scale).coerceIn(5f, 12f).dp).clip(RoundedCornerShape(50)).background(Color.White)) {
+            Box(modifier = Modifier.fillMaxWidth().height((9f * scale).coerceIn(5f, 12f).dp).clip(RoundedCornerShape(50)).background(skin.textPrimary.copy(alpha = 0.16f))) {
                 Box(modifier = Modifier.fillMaxHeight().fillMaxWidth((rpm / 6500f).coerceIn(0.05f, 1f)).clip(RoundedCornerShape(50)).background(skin.secondary))
             }
             Text(s.rpm?.toString() ?: "--", color = skin.textPrimary, fontSize = (15f * scale).coerceIn(10f, 20f).sp, fontWeight = FontWeight.Bold)
@@ -279,7 +292,7 @@ private fun MechaBarLayout(skin: ClusterSkin, speed: Float, rpm: Float, s: Vehic
         }
         Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(if (isSmall) 3.dp else 6.dp)) {
             Text("车速能量", color = skin.accent, fontSize = (9.5f * scale).coerceIn(7f, 12f).sp, fontWeight = FontWeight.SemiBold)
-            Box(modifier = Modifier.fillMaxWidth().height((9f * scale).coerceIn(5f, 12f).dp).clip(RoundedCornerShape(50)).background(Color.White)) {
+            Box(modifier = Modifier.fillMaxWidth().height((9f * scale).coerceIn(5f, 12f).dp).clip(RoundedCornerShape(50)).background(skin.textPrimary.copy(alpha = 0.16f))) {
                 Box(modifier = Modifier.fillMaxHeight().fillMaxWidth((speed / 200f).coerceIn(0.04f, 1f)).clip(RoundedCornerShape(50)).background(skin.accent))
             }
             Text(s.voltage?.let { String.format("%.1f", it) + "V" } ?: "--", color = skin.textPrimary, fontSize = (15f * scale).coerceIn(10f, 20f).sp, fontWeight = FontWeight.Bold)
