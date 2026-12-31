@@ -297,6 +297,11 @@ object AutomationEngine {
             return if (desiredNight) "夜间模式" else "日间模式"
         }
 
+        // 用户手动切换日/夜间后，优先尊重手动选择，不再被光感/大灯偷偷覆盖回去
+        if (manualOverrideNight != null && (now - manualOverrideAtMs) < 12L * 3600L * 1000L) {
+            return if (manualOverrideNight == true) "手动锁定·夜间" else "手动锁定·日间"
+        }
+
         if (pendingNightTarget != desiredNight) {
             pendingNightTarget = desiredNight
             pendingNightSinceMs = now
@@ -307,6 +312,7 @@ object AutomationEngine {
         if (elapsed >= cfg.dayNightDebounceSec * 1000L) {
             lastAppliedNight = desiredNight
             pendingNightTarget = null
+            android.util.Log.i("DayNight", "source=auto_${cfg.dayNightMode.name.lowercase()} night=$desiredNight")
             if (cfg.dayNightSyncCarDisplay) {
                 AdvancedVhalBridge.setDayNightMode(ctx, desiredNight)
             }
@@ -323,6 +329,17 @@ object AutomationEngine {
             updateEvent("自动切换至${if (desiredNight) "夜间" else "日间"}模式")
         }
         return if (lastAppliedNight == true) "夜间模式" else if (lastAppliedNight == false) "日间模式" else "准备切换"
+    }
+
+    @Volatile private var manualOverrideNight: Boolean? = null
+    @Volatile private var manualOverrideAtMs: Long = 0L
+
+    fun notifyManualDayNight(night: Boolean, source: String = "manual") {
+        manualOverrideNight = night
+        manualOverrideAtMs = System.currentTimeMillis()
+        lastAppliedNight = night
+        pendingNightTarget = null
+        android.util.Log.i("DayNight", "source=$source night=$night (manual override locked)")
     }
 
     private fun handlePdAuto360(

@@ -803,8 +803,11 @@ private fun CockpitApp(
     var castToggleBusy by remember { mutableStateOf(false) }
     var showLinkOverlay by remember { mutableStateOf(false) }
     var showLinkFilePickerOverlay by remember { mutableStateOf(false) }
+    var showAdbTerminalModal by remember { mutableStateOf(false) }
     var quickHudPopover by remember { mutableStateOf<String?>(null) }
     var quickHudTouchTick by remember { mutableIntStateOf(0) }
+    var volAnchorCenterX by remember { mutableFloatStateOf(0f) }
+    var brightAnchorCenterX by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(quickHudPopover, quickHudTouchTick) {
         if (quickHudPopover != null) {
             kotlinx.coroutines.delay(3500L)
@@ -1337,6 +1340,7 @@ private fun CockpitApp(
         FloatingBallActions.onToggleDayNight = {
             darkMode = !darkMode
             prefs.edit().putBoolean("dark_mode", darkMode).apply()
+            AutomationEngine.notifyManualDayNight(darkMode, "floating_ball")
             CockpitBannerBus.show(if (darkMode) "已切换夜间深色模式" else "已切换日间浅色模式")
         }
         FloatingBallActions.onOpenSeatHvac = {
@@ -2236,23 +2240,6 @@ private fun CockpitApp(
                             .bubbleClickable { triggerCheckUpdate() }
                             .padding(horizontal = 4.dp, vertical = 2.dp)
                     )
-                    // 保留：接口 X/Y
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(ui.accentSoft)
-                            .bubbleClickable { showApiCenter = true }
-                            .padding(horizontal = 9.dp, vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Text(
-                            text = "接口 $activeChannelsCount/${ApiCallTracker.channels.size}",
-                            color = ui.accent,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
                     // 保留：服务状态
                     val quickSvcOk = onBridge.isConnected &&
                         MediaNotificationStore.isAccessibilityEnabled(context) &&
@@ -2324,7 +2311,7 @@ private fun CockpitApp(
                         val capReady = !updateBusy && (updateProgress >= 100 || AutoUpdater.findCachedApk(context, capUpd.versionCode) != null)
                         val capShow = updateBusy || !updateDialogVisible || capReady
                         if (capShow) {
-                            val capColor = if (capReady) v8Palette.green else ui.accent
+                            val capColor = ui.accent
                             val blingTrans = rememberInfiniteTransition(label = "updBling")
                             val blingAlpha by blingTrans.animateFloat(
                                 initialValue = 0.35f,
@@ -2337,21 +2324,23 @@ private fun CockpitApp(
                             )
                             Box(
                                 modifier = Modifier
+                                    .wrapContentWidth()
                                     .clip(RoundedCornerShape(50))
                                     .background(
                                         Brush.horizontalGradient(
                                             listOf(
-                                                (if (capReady) v8Palette.greenSoft else ui.accentSoft),
+                                                ui.accentSoft,
                                                 capColor.copy(alpha = 0.16f + 0.14f * blingAlpha)
                                             )
                                         )
                                     )
                                     .border(1.3.dp, capColor.copy(alpha = blingAlpha), RoundedCornerShape(50))
                                     .bubbleClickable { updateDialogVisible = true }
-                                    .padding(horizontal = 10.dp, vertical = 3.dp),
+                                    .padding(horizontal = 11.dp, vertical = 3.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Row(
+                                    modifier = Modifier.wrapContentWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
@@ -2396,7 +2385,7 @@ private fun CockpitApp(
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    // 顶栏微型音量/亮度胶囊（带背景进度条）
+                    // 顶栏微型音量/亮度胶囊（带背景进度条，记录水平中心用于下方居中弹出）
                     listOf(
                         Triple("vol", "🔊 ${volumePercent}%", (volumePercent / 100f).coerceIn(0f, 1f)),
                         Triple("bright", "☀ ${(brightness * 100).toInt()}%", brightness.coerceIn(0f, 1f))
@@ -2404,7 +2393,12 @@ private fun CockpitApp(
                         val active = quickHudPopover == key
                         Box(
                             modifier = Modifier
-                                .height(24.dp)
+                                .height(25.dp)
+                                .wrapContentWidth()
+                                .onGloballyPositioned { coords ->
+                                    val cX = coords.positionInRoot().x + coords.size.width / 2f
+                                    if (key == "vol") volAnchorCenterX = cX else brightAnchorCenterX = cX
+                                }
                                 .clip(RoundedCornerShape(50))
                                 .background(ui.bgCard)
                                 .border(1.dp, if (active) ui.accent else ui.border, RoundedCornerShape(50))
@@ -2419,7 +2413,7 @@ private fun CockpitApp(
                                     modifier = Modifier
                                         .fillMaxHeight()
                                         .fillMaxWidth(ratio.coerceAtLeast(0.06f))
-                                        .background(if (key == "vol") Color(0x380EA5E9) else Color(0x38F59E0B))
+                                        .background(ui.accent.copy(alpha = if (key == "vol") 0.22f else 0.18f))
                                 )
                             }
                             Text(
@@ -2428,26 +2422,31 @@ private fun CockpitApp(
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
-                                modifier = Modifier.align(Alignment.Center).padding(horizontal = 8.dp)
+                                softWrap = false,
+                                modifier = Modifier.align(Alignment.Center).padding(horizontal = 9.dp)
                             )
                         }
                     }
-                    // 精简 ADB 圆点胶囊
+                    // 精简 ADB 圆点胶囊（点击弹出防误触 ADB 终端弹窗）
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
-                            .background(if (adbConnected) v8Palette.greenSoft else ui.bgCard)
-                            .bubbleClickable { connectLocalAdb(silent = false) }
+                            .background(if (adbConnected) ui.accentSoft else ui.bgCard)
+                            .border(1.dp, if (adbConnected) ui.accent.copy(alpha = 0.5f) else ui.border, RoundedCornerShape(50))
+                            .bubbleClickable {
+                                if (!adbConnected && !adbBusy) connectLocalAdb(silent = false)
+                                showAdbTerminalModal = true
+                            }
                             .padding(horizontal = 8.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(if (adbConnected) v8Palette.green else v8Palette.orange))
+                        Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(if (adbConnected) ui.accent else ui.textSecondary))
                         Text(
                             text = if (adbConnected) "ADB" else if (adbBusy) "连接中" else "ADB",
-                            color = if (adbConnected) v8Palette.green else ui.textSecondary,
+                            color = if (adbConnected) ui.accent else ui.textSecondary,
                             fontSize = 10.5.sp,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.Bold
                         )
                     }
                     // 紧凑锁定图标
@@ -2525,15 +2524,16 @@ private fun CockpitApp(
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(999.dp))
-                                .background(if (darkMode) Color(0xFF1E293B) else Color(0xFFFEF3C7))
+                                .background(if (darkMode) ui.accentSoft else ui.bgCard)
                                 .border(
                                     1.dp,
-                                    if (darkMode) Color(0xFF6366F1).copy(alpha = 0.5f) else Color(0xFFF59E0B).copy(alpha = 0.5f),
+                                    if (darkMode) ui.accent.copy(alpha = 0.55f) else ui.border,
                                     RoundedCornerShape(999.dp)
                                 )
                                 .bubbleClickable {
                                     darkMode = !darkMode
                                     prefs.edit().putBoolean("dark_mode", darkMode).apply()
+                                    AutomationEngine.notifyManualDayNight(darkMode, "top_bar")
                                 }
                                 .padding(horizontal = 8.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -2541,13 +2541,13 @@ private fun CockpitApp(
                         ) {
                             CarQuickVectorIcon(
                                 type = CarQuickIconType.DAY_NIGHT,
-                                tint = if (darkMode) Color(0xFFA5B4FC) else Color(0xFFD97706),
+                                tint = if (darkMode) ui.accent else ui.textPrimary,
                                 isAltState = darkMode,
                                 modifier = Modifier.size(13.dp)
                             )
                             Text(
                                 text = if (darkMode) "夜间" else "日间",
-                                color = if (darkMode) Color(0xFFE2E8F0) else Color(0xFF92400E),
+                                color = if (darkMode) ui.accent else ui.textPrimary,
                                 fontSize = 10.5.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -2747,7 +2747,7 @@ private fun CockpitApp(
                     var dragNavIdx by remember { mutableStateOf(-1) }
                     var hoverNavIdx by remember { mutableStateOf(-1) }
 
-                    navTabOrder.forEachIndexed { idx, tab ->
+                    navTabOrder.filter { it != CockpitTab.ADB }.forEachIndexed { idx, tab ->
                         val selected = tab == activeTab
                         val isDragging = dragNavIdx == idx
                         val isHovered = hoverNavIdx == idx && dragNavIdx != idx
@@ -4560,12 +4560,15 @@ private fun CockpitApp(
 
     AnimatedVisibility(
         visible = quickHudPopover != null,
-        enter = CockpitMotion.popoverEnter(TransformOrigin(0.88f, 0f)),
-        exit = CockpitMotion.popoverExit(TransformOrigin(0.88f, 0f))
+        enter = CockpitMotion.popoverEnter(TransformOrigin(0.5f, 0f)),
+        exit = CockpitMotion.popoverExit(TransformOrigin(0.5f, 0f))
     ) {
         val activePopover = quickHudPopover ?: "vol"
         val am = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
         val autoCfgHud by AutomationPrefs.config.collectAsState()
+        val density = LocalDensity.current
+        val anchorCenterXPx = if (activePopover == "vol") volAnchorCenterX else brightAnchorCenterX
+        var popoverWidthPx by remember { mutableFloatStateOf(0f) }
 
         @Composable
         fun ThickVerticalBar(
@@ -4625,15 +4628,26 @@ private fun CockpitApp(
             }
         }
 
-        Box(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .noRippleClickable { quickHudPopover = null }
         ) {
+            val screenWidthPx = with(density) { maxWidth.toPx() }
+            val safePadPx = with(density) { 12.dp.toPx() }
+            val estWidthPx = if (popoverWidthPx > 0f) popoverWidthPx else with(density) { if (activePopover == "vol") 248.dp.toPx() else 196.dp.toPx() }
+            val targetXPx = if (anchorCenterXPx > 0f) {
+                (anchorCenterXPx - estWidthPx / 2f).coerceIn(safePadPx, (screenWidthPx - estWidthPx - safePadPx).coerceAtLeast(safePadPx))
+            } else {
+                (screenWidthPx - estWidthPx - safePadPx).coerceAtLeast(safePadPx)
+            }
+            val targetXDp = with(density) { targetXPx.toDp() }
+
             Column(
                 modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = 52.dp, end = 16.dp)
+                    .align(Alignment.TopStart)
+                    .padding(top = 52.dp, start = targetXDp)
+                    .onGloballyPositioned { popoverWidthPx = it.size.width.toFloat() }
                     .clip(RoundedCornerShape(20.dp))
                     .background(ui.bgPanel.copy(alpha = 0.97f))
                     .border(1.dp, ui.accent.copy(alpha = 0.35f), RoundedCornerShape(20.dp))
@@ -4710,6 +4724,84 @@ private fun CockpitApp(
                             )
                         }
                     }
+                }
+            }
+        }
+    }
+
+    AnimatedVisibility(
+        visible = showAdbTerminalModal,
+        enter = CockpitMotion.modalEnter(),
+        exit = CockpitMotion.modalExit()
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.66f))
+                .clickable(enabled = false) {},
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth(0.92f)
+                    .widthIn(max = 960.dp)
+                    .fillMaxHeight(0.88f)
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(ui.bgPanel)
+                    .border(1.dp, ui.accent.copy(alpha = 0.45f), RoundedCornerShape(22.dp))
+                    .clickable(enabled = false) {}
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(">_ ADB 终端", color = ui.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(if (adbConnected) ui.accentSoft else ui.bgCard)
+                                .border(1.dp, if (adbConnected) ui.accent else ui.border, RoundedCornerShape(999.dp))
+                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                if (adbConnected) "已连接" else if (adbBusy) "连接中…" else "未连接",
+                                color = if (adbConnected) ui.accent else ui.textSecondary,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(ui.accent)
+                            .bubbleClickable { showAdbTerminalModal = false }
+                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                    ) {
+                        Text("关闭 ×", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                    }
+                }
+                Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
+                    com.xingyuel.cockpit.ui.AdbTerminalScreen(
+                        adbClient = adbClient,
+                        adbConnected = adbConnected,
+                        logs = adbLogs,
+                        onAppendLog = { entry -> adbLogs = (adbLogs + entry).takeLast(120) },
+                        onClearLogs = { adbLogs = emptyList() },
+                        onReconnectAdb = { connectLocalAdb(silent = false) },
+                        bgPanel = ui.bgPanel,
+                        bgCard = ui.bgCard,
+                        border = ui.border,
+                        accent = ui.accent,
+                        accentSoft = v8Palette.accentSoft,
+                        textPrimary = ui.textPrimary,
+                        textSecondary = ui.textSecondary,
+                        onToast = onToast
+                    )
                 }
             }
         }
@@ -7643,7 +7735,7 @@ private fun ToolsScreen(
             // 首次使用 · 3 步搞定上车体验
             SettingsGroupCard(
                 badge = "3步",
-                badgeColor = Color(0xFF0A84FF),
+                badgeColor = ui.accent,
                 title = "首次使用 · 3 步搞定上车体验",
                 subtitle = "按顺序点亮即可，不用折腾复杂参数",
                 bgPanel = ui.bgPanel,
@@ -7734,7 +7826,7 @@ private fun ToolsScreen(
                         state = adbBtnState,
                         loadingText = "连接中…",
                         successText = "✓ 已连接",
-                        accent = Color(0xFF0A84FF),
+                        accent = ui.accent,
                         bgCard = ui.bgPanel,
                         border = ui.border,
                         textPrimary = ui.textPrimary,
@@ -7760,7 +7852,7 @@ private fun ToolsScreen(
                         title = "通电自动回到桌面看板",
                         subtitle = "车机通电唤醒本助手，熄火自动待机",
                         checked = autoWakeEnabled,
-                        accent = Color(0xFF34C759),
+                        accent = ui.accent,
                         bgCard = ui.bgPanel,
                         border = ui.border,
                         textPrimary = ui.textPrimary,
@@ -7771,7 +7863,7 @@ private fun ToolsScreen(
                         title = "自动打开常用软件队列",
                         subtitle = "按顺序静默打开高德、音乐等已选应用",
                         checked = autoStart,
-                        accent = Color(0xFF34C759),
+                        accent = ui.accent,
                         bgCard = ui.bgPanel,
                         border = ui.border,
                         textPrimary = ui.textPrimary,
@@ -7782,7 +7874,7 @@ private fun ToolsScreen(
                         title = "自启应用清单",
                         subtitle = "已选 ${autoStartPkgs.size} 个软件 · 点此弹窗勾选",
                         actionLabel = "选择 (${autoStartPkgs.size})",
-                        accent = Color(0xFF34C759),
+                        accent = ui.accent,
                         bgCard = ui.bgPanel,
                         border = ui.border,
                         textPrimary = ui.textPrimary,
@@ -7794,7 +7886,7 @@ private fun ToolsScreen(
                         title = "上车自动开启 WiFi",
                         subtitle = "方便自动连接手机热点或车联网",
                         checked = autoWifiOn,
-                        accent = Color(0xFF34C759),
+                        accent = ui.accent,
                         bgCard = ui.bgPanel,
                         border = ui.border,
                         textPrimary = ui.textPrimary,
@@ -7805,7 +7897,7 @@ private fun ToolsScreen(
                         title = "上车自动续播音乐",
                         subtitle = "自动恢复上次播放的音乐软件",
                         checked = autoCfg.autoPlayMusicEnabled,
-                        accent = Color(0xFF34C759),
+                        accent = ui.accent,
                         bgCard = ui.bgPanel,
                         border = ui.border,
                         textPrimary = ui.textPrimary,
@@ -7825,8 +7917,8 @@ private fun ToolsScreen(
                                     modifier = Modifier
                                         .weight(1f)
                                         .clip(RoundedCornerShape(50))
-                                        .background(if (isSel) Color(0xFF34C759) else ui.bgPanel)
-                                        .border(1.dp, if (isSel) Color(0xFF34C759) else ui.border, RoundedCornerShape(50))
+                                        .background(if (isSel) ui.accent else ui.bgPanel)
+                                        .border(1.dp, if (isSel) ui.accent else ui.border, RoundedCornerShape(50))
                                         .bubbleClickable {
                                             AutomationPrefs.update(context) { it.copy(autoPlayMusicTarget = target) }
                                             AutomationEngine.syncSubServices(context)
@@ -7849,7 +7941,7 @@ private fun ToolsScreen(
                         title = "上车自动打开蓝牙",
                         subtitle = "自动开启车机蓝牙回连手机音频",
                         checked = autoCfg.autoEnableBluetooth,
-                        accent = Color(0xFF34C759),
+                        accent = ui.accent,
                         bgCard = ui.bgPanel,
                         border = ui.border,
                         textPrimary = ui.textPrimary,
@@ -7862,7 +7954,7 @@ private fun ToolsScreen(
                         title = "已运行软件自动跳过",
                         subtitle = "避免打断正在后台播放的导航或音乐",
                         checked = skipIfRunning,
-                        accent = Color(0xFF34C759),
+                        accent = ui.accent,
                         bgCard = ui.bgPanel,
                         border = ui.border,
                         textPrimary = ui.textPrimary,
@@ -7889,7 +7981,7 @@ private fun ToolsScreen(
             // 智能悬浮球（红绿灯读秒二合一）
             SettingsGroupCard(
                 badge = "球",
-                badgeColor = Color(0xFF0EA5E9),
+                badgeColor = ui.accent,
                 title = "智能悬浮球（红绿灯读秒二合一）",
                 subtitle = "平时半透明贴边，遇红绿灯自动变形读秒，点击展开快捷控车与音量亮度",
                 bgPanel = ui.bgPanel,
@@ -7901,7 +7993,7 @@ private fun ToolsScreen(
                     title = "开启智能悬浮球",
                     subtitle = "约 46dp 贴边圆球，支持拖动吸附左右两侧",
                     checked = floatingBallOn,
-                    accent = Color(0xFF0EA5E9),
+                    accent = ui.accent,
                     bgCard = ui.bgCard,
                     border = ui.border,
                     textPrimary = ui.textPrimary,
@@ -7912,7 +8004,7 @@ private fun ToolsScreen(
                     title = "遇红绿灯自动变形读秒",
                     subtitle = "导航路口有倒计时时自动展开红/黄/绿竖胶囊",
                     checked = floatingTrafficLight,
-                    accent = Color(0xFF10B981),
+                    accent = ui.accent,
                     bgCard = ui.bgCard,
                     border = ui.border,
                     textPrimary = ui.textPrimary,
@@ -7931,7 +8023,7 @@ private fun ToolsScreen(
                 ) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text("平时收起透明度", color = ui.textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                        Text("${(ballAlphaState * 100).toInt()}%", color = Color(0xFF0EA5E9), fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                        Text("${(ballAlphaState * 100).toInt()}%", color = ui.accent, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
                     }
                     Slider(
                         value = ballAlphaState,
@@ -7953,8 +8045,8 @@ private fun ToolsScreen(
                                 modifier = Modifier
                                     .weight(1f)
                                     .clip(RoundedCornerShape(999.dp))
-                                    .background(if (isSel) Color(0xFF0EA5E9) else ui.bgCard)
-                                    .border(1.dp, if (isSel) Color(0xFF0EA5E9) else ui.border, RoundedCornerShape(999.dp))
+                                    .background(if (isSel) ui.accent else ui.bgCard)
+                                    .border(1.dp, if (isSel) ui.accent else ui.border, RoundedCornerShape(999.dp))
                                     .bubbleClickable {
                                         val next = if (isSel && selectedBallActs.size > 1) {
                                             selectedBallActs - opt
@@ -8083,6 +8175,7 @@ private fun ToolsScreen(
                     }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         SmallToggle(if (simDriving) "停止试驾模拟" else "开启试驾模拟", simDriving, ui, Modifier.weight(1f), onToggleSimDriving)
+                        SmallToggle("接口通道 / 数据字典", false, ui, Modifier.weight(1f), onOpenUnifiedProbe)
                     }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         SmallToggle("吉利工程模式", false, ui, Modifier.weight(1f)) {
@@ -9886,7 +9979,7 @@ private fun AutoUpdateOverlay(
         ),
         label = "updModalGlowPhase"
     )
-    val accentMain = if (hasCachedApk && !updateBusy) Color(0xFF10B981) else palette.accent
+    val accentMain = palette.accent
     val accentGlow = if (hasCachedApk && !updateBusy) Color(0xFF34D399) else Color(0xFF38BDF8)
 
     Box(

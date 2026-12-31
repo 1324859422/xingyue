@@ -40,6 +40,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.xingyuel.cockpit.automation.*
 
 /**
@@ -699,20 +701,37 @@ fun WheelKeySettingsSection(
                         fontWeight = FontWeight.Medium
                     )
                 }
-                Box(
+                // 实体拨动开关 + 状态文字（一眼看出可点击）
+                Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(999.dp))
-                        .background(if (masterEnabled) Color(0x2210B981) else bgCard)
-                        .border(1.dp, if (masterEnabled) Color(0xFF10B981) else border, RoundedCornerShape(999.dp))
                         .bubbleClickable { onToggleMaster() }
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
-                        text = if (masterEnabled) "已启用 ●" else "已停用",
-                        color = if (masterEnabled) Color(0xFF10B981) else textSecondary,
+                        text = if (masterEnabled) "已启用" else "已停用",
+                        color = if (masterEnabled) accent else textSecondary,
                         fontSize = 10.5.sp,
                         fontWeight = FontWeight.Bold
                     )
+                    Box(
+                        modifier = Modifier
+                            .width(40.dp)
+                            .height(22.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(if (masterEnabled) accent else border.copy(alpha = 0.85f))
+                            .padding(2.dp),
+                        contentAlignment = if (masterEnabled) Alignment.CenterEnd else Alignment.CenterStart
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(18.dp)
+                                .clip(CircleShape)
+                                .background(Color.White)
+                        )
+                    }
                 }
             }
 
@@ -723,29 +742,37 @@ fun WheelKeySettingsSection(
                     fontSize = 10.5.sp
                 )
             } else {
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    visibleGestures.forEach { (origIdx, g) ->
-                        val (gLabel, gAction, gEnabled) = g
-                        val active = masterEnabled && gEnabled
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(if (active) accent.copy(alpha = 0.16f) else bgCard)
-                                .border(1.dp, if (active) accent.copy(alpha = 0.65f) else border, RoundedCornerShape(999.dp))
-                                .bubbleClickable { onToggleGesture(origIdx) }
-                                .padding(horizontal = 10.dp, vertical = 5.dp)
-                        ) {
-                            Text(
-                                text = "$gLabel:${gAction.label}" + if (!gEnabled) "(停)" else "",
-                                color = if (active) accent else textSecondary,
-                                fontSize = 10.5.sp,
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                maxLines = 1
-                            )
+                // 2×2 均分大胶囊网格，高对比度（启用实底白字，停用浅灰底）
+                Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                    visibleGestures.chunked(2).forEach { rowPairs ->
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            rowPairs.forEach { (origIdx, g) ->
+                                val (gLabel, gAction, gEnabled) = g
+                                val active = masterEnabled && gEnabled
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(34.dp)
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(if (active) accent else bgCard)
+                                        .border(1.dp, if (active) accent else border, RoundedCornerShape(999.dp))
+                                        .bubbleClickable { onToggleGesture(origIdx) }
+                                        .padding(horizontal = 10.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "$gLabel: ${gAction.label}" + if (!gEnabled) " (停)" else "",
+                                        color = if (active) Color.White else textSecondary,
+                                        fontSize = 11.sp,
+                                        fontWeight = if (active) FontWeight.ExtraBold else FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            if (rowPairs.size == 1) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
                         }
                     }
                 }
@@ -801,7 +828,10 @@ fun WheelKeySettingsSection(
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
                             .background(accent)
-                            .bubbleClickable { showCaptureModal = true }
+                            .bubbleClickable {
+                                if (!cfg.oneOsWheelEnabled) updateCfg { it.copy(oneOsWheelEnabled = true) }
+                                showCaptureModal = true
+                            }
                             .padding(horizontal = 14.dp, vertical = 7.dp)
                     ) {
                         Text("＋ 抓取新按键", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
@@ -905,12 +935,16 @@ fun WheelKeySettingsSection(
             }
         }
 
-        // 弹窗 1：＋ 抓取新按键
-        AnimatedVisibility(
-            visible = showCaptureModal,
-            enter = CockpitMotion.modalEnter(),
-            exit = CockpitMotion.modalExit()
-        ) {
+        // 弹窗 1：＋ 抓取新按键（全屏顶层 Dialog，禁止点外部误退出）
+        if (showCaptureModal) {
+            Dialog(
+                onDismissRequest = {},
+                properties = DialogProperties(
+                    usePlatformDefaultWidth = false,
+                    dismissOnBackPress = false,
+                    dismissOnClickOutside = false
+                )
+            ) {
             var baseCount by remember { mutableIntStateOf(oneOsCapturedCodes.size) }
             var capturedPair by remember { mutableStateOf<Pair<Int, String>?>(null) }
             var aliasDraft by remember { mutableStateOf("") }
@@ -943,8 +977,8 @@ fun WheelKeySettingsSection(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.62f))
-                    .noRippleClickable { showCaptureModal = false },
+                    .background(Color.Black.copy(alpha = 0.68f))
+                    .clickable(enabled = false) {},
                 contentAlignment = Alignment.Center
             ) {
                 Column(
@@ -1047,15 +1081,16 @@ fun WheelKeySettingsSection(
                     }
                 }
             }
+            }
         }
 
-        // 弹窗 2：所有按键共用的动作设置面板
+        // 弹窗 2：所有按键共用的动作设置面板（全屏顶层 Dialog，遮罩完整覆盖顶栏与侧栏）
         val targetId = editingKeyTarget
-        AnimatedVisibility(
-            visible = targetId != null,
-            enter = CockpitMotion.modalEnter(),
-            exit = CockpitMotion.modalExit()
-        ) {
+        if (targetId != null) {
+            Dialog(
+                onDismissRequest = { editingKeyTarget = null },
+                properties = DialogProperties(usePlatformDefaultWidth = false)
+            ) {
             val isMode = targetId == "MODE"
             val customBinding = if (!isMode) oneOsCustomBindings.firstOrNull { it.keyCode.toString() == targetId } else null
             if (isMode || customBinding != null) {
@@ -1253,6 +1288,7 @@ fun WheelKeySettingsSection(
                         }
                     }
                 }
+            }
             }
         }
     }

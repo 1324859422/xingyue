@@ -607,25 +607,20 @@ private fun ModelSettingsTabContent(
                 )
             }
 
-            // ③ 紧凑模型选择器（默认收起大网格，保持一屏清爽）
+            // ③ 紧凑模型选择器（独立浮层下拉菜单，绝不推挤下方表单布局）
             val presets = AiModelPresets.builtInFor(formProvider)
-            var showPresetGrid by remember(formProviderId) { mutableStateOf(false) }
+            var showPresetMenu by remember(formProviderId) { mutableStateOf(false) }
             val currentPresetLabel = presets.firstOrNull { it.modelId == formModel.trim() }?.label
                 ?: formModel.ifBlank { "未选择模型" }
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(bgPanel)
-                    .border(1.dp, border, RoundedCornerShape(12.dp))
-                    .animateContentSize(animationSpec = CockpitMotion.expandSpec())
-                    .padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
+            Box(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .bubbleClickable { showPresetGrid = !showPresetGrid },
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(bgPanel)
+                        .border(1.dp, if (showPresetMenu) accent else border, RoundedCornerShape(12.dp))
+                        .bubbleClickable { showPresetMenu = true }
+                        .padding(10.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -640,53 +635,48 @@ private fun ModelSettingsTabContent(
                             .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
                             .padding(horizontal = 10.dp, vertical = 5.dp)
                     ) {
-                        Text(if (showPresetGrid) "收起 ▴" else "切换模型 ▾", color = accent, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                        Text(if (showPresetMenu) "收起 ▴" else "切换模型 ▾", color = accent, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
                     }
                 }
-                if (showPresetGrid) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        presets.chunked(2).forEach { rowItems ->
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                rowItems.forEach { preset ->
-                                    val selected = formModel.trim() == preset.modelId
-                                    Column(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(if (selected) accentSoft else bgCard)
-                                            .border(1.dp, if (selected) accent else border, RoundedCornerShape(12.dp))
-                                            .bubbleClickable {
-                                                val autoEp = if (formProvider == AiProvider.CUSTOM) {
-                                                    AiModelPresets.recommendedEndpointForCustomModel(preset.modelId)
-                                                } else null
-                                                formModel = preset.modelId
-                                                if (autoEp != null) formEndpoint = autoEp
-                                                showPresetGrid = false
-                                            }
-                                            .padding(horizontal = 10.dp, vertical = 7.dp)
-                                    ) {
-                                        Text(
-                                            preset.label,
-                                            color = if (selected) accent else textPrimary,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            preset.modelId,
-                                            color = textSecondary,
-                                            fontSize = 9.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
+                androidx.compose.material3.DropdownMenu(
+                    expanded = showPresetMenu,
+                    onDismissRequest = { showPresetMenu = false },
+                    modifier = Modifier
+                        .background(bgPanel)
+                        .border(1.dp, border, RoundedCornerShape(12.dp))
+                        .widthIn(min = 240.dp, max = 380.dp)
+                ) {
+                    presets.forEach { preset ->
+                        val selected = formModel.trim() == preset.modelId
+                        androidx.compose.material3.DropdownMenuItem(
+                            text = {
+                                Column {
+                                    Text(
+                                        preset.label,
+                                        color = if (selected) accent else textPrimary,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        preset.modelId,
+                                        color = textSecondary,
+                                        fontSize = 9.5.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
-                                if (rowItems.size == 1) {
-                                    Spacer(modifier = Modifier.weight(1f))
-                                }
+                            },
+                            onClick = {
+                                val autoEp = if (formProvider == AiProvider.CUSTOM) {
+                                    AiModelPresets.recommendedEndpointForCustomModel(preset.modelId)
+                                } else null
+                                formModel = preset.modelId
+                                if (autoEp != null) formEndpoint = autoEp
+                                showPresetMenu = false
                             }
-                        }
+                        )
                     }
                 }
             }
@@ -713,9 +703,12 @@ private fun ModelSettingsTabContent(
                 }
             }
 
+            fun cleanApiKey(raw: String): String =
+                raw.trim().replace(Regex("^Bearer\\s+", RegexOption.IGNORE_CASE), "").trim()
+
             val saveAction: () -> Unit = {
                 val editing = editingProfile
-                val finalKey = keyDraft.trim().ifEmpty { editing?.apiKey?.trim().orEmpty() }
+                val finalKey = cleanApiKey(keyDraft).ifEmpty { cleanApiKey(editing?.apiKey.orEmpty()) }
                 if (finalKey.isEmpty()) {
                     CockpitBannerBus.show("请先填写 API Key 再保存", CockpitBannerTone.INFO)
                 } else {
@@ -738,7 +731,7 @@ private fun ModelSettingsTabContent(
             }
 
             val testAction: () -> Unit = {
-                val testKey = keyDraft.trim().ifEmpty { editingProfile?.apiKey?.trim().orEmpty() }
+                val testKey = cleanApiKey(keyDraft).ifEmpty { cleanApiKey(editingProfile?.apiKey.orEmpty()) }
                 val ep = formEndpoint.trim().ifBlank { formProvider.defaultEndpoint }
                 val modelName = formModel.trim()
                 if (testKey.isEmpty()) {

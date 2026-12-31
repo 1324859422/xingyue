@@ -45,7 +45,15 @@ object AiVoiceSessionManager {
         }
     }
 
+    private fun isDebugNoiseMessage(content: String): Boolean {
+        val c = content.trim()
+        if (c.startsWith("id:") && c.length < 80 && c.any { it.isDigit() }) return true
+        if (Regex("""^id:\s*[0-9a-zA-Z_-]{8,}$""").matches(c)) return true
+        return false
+    }
+
     fun appendMessage(context: Context, msg: AiChatMessage) {
+        if (isDebugNoiseMessage(msg.content)) return
         ensureLoaded(context)
         val next = _messages.value + msg
         _messages.value = next
@@ -53,13 +61,15 @@ object AiVoiceSessionManager {
     }
 
     fun appendMessageIfLoaded(msg: AiChatMessage) {
+        if (isDebugNoiseMessage(msg.content)) return
         _messages.value = _messages.value + msg
     }
 
     fun setMessages(context: Context, list: List<AiChatMessage>) {
         loadedFromDisk = true
-        _messages.value = list
-        AiChatHistoryStore.save(context.applicationContext, list)
+        val cleaned = list.filterNot { isDebugNoiseMessage(it.content) }
+        _messages.value = cleaned
+        AiChatHistoryStore.save(context.applicationContext, cleaned)
     }
 
     fun clearHistory(context: Context) {

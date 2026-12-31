@@ -1195,7 +1195,7 @@ fun AiAssistantScreen(
                         modifier = Modifier
                             .fillMaxHeight()
                             .clip(RoundedCornerShape(999.dp))
-                            .background(if (config.continuousMode) Color(0xFFF59E0B) else Color.Transparent)
+                            .background(if (config.continuousMode) accent else Color.Transparent)
                             .bubbleClickable {
                                 if (DoubaoRealtimeCallManager.isActive) DoubaoRealtimeCallManager.stop()
                                 config = config.copy(continuousMode = true)
@@ -1205,7 +1205,7 @@ fun AiAssistantScreen(
                             .padding(horizontal = 9.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        Text("连续", color = if (config.continuousMode) Color(0xFF1F1300) else textSecondary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                        Text("连续", color = if (config.continuousMode) Color.White else textSecondary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                     }
                 }
             }
