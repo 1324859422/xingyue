@@ -90,7 +90,10 @@ data class AutomationConfig(
     val geelyNaviEnabled: Boolean = false,
 
     // 10. 2021款仪表防遮挡排版（避开底部黑边与右侧档位栏）
-    val clusterAntiOcclusion2021: Boolean = true
+    val clusterAntiOcclusion2021: Boolean = true,
+
+    // 11. 360 全景左侧露出窄条宽度微调（56~110dp，默认 74dp）
+    val avmLeftStripWidthDp: Int = 74
 )
 
 object AutomationPrefs {

@@ -18,6 +18,7 @@ import android.view.KeyEvent
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 
 /**
  * V15.7.0 吉利星越L 四通道方向盘方控监听与实时按键抓码器：
@@ -162,21 +163,28 @@ object OneOsWheelKeyController {
         _customBindings.value = list
     }
 
+    private val ioScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+    @Volatile private var lastCaptureKeyCode: Int = -1
+    @Volatile private var lastCaptureMs: Long = 0L
+
     private fun saveCustomBindings(context: Context, list: List<CustomWheelKeyBinding>) {
         _customBindings.value = list
-        val arr = org.json.JSONArray()
-        list.forEach { b ->
-            arr.put(
-                org.json.JSONObject()
-                    .put("keyCode", b.keyCode)
-                    .put("label", b.label)
-                    .put("single", b.singleAction.name)
-                    .put("double", b.doubleAction.name)
-                    .put("long", b.longAction.name)
-            )
+        val appCtx = context.applicationContext
+        ioScope.launch {
+            val arr = org.json.JSONArray()
+            list.forEach { b ->
+                arr.put(
+                    org.json.JSONObject()
+                        .put("keyCode", b.keyCode)
+                        .put("label", b.label)
+                        .put("single", b.singleAction.name)
+                        .put("double", b.doubleAction.name)
+                        .put("long", b.longAction.name)
+                )
+            }
+            appCtx.getSharedPreferences(PREF_CUSTOM, Context.MODE_PRIVATE)
+                .edit().putString(KEY_BINDINGS_JSON, arr.toString()).apply()
         }
-        context.applicationContext.getSharedPreferences(PREF_CUSTOM, Context.MODE_PRIVATE)
-            .edit().putString(KEY_BINDINGS_JSON, arr.toString()).apply()
     }
 
     fun addOrUpdateBinding(context: Context, binding: CustomWheelKeyBinding) {
@@ -208,15 +216,26 @@ object OneOsWheelKeyController {
     }
 
     private fun recordKeyCapture(source: String, keyCode: Int, action: Int) {
+        val now = System.currentTimeMillis()
+        if (keyCode == lastCaptureKeyCode && now - lastCaptureMs < 200L) {
+            return
+        }
+        lastCaptureKeyCode = keyCode
+        lastCaptureMs = now
+
         val keyName = KeyEvent.keyCodeToString(keyCode).removePrefix("KEYCODE_")
         val actName = if (action == KeyEvent.ACTION_DOWN) "按下" else "抬起"
         val entry = "[$source] code=$keyCode ($keyName) $actName"
         _lastEventText.value = entry
+        if (!_captureMode.value) return
+
         val cur = _recentCapturedKeys.value
-        _recentCapturedKeys.value = (listOf(entry) + cur).take(8)
+        _recentCapturedKeys.value = (listOf(entry) + cur).take(6)
         val lbl = friendlyKeyLabel(keyCode)
-        val codes = _recentCapturedCodes.value.filterNot { it.first == keyCode }
-        _recentCapturedCodes.value = (listOf(keyCode to lbl) + codes).take(6)
+        val curCodes = _recentCapturedCodes.value
+        if (curCodes.firstOrNull()?.first != keyCode) {
+            _recentCapturedCodes.value = (listOf(keyCode to lbl) + curCodes.filterNot { it.first == keyCode }).take(6)
+        }
     }
 
     /**
