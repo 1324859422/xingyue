@@ -197,10 +197,11 @@ object CarPhoneLinkManager {
     const val HTTP_PORT = 8088
     private const val UDP_DISCOVER_PORT = 8089
     private const val TELEMETRY_TCP_PORT = 8090
-    private const val FAST_PUSH_MIN_INTERVAL_MS = 50L       // 变化即推，最高 20Hz
+    private const val FAST_PUSH_MIN_INTERVAL_MS = 50L       // Wi-Fi 变化即推，最高 20Hz
     private const val FAST_PUSH_WIFI_IDLE_MS = 100L         // Wi-Fi 稳态 10Hz 刷新
-    private const val FAST_PUSH_BT_IDLE_MS = 150L           // 蓝牙 6~7Hz 刷新
+    private const val FAST_PUSH_BT_IDLE_MS = 250L           // 蓝牙稳态 4Hz，避免 SPP 缓冲写爆阻塞
     private const val LOW_FREQ_INTERVAL_MS = 1500L          // 油量/温度/胎压/车门 1.5s 刷一次
+    private const val TCP_BACKOFF_MS = 5000L                // :8090 不可达时退避 5s，避免每帧卡 600ms
     private const val UDP_MAGIC = "BINZ_LINK_HELLO:"
     private val SPP_UUID: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
     private const val PREF_NAME = "xyl_link_prefs"
@@ -223,6 +224,8 @@ object CarPhoneLinkManager {
     @Volatile private var telemetryClientSocket: Socket? = null
     @Volatile private var telemetryClientWriter: BufferedOutputStream? = null
     @Volatile private var telemetryClientIp: String = ""
+    @Volatile private var tcpBackoffUntilMs: Long = 0L
+    @Volatile private var lastWebJsonUpdateMs: Long = 0L
     private val telemetryClientLock = Any()
     private val fastPushLock = Object()
     @Volatile private var fastPushDirty = false
@@ -813,15 +816,8 @@ object CarPhoneLinkManager {
                             }
                         }
                     }
-                    btSocket?.let { s ->
-                        if (s.isConnected) {
-                            runCatching {
-                                synchronized(s) {
-                                    s.outputStream.write("PING\n".toByteArray(Charsets.UTF_8))
-                                    s.outputStream.flush()
-                                }
-                            }
-                        }
+                    if (st.btConnected) {
+                        writeBtLine("PING\n")
                     }
                 }
 
@@ -834,18 +830,21 @@ object CarPhoneLinkManager {
         }, "BinzLink-Heartbeat").start()
 
         // 5. 独立高频车况推送线程：
-        //    高频数据（车速/转速/挡位/方向盘/油门/刹车）变化即推（min 50ms = 20Hz），稳态 Wi-Fi 100ms (10Hz) / BT 150ms
-        //    低频数据（油量/温度/胎压/车门/电瓶）每 1500ms 附带一次，大幅减小包体积并消除 Nagle 延迟
+        //    - Wi-Fi TCP :8090 (tcpNoDelay=true)：变化即推（min 50ms = 20Hz），稳态 100ms (10Hz)
+        //    - Wi-Fi HTTP 回退 / 蓝牙 SPP：限频 >=250ms (4Hz)，防止短连接/RFCOMM 缓冲写爆导致车机卡死
+        //    - 低频数据（油量/温度/胎压/车门/电瓶）每 1500ms 附带一次
         Thread({
             var lastPushMs = 0L
             var lastLowFreqMs = 0L
             var lastUiTickMs = 0L
             while (running.get()) {
                 val st = _state.value
-                val idleInterval = if (st.wifiConnected) FAST_PUSH_WIFI_IDLE_MS else FAST_PUSH_BT_IDLE_MS
+                val canPushWifi = st.wifiConnected && st.targetIp.isNotBlank()
+                val tcpAllowed = canPushWifi && System.currentTimeMillis() >= tcpBackoffUntilMs
+                val idleInterval = if (tcpAllowed) FAST_PUSH_WIFI_IDLE_MS else FAST_PUSH_BT_IDLE_MS
                 val nowWait = System.currentTimeMillis()
                 val elapsed = nowWait - lastPushMs
-                val minWait = if (fastPushDirty) FAST_PUSH_MIN_INTERVAL_MS else idleInterval
+                val minWait = if (fastPushDirty && tcpAllowed) FAST_PUSH_MIN_INTERVAL_MS else idleInterval
                 val remain = (minWait - elapsed).coerceAtLeast(0L)
                 if (remain > 0L) {
                     synchronized(fastPushLock) {
@@ -855,7 +854,7 @@ object CarPhoneLinkManager {
                 }
                 if (!running.get()) break
 
-                if (st.role == LinkRole.CAR_SENDER && (st.wifiConnected || st.btConnected)) {
+                if (st.role == LinkRole.CAR_SENDER && (canPushWifi || st.btConnected)) {
                     val snap = latestSnapshotRef
                     if (snap != null) {
                         val now = System.currentTimeMillis()
@@ -865,34 +864,27 @@ object CarPhoneLinkManager {
                         if (includeLow) lastLowFreqMs = now
 
                         val json = buildTelemetryJson(snap, st.syncFields, includeLowFreq = includeLow).toString()
-                        if (includeLow) {
-                            updateMergedWebJson(json)
-                        } else {
+                        if (now - lastWebJsonUpdateMs >= 350L) {
+                            lastWebJsonUpdateMs = now
                             updateMergedWebJson(json)
                         }
 
                         var sentAny = false
-                        if (st.wifiConnected && st.targetIp.isNotBlank()) {
-                            // 优先走长连接 TCP :8090 (tcpNoDelay=true)；失败时自动回退 HTTP
-                            if (pushTelemetryTcp(st.targetIp, json) || pushTelemetryWifi(st.targetIp, json)) {
+                        if (canPushWifi) {
+                            val sentTcp = if (now >= tcpBackoffUntilMs) pushTelemetryTcp(st.targetIp, json) else false
+                            if (sentTcp) {
+                                lastWifiOkMs = System.currentTimeMillis()
+                                sentAny = true
+                            } else if (pushTelemetryWifi(st.targetIp, json)) {
                                 lastWifiOkMs = System.currentTimeMillis()
                                 sentAny = true
                             }
                         }
-                        if (!sentAny) {
-                            btSocket?.let { s ->
-                                if (s.isConnected && _state.value.btConnected) {
-                                    runCatching {
-                                        synchronized(s) {
-                                            s.outputStream.write("DATA:$json\n".toByteArray(Charsets.UTF_8))
-                                            s.outputStream.flush()
-                                        }
-                                        sentAny = true
-                                    }
-                                }
-                            }
+                        if (!sentAny && st.btConnected) {
+                            sentAny = writeBtLine("DATA:$json\n")
                         }
-                        if (sentAny && now - lastUiTickMs >= 250L) {
+                        // 发送端大幅降频刷新 lastSyncTimeMs（每 2s 一次），避免根 Composable 频繁全量重组卡顿
+                        if (sentAny && now - lastUiTickMs >= 2000L) {
                             lastUiTickMs = now
                             _state.update { it.copy(lastSyncTimeMs = now) }
                         }
@@ -900,7 +892,7 @@ object CarPhoneLinkManager {
                 } else {
                     lastPushMs = System.currentTimeMillis()
                     synchronized(fastPushLock) {
-                        runCatching { fastPushLock.wait(250L) }
+                        runCatching { fastPushLock.wait(350L) }
                     }
                 }
             }
@@ -1005,6 +997,7 @@ object CarPhoneLinkManager {
                 writer.write(json.toByteArray(Charsets.UTF_8))
                 writer.write('\n'.code)
                 writer.flush()
+                tcpBackoffUntilMs = 0L
                 true
             } catch (_: Throwable) {
                 runCatching { telemetryClientWriter?.close() }
@@ -1012,6 +1005,7 @@ object CarPhoneLinkManager {
                 telemetryClientWriter = null
                 telemetryClientSocket = null
                 telemetryClientIp = ""
+                tcpBackoffUntilMs = System.currentTimeMillis() + TCP_BACKOFF_MS
                 false
             }
         }
@@ -1156,10 +1150,7 @@ object CarPhoneLinkManager {
                 lastBtOkMs = System.currentTimeMillis()
                 when {
                     line == "PING" -> {
-                        synchronized(sock) {
-                            sock.outputStream.write("PONG\n".toByteArray(Charsets.UTF_8))
-                            sock.outputStream.flush()
-                        }
+                        writeBtLine("PONG\n")
                     }
                     line == "PONG" -> Unit
                     line.startsWith("DATA:") -> {
@@ -1214,6 +1205,25 @@ object CarPhoneLinkManager {
             if (btSocket == sock) {
                 closeBtSocket()
                 _state.update { it.copy(btConnected = false) }
+            }
+        }
+    }
+
+    private fun writeBtLine(line: String): Boolean {
+        synchronized(btIoLock) {
+            val s = btSocket ?: return false
+            if (!s.isConnected) return false
+            return try {
+                s.outputStream.write(line.toByteArray(Charsets.UTF_8))
+                s.outputStream.flush()
+                true
+            } catch (_: Throwable) {
+                runCatching { s.close() }
+                if (btSocket == s) {
+                    btSocket = null
+                    _state.update { it.copy(btConnected = false) }
+                }
+                false
             }
         }
     }
