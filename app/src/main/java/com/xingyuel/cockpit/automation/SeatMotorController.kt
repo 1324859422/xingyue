@@ -606,16 +606,21 @@ object SeatMotorController {
         }
     }
 
-    fun stopAll(context: Context) {
+    fun stopAll(context: Context, notify: Boolean = true) {
+        val wasBusy = activeAxis != null || _movingAxis.value != null ||
+            autoTaskJob?.isActive == true || _isAutoRunning.value ||
+            liveHoldTickerJob?.isActive == true
         liveHoldTickerJob?.cancel()
         liveHoldTickerJob = null
         interruptAutoTask(context, notify = false)
         safetyStopRunnable?.let { mainHandler.removeCallbacks(it) }
         safetyStopRunnable = null
-        listOf(AREA_DRIVER, AREA_PASSENGER).forEach { area ->
-            SeatAxis.values().forEach { axis ->
-                if (area == AREA_PASSENGER && axis == SeatAxis.CUSHION) return@forEach
-                writeFunctionValue(context, axis.functionId, area, 0)
+        if (wasBusy || notify) {
+            listOf(AREA_DRIVER, AREA_PASSENGER).forEach { area ->
+                SeatAxis.values().forEach { axis ->
+                    if (area == AREA_PASSENGER && axis == SeatAxis.CUSHION) return@forEach
+                    writeFunctionValue(context, axis.functionId, area, 0)
+                }
             }
         }
         activeAxis = null
@@ -623,8 +628,10 @@ object SeatMotorController {
         activeHoldStartMs = 0L
         _movingAxis.value = null
         _movingArea.value = null
-        _statusText.value = "已急停并清空全部座椅任务"
-        CockpitBannerBus.show("已急停全部座椅电机")
+        if (notify) {
+            _statusText.value = "已急停并清空全部座椅任务"
+            CockpitBannerBus.show("已急停全部座椅电机")
+        }
     }
 
     private fun stopPassengerMotorsNow(context: Context) {

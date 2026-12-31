@@ -101,7 +101,7 @@ fun DualSeatModelingSection(
         SeatMotorController.ensureLoaded(context)
     }
     DisposableEffect(context) {
-        onDispose { SeatMotorController.stopAll(context) }
+        onDispose { SeatMotorController.stopAll(context, notify = false) }
     }
 
     @Composable
