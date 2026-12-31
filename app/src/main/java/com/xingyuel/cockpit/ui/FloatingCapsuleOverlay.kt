@@ -355,63 +355,35 @@ fun GlobalFloatingCapsuleOverlay(
 
                     is FloatingCapsuleMenu.DoorDelayMenu -> {
                         var secVal by remember(menuState.token) { mutableIntStateOf(menu.currentSec) }
+                        val ticks = remember { listOf(3, 5, 8, 10, 15, 30, 60) }
                         Column(
                             modifier = Modifier
                                 .shadow(14.dp, RoundedCornerShape(22.dp))
-                                .widthIn(min = 310.dp, max = 520.dp)
+                                .widthIn(min = 320.dp, max = 500.dp)
                                 .clip(RoundedCornerShape(22.dp))
                                 .background(capsuleBg)
                                 .border(1.3.dp, accent.copy(alpha = 0.72f), RoundedCornerShape(22.dp))
                                 .clickable(enabled = false) {}
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("车门未关延迟提醒", color = capsuleTextPrimary, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                                Text("车门未关延迟提醒", color = capsuleTextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.ExtraBold)
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Text("${secVal} 秒", color = accent, fontSize = 12.5.sp, fontWeight = FontWeight.ExtraBold)
+                                    Text("${secVal} 秒", color = accent, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
                                     Box(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(999.dp))
-                                            .background(capsulePillBg)
+                                            .background(accent.copy(alpha = 0.14f))
+                                            .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
                                             .noRippleClickable { FloatingCapsuleBus.dismiss() }
-                                            .padding(horizontal = 10.dp, vertical = 3.dp)
+                                            .padding(horizontal = 11.dp, vertical = 4.dp)
                                     ) {
-                                        Text("完成", color = capsuleTextPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
-                                    }
-                                }
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                listOf(3, 5, 8, 10, 15, 30, 60).forEach { s ->
-                                    val active = secVal == s
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(30.dp)
-                                            .clip(RoundedCornerShape(999.dp))
-                                            .background(if (active) accent else capsulePillBg)
-                                            .border(1.dp, if (active) accent else capsuleBorder, RoundedCornerShape(999.dp))
-                                            .bubbleClickable {
-                                                secVal = s
-                                                menu.onSelectSec(s)
-                                                CockpitBannerBus.show("车门未关提醒已设为 ${s} 秒")
-                                            },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            "${s}s",
-                                            color = if (active) Color.White else capsuleTextPrimary,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            maxLines = 1
-                                        )
+                                        Text("完成", color = accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                     }
                                 }
                             }
@@ -427,8 +399,44 @@ fun GlobalFloatingCapsuleOverlay(
                                     thumbColor = accent,
                                     activeTrackColor = accent,
                                     inactiveTrackColor = capsuleBorder
-                                )
+                                ),
+                                modifier = Modifier.fillMaxWidth().height(28.dp)
                             )
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                ticks.forEach { s ->
+                                    val active = secVal == s
+                                    Column(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .bubbleClickable {
+                                                secVal = s
+                                                menu.onSelectSec(s)
+                                                CockpitBannerBus.show("车门未关提醒已设为 ${s} 秒")
+                                            }
+                                            .padding(horizontal = 5.dp, vertical = 2.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(if (active) 7.dp else 4.dp)
+                                                .clip(CircleShape)
+                                                .background(if (active) accent else capsuleTextSecondary.copy(alpha = 0.45f))
+                                        )
+                                        Text(
+                                            "${s}s",
+                                            color = if (active) accent else capsuleTextSecondary,
+                                            fontSize = 10.5.sp,
+                                            fontWeight = if (active) FontWeight.ExtraBold else FontWeight.Medium,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
 

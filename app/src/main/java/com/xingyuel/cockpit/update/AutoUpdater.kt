@@ -326,16 +326,41 @@ object AutoUpdater {
         }
     }
 
-    suspend fun installViaAdb(adbClient: LocalAdbClient, apkFile: File): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+    suspend fun installViaAdb(
+        adbClient: LocalAdbClient,
+        apkFile: File,
+        onStatus: ((String) -> Unit)? = null
+    ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         val path = apkFile.absolutePath
         val tmpApk = "/data/local/tmp/binz_upd.apk"
-        val cpRes = adbClient.execShell("cp '$path' $tmpApk && echo CP_OK")
+        val logFile = "/data/local/tmp/binz_upd.log"
+        onStatus?.invoke("正在拷贝安装包到车机临时目录…")
+        val cpRes = adbClient.execShell("rm -f $logFile && cp '$path' $tmpApk && echo CP_OK")
         val targetApk = if (cpRes.ok && cpRes.output.contains("CP_OK")) tmpApk else path
-        // V16.3 链式自动拉起新进程：pm install -r <apk路径> && sleep 1 && am start -n com.xingyuel.cockpit/.MainActivity
-        val installCmd = "nohup sh -c 'pm install -r $targetApk && sleep 1 && am start -n com.xingyuel.cockpit/.MainActivity' >/dev/null 2>&1 & echo LAUNCHED"
+        onStatus?.invoke("正在静默安装 APK，请勿重复点击…")
+        // V16.76 链式自动拉起新进程并落盘结果，防止误报成功
+        val installCmd = "nohup sh -c 'pm install -r $targetApk > $logFile 2>&1 && (sleep 1 && am start -n com.xingyuel.cockpit/.MainActivity >/dev/null 2>&1)' >/dev/null 2>&1 & echo LAUNCHED"
         val res = adbClient.execShell(installCmd)
-        val ok = res.ok && (res.output.contains("LAUNCHED") || res.output.contains("Success", ignoreCase = true))
-        ok to if (ok) "安装成功，即将自动重启…" else res.output.ifBlank { "ADB 未返回结果" }
+        if (!res.ok || !res.output.contains("LAUNCHED")) {
+            return@withContext false to res.output.ifBlank { "ADB 未返回启动结果" }
+        }
+        // 轮询安装日志，直到出现 Success / Failure（成功时新进程会覆盖并拉起）
+        repeat(75) { tick ->
+            kotlinx.coroutines.delay(600L)
+            val logRes = runCatching { adbClient.execShell("cat $logFile 2>/dev/null || true") }.getOrNull()
+            val out = logRes?.output?.trim().orEmpty()
+            if (out.contains("Success", ignoreCase = true)) {
+                return@withContext true to "安装成功，即将自动重启…"
+            }
+            if (out.contains("Failure", ignoreCase = true) || out.contains("Error", ignoreCase = true)) {
+                return@withContext false to out.lineSequence().lastOrNull().orEmpty().ifBlank { "ADB 安装失败" }
+            }
+            if (tick > 0 && tick % 5 == 0) {
+                val elapsed = ((tick * 600) / 1000).coerceAtLeast(1)
+                onStatus?.invoke("正在静默安装 APK（已等待 ${elapsed}s）…")
+            }
+        }
+        false to "安装超时（可能仍在后台写入，请稍候或手动重试）"
     }
 
     suspend fun relaunchAppNow(context: Context, adbClient: LocalAdbClient? = null, adbConnected: Boolean = false) = withContext(Dispatchers.IO) {

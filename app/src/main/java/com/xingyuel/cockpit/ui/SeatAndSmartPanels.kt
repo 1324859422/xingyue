@@ -2180,8 +2180,9 @@ private fun InteractiveSeat3DCanvas(
             .pointerInput(Unit) {
                 detectDragGestures { change, dragAmount ->
                     change.consume()
-                    targetYaw = (targetYaw - dragAmount.x * 0.0085f).coerceIn(-1.25f, 1.25f)
-                    targetPitch = (targetPitch + dragAmount.y * 0.0065f).coerceIn(0.02f, 0.68f)
+                    // 正向跟手：手指往右拖，座椅顺着手指方向向右转
+                    targetYaw = (targetYaw + dragAmount.x * 0.0085f).coerceIn(-1.28f, 1.28f)
+                    targetPitch = (targetPitch + dragAmount.y * 0.0062f).coerceIn(0.02f, 0.70f)
                 }
             }
     ) {
@@ -2189,10 +2190,10 @@ private fun InteractiveSeat3DCanvas(
         val h = size.height
         if (w < 10f || h < 10f) return@Canvas
 
-        val scaleBase = minOf(w * 0.44f, h * 0.48f)
+        val scaleBase = minOf(w * 0.43f, h * 0.47f)
         val cx = w * 0.50f
         val cy = h * 0.58f
-        val camDist = 3.65f
+        val camDist = 3.55f
 
         val cosY = cos(yaw)
         val sinY = sin(yaw)
@@ -2212,10 +2213,8 @@ private fun InteractiveSeat3DCanvas(
         }
 
         fun transformCam(p: Vec3): Vec3 {
-            // Rotate around Y (yaw)
             val x1 = p.x * cosY + p.z * sinY
             val z1 = -p.x * sinY + p.z * cosY
-            // Rotate around X (pitch)
             val y2 = p.y * cosP - z1 * sinP
             val z2 = p.y * sinP + z1 * cosP
             return Vec3(x1, y2, z2)
@@ -2226,14 +2225,14 @@ private fun InteractiveSeat3DCanvas(
             return Offset(cx + cp.x * scaleBase * persp, cy - cp.y * scaleBase * persp)
         }
 
-        val faces = ArrayList<Face3D>(96)
+        val faces = ArrayList<Face3D>(160)
 
         fun addBox(
             minX: Float, maxX: Float,
             minY: Float, maxY: Float,
             minZ: Float, maxZ: Float,
             color: Color,
-            strokeAlpha: Float = 0.22f,
+            strokeAlpha: Float = 0.14f,
             emissive: Float = 0f,
             xform: (Vec3) -> Vec3 = { it }
         ) {
@@ -2245,87 +2244,150 @@ private fun InteractiveSeat3DCanvas(
             val v101 = xform(Vec3(maxX, minY, maxZ))
             val v111 = xform(Vec3(maxX, maxY, maxZ))
             val v011 = xform(Vec3(minX, maxY, maxZ))
-            // 6 outward faces
-            faces.add(Face3D(v001, v101, v111, v011, color, strokeAlpha, emissive)) // front +Z
-            faces.add(Face3D(v100, v000, v010, v110, color, strokeAlpha, emissive)) // back -Z
-            faces.add(Face3D(v101, v100, v110, v111, color, strokeAlpha, emissive)) // right +X
-            faces.add(Face3D(v000, v001, v011, v010, color, strokeAlpha, emissive)) // left -X
-            faces.add(Face3D(v011, v111, v110, v010, color, strokeAlpha, emissive)) // top +Y
-            faces.add(Face3D(v000, v100, v101, v001, color, strokeAlpha, emissive)) // bottom -Y
+            faces.add(Face3D(v001, v101, v111, v011, color, strokeAlpha, emissive))
+            faces.add(Face3D(v100, v000, v010, v110, color, strokeAlpha, emissive))
+            faces.add(Face3D(v101, v100, v110, v111, color, strokeAlpha, emissive))
+            faces.add(Face3D(v000, v001, v011, v010, color, strokeAlpha, emissive))
+            faces.add(Face3D(v011, v111, v110, v010, color, strokeAlpha, emissive))
+            faces.add(Face3D(v000, v100, v101, v001, color, strokeAlpha, emissive))
         }
 
-        // 1. 固定金属滑轨（-X 朝左车头，+X 朝右车尾）
-        addBox(-0.88f, 0.88f, -0.56f, -0.49f, 0.24f, 0.33f, metalRail, 0.28f)
-        addBox(-0.88f, 0.88f, -0.56f, -0.49f, -0.33f, -0.24f, metalRail, 0.28f)
+        // 支持梯形/倒角收边的 3D 雕塑块（告别生硬积木块）
+        fun addTaperBox(
+            x0: Float, x1: Float,
+            y0: Float, y1: Float,
+            zBottomHalf: Float, zTopHalf: Float,
+            topShiftX: Float = 0f,
+            color: Color,
+            strokeAlpha: Float = 0.14f,
+            emissive: Float = 0f,
+            xform: (Vec3) -> Vec3 = { it }
+        ) {
+            val v000 = xform(Vec3(x0, y0, -zBottomHalf))
+            val v100 = xform(Vec3(x1, y0, -zBottomHalf))
+            val v101 = xform(Vec3(x1, y0, zBottomHalf))
+            val v001 = xform(Vec3(x0, y0, zBottomHalf))
+            val v010 = xform(Vec3(x0 + topShiftX, y1, -zTopHalf))
+            val v110 = xform(Vec3(x1 + topShiftX, y1, -zTopHalf))
+            val v111 = xform(Vec3(x1 + topShiftX, y1, zTopHalf))
+            val v011 = xform(Vec3(x0 + topShiftX, y1, zTopHalf))
+            faces.add(Face3D(v001, v101, v111, v011, color, strokeAlpha, emissive))
+            faces.add(Face3D(v100, v000, v010, v110, color, strokeAlpha, emissive))
+            faces.add(Face3D(v101, v100, v110, v111, color, strokeAlpha, emissive))
+            faces.add(Face3D(v000, v001, v011, v010, color, strokeAlpha, emissive))
+            faces.add(Face3D(v011, v111, v110, v010, color, strokeAlpha, emissive))
+            faces.add(Face3D(v000, v100, v101, v001, color, strokeAlpha, emissive))
+        }
 
-        // 地面柔和投影椭圆
+        val leatherInsert = lerp(leatherMain, Color.White, if (isDark) 0.08f else 0.12f)
+        val trimEmissive = if (isAdjusting) 0.62f else 0.20f
+        val railCap = if (isDark) Color(0xFF475569) else Color(0xFF64748B)
+
+        // 1. 固定拉丝金属双滑轨 + 端部护盖
+        addBox(-0.90f, 0.90f, -0.56f, -0.495f, 0.235f, 0.32f, metalRail, 0.20f)
+        addBox(-0.90f, 0.90f, -0.56f, -0.495f, -0.32f, -0.235f, metalRail, 0.20f)
+        addBox(-0.94f, -0.89f, -0.57f, -0.485f, 0.225f, 0.33f, railCap, 0.18f)
+        addBox(0.89f, 0.94f, -0.57f, -0.485f, 0.225f, 0.33f, railCap, 0.18f)
+        addBox(-0.94f, -0.89f, -0.57f, -0.485f, -0.33f, -0.225f, railCap, 0.18f)
+        addBox(0.89f, 0.94f, -0.57f, -0.485f, -0.33f, -0.225f, railCap, 0.18f)
+
+        // 地面柔和投影
         val slideX = (0.5f - slide) * 0.44f
-        val shadowCenter = project(transformCam(Vec3(slideX, -0.58f, 0f)))
+        val shadowCenter = project(transformCam(Vec3(slideX, -0.585f, 0f)))
         drawOval(
-            color = if (isDark) Color.Black.copy(alpha = 0.36f) else textSecondary.copy(alpha = 0.16f),
-            topLeft = Offset(shadowCenter.x - scaleBase * 0.72f, shadowCenter.y - scaleBase * 0.16f),
-            size = Size(scaleBase * 1.44f, scaleBase * 0.32f)
+            color = if (isDark) Color.Black.copy(alpha = 0.40f) else textSecondary.copy(alpha = 0.18f),
+            topLeft = Offset(shadowCenter.x - scaleBase * 0.78f, shadowCenter.y - scaleBase * 0.17f),
+            size = Size(scaleBase * 1.56f, scaleBase * 0.34f)
         )
 
         // 2. 座椅整体随滑轨 X 与高度 Y 移动
         val liftY = (height - 0.42f) * 0.18f
         val baseXform: (Vec3) -> Vec3 = { p -> Vec3(p.x + slideX, p.y + liftY, p.z) }
 
-        // 底部电动升降金属支架
-        addBox(-0.34f, 0.34f, -0.49f, -0.34f, -0.26f, 0.26f, metalRail.copy(alpha = 0.9f), 0.24f, 0f, baseXform)
+        // 底部电动滑台支架与横梁
+        addBox(-0.36f, 0.36f, -0.495f, -0.43f, -0.31f, 0.31f, railCap, 0.18f, 0f, baseXform)
+        addBox(-0.28f, 0.26f, -0.43f, -0.33f, -0.24f, 0.24f, metalRail.copy(alpha = 0.92f), 0.18f, 0f, baseXform)
+        // 外侧塑料护裙与电动调节拨键模块
+        addBox(-0.48f, 0.26f, -0.36f, -0.24f, 0.34f, 0.39f, leatherBolster, 0.16f, 0f, baseXform)
+        addBox(-0.26f, -0.02f, -0.32f, -0.27f, 0.385f, 0.425f, metalRail, 0.22f, 0f, baseXform)
+        addBox(0.05f, 0.14f, -0.33f, -0.25f, 0.385f, 0.425f, accent, 0.12f, trimEmissive, baseXform)
 
-        // 3. 坐垫（绕后部枢轴旋转，抬放前端）
+        // 3. 坐垫（圆润多层腿托 + 菱形/横条真皮坐面 + 高包裹侧翼）
         val cushionPivot = Vec3(0.24f, -0.27f, 0f)
         val cushionAngle = -cushion * 0.18f
         val cushionXform: (Vec3) -> Vec3 = { p -> baseXform(rotZ(p, cushionPivot, cushionAngle)) }
 
-        addBox(-0.56f, 0.24f, -0.33f, -0.17f, -0.30f, 0.30f, leatherMain, 0.20f, 0f, cushionXform)
-        // 前端腿托圆润凸起
-        addBox(-0.68f, -0.54f, -0.31f, -0.19f, -0.29f, 0.29f, leatherMain, 0.18f, 0f, cushionXform)
-        // 坐垫两侧包裹侧翼
-        addBox(-0.52f, 0.20f, -0.29f, -0.11f, 0.24f, 0.38f, leatherBolster, 0.22f, 0f, cushionXform)
-        addBox(-0.52f, 0.20f, -0.29f, -0.11f, -0.38f, -0.24f, leatherBolster, 0.22f, 0f, cushionXform)
-        // 坐垫加热/通风发光垫
+        addBox(-0.52f, 0.25f, -0.34f, -0.19f, -0.28f, 0.28f, leatherMain, 0.12f, 0f, cushionXform)
+        // 多条真皮缝线横肋（增加光泽层次）
+        for (i in 0..3) {
+            val rx0 = -0.48f + i * 0.17f
+            addBox(rx0, rx0 + 0.135f, -0.195f, -0.16f, -0.21f, 0.21f, leatherInsert, 0.10f, 0f, cushionXform)
+        }
+        // 两段圆润收边腿托前鼻
+        addTaperBox(-0.63f, -0.50f, -0.325f, -0.17f, 0.29f, 0.27f, 0.02f, leatherMain, 0.12f, 0f, cushionXform)
+        addTaperBox(-0.71f, -0.61f, -0.30f, -0.205f, 0.26f, 0.23f, 0.02f, leatherBolster, 0.12f, 0f, cushionXform)
+        // 坐垫高包裹侧翼（前后收窄更流线）
+        addTaperBox(-0.56f, 0.22f, -0.30f, -0.105f, 0.07f, 0.055f, 0.02f, leatherBolster, 0.14f, 0f) { p ->
+            cushionXform(Vec3(p.x, p.y, p.z + 0.30f))
+        }
+        addTaperBox(-0.56f, 0.22f, -0.30f, -0.105f, 0.07f, 0.055f, 0.02f, leatherBolster, 0.14f, 0f) { p ->
+            cushionXform(Vec3(p.x, p.y, p.z - 0.30f))
+        }
         if (thermalStrength > 0f) {
-            addBox(-0.44f, 0.12f, -0.165f, -0.145f, -0.20f, 0.20f, thermalColor, 0.1f, thermalStrength, cushionXform)
+            addBox(-0.46f, 0.16f, -0.162f, -0.145f, -0.19f, 0.19f, thermalColor, 0.08f, thermalStrength, cushionXform)
         }
 
-        // 4. 靠背（绕髋部枢轴后仰/立起）
+        // 4. 靠背（收腰梯形雕塑 + 宽阔肩翼 + 4段真皮缝线 + 腰托 + 圆润头枕）
         val backPivot = Vec3(0.24f, -0.20f, 0f)
         val backAngle = -(0.14f + recline * 0.52f)
         val backXform: (Vec3) -> Vec3 = { p -> baseXform(rotZ(p, backPivot, backAngle)) }
 
-        // 靠背主骨架
-        addBox(0.16f, 0.34f, -0.20f, 0.72f, -0.28f, 0.28f, leatherMain, 0.20f, 0f, backXform)
-        // 腰托微凸
-        addBox(0.11f, 0.18f, -0.02f, 0.24f, -0.24f, 0.24f, leatherMain, 0.16f, 0f, backXform)
-        // 靠背左右运动侧翼
-        addBox(0.10f, 0.33f, -0.16f, 0.68f, 0.23f, 0.37f, leatherBolster, 0.22f, 0f, backXform)
-        addBox(0.10f, 0.33f, -0.16f, 0.68f, -0.37f, -0.23f, leatherBolster, 0.22f, 0f, backXform)
-        // 主题色缝线饰条（调节时高亮发光）
-        val trimEmissive = if (isAdjusting) 0.55f else 0.18f
-        addBox(0.09f, 0.14f, 0.02f, 0.62f, 0.21f, 0.245f, accent, 0.1f, trimEmissive, backXform)
-        addBox(0.09f, 0.14f, 0.02f, 0.62f, -0.245f, -0.21f, accent, 0.1f, trimEmissive, backXform)
-        // 靠背加热/通风发光垫
+        // 靠背主体（下部宽、上部略收肩）
+        addTaperBox(0.15f, 0.35f, -0.21f, 0.38f, 0.27f, 0.31f, 0f, leatherMain, 0.12f, 0f, backXform)
+        addTaperBox(0.15f, 0.34f, 0.36f, 0.72f, 0.31f, 0.22f, 0.02f, leatherMain, 0.12f, 0f, backXform)
+        // 4段横条真皮坐背缝线面板
+        for (i in 0..3) {
+            val ry0 = -0.06f + i * 0.165f
+            addBox(0.125f, 0.16f, ry0, ry0 + 0.13f, -0.195f, 0.195f, leatherInsert, 0.10f, 0f, backXform)
+        }
+        // 人体工学腰托微凸
+        addTaperBox(0.10f, 0.17f, -0.02f, 0.20f, 0.22f, 0.19f, 0.01f, leatherInsert, 0.10f, 0f, backXform)
+        // 运动侧翼护垫（带肩部外扩）
+        addTaperBox(0.08f, 0.34f, -0.18f, 0.48f, 0.065f, 0.07f, 0.02f, leatherBolster, 0.14f, 0f) { p ->
+            backXform(Vec3(p.x, p.y, p.z + 0.285f))
+        }
+        addTaperBox(0.08f, 0.34f, -0.18f, 0.48f, 0.065f, 0.07f, 0.02f, leatherBolster, 0.14f, 0f) { p ->
+            backXform(Vec3(p.x, p.y, p.z - 0.285f))
+        }
+        addTaperBox(0.10f, 0.32f, 0.46f, 0.69f, 0.07f, 0.045f, 0.03f, leatherBolster, 0.14f, 0f) { p ->
+            backXform(Vec3(p.x, p.y, p.z + 0.255f))
+        }
+        addTaperBox(0.10f, 0.32f, 0.46f, 0.69f, 0.07f, 0.045f, 0.03f, leatherBolster, 0.14f, 0f) { p ->
+            backXform(Vec3(p.x, p.y, p.z - 0.255f))
+        }
+        // 主题色发光缝线饰条
+        addBox(0.075f, 0.12f, -0.02f, 0.60f, 0.205f, 0.232f, accent, 0.08f, trimEmissive, backXform)
+        addBox(0.075f, 0.12f, -0.02f, 0.60f, -0.232f, -0.205f, accent, 0.08f, trimEmissive, backXform)
         if (thermalStrength > 0f) {
-            addBox(0.14f, 0.165f, 0.04f, 0.58f, -0.19f, 0.19f, thermalColor, 0.1f, thermalStrength, backXform)
+            addBox(0.118f, 0.14f, 0.02f, 0.56f, -0.18f, 0.18f, thermalColor, 0.08f, thermalStrength, backXform)
         }
 
-        // 头枕双金属支杆与圆润头枕
-        addBox(0.22f, 0.26f, 0.72f, 0.87f, 0.09f, 0.13f, metalRail, 0.24f, 0f, backXform)
-        addBox(0.22f, 0.26f, 0.72f, 0.87f, -0.13f, -0.09f, metalRail, 0.24f, 0f, backXform)
-        addBox(0.13f, 0.31f, 0.85f, 1.07f, -0.18f, 0.18f, leatherBolster, 0.22f, 0f, backXform)
-        addBox(0.09f, 0.15f, 0.87f, 1.05f, -0.16f, 0.16f, leatherMain, 0.16f, 0f, backXform)
+        // 双镀铬头枕支杆 + 底座护环 + 多段圆润航空头枕
+        addBox(0.20f, 0.27f, 0.71f, 0.745f, 0.085f, 0.135f, railCap, 0.16f, 0f, backXform)
+        addBox(0.20f, 0.27f, 0.71f, 0.745f, -0.135f, -0.085f, railCap, 0.16f, 0f, backXform)
+        addBox(0.215f, 0.255f, 0.74f, 0.87f, 0.095f, 0.125f, metalRail, 0.18f, 0f, backXform)
+        addBox(0.215f, 0.255f, 0.74f, 0.87f, -0.125f, -0.095f, metalRail, 0.18f, 0f, backXform)
+        addTaperBox(0.13f, 0.30f, 0.85f, 1.07f, 0.185f, 0.145f, 0.015f, leatherBolster, 0.14f, 0f, backXform)
+        addTaperBox(0.085f, 0.15f, 0.875f, 1.03f, 0.16f, 0.13f, 0.015f, leatherInsert, 0.12f, 0f, backXform)
 
-        // 光照向量（归一化）
+        // 双光源（主光 + 冷轮廓光）+ 柔和皮革高光
         fun norm(v: Vec3): Vec3 {
             val l = sqrt(v.x * v.x + v.y * v.y + v.z * v.z).coerceAtLeast(1e-5f)
             return Vec3(v.x / l, v.y / l, v.z / l)
         }
-        val keyLight = norm(Vec3(-0.45f, 0.72f, 0.62f))
-        val rimLight = norm(Vec3(0.65f, 0.35f, -0.55f))
+        val keyLight = norm(Vec3(-0.42f, 0.76f, 0.65f))
+        val rimLight = norm(Vec3(0.68f, 0.38f, -0.52f))
 
-        // 变换并按平均深度 Z 从远到近排序（画家算法）
         data class DrawFace(val path: Path, val depth: Float, val fill: Color, val stroke: Color)
         val drawList = ArrayList<DrawFace>(faces.size)
         for (f in faces) {
@@ -2334,24 +2396,24 @@ private fun InteractiveSeat3DCanvas(
             val c2 = transformCam(f.v2)
             val c3 = transformCam(f.v3)
 
-            // Face normal in camera space
             val e1x = c1.x - c0.x; val e1y = c1.y - c0.y; val e1z = c1.z - c0.z
             val e2x = c2.x - c0.x; val e2y = c2.y - c0.y; val e2z = c2.z - c0.z
             val nx = e1y * e2z - e1z * e2y
             val ny = e1z * e2x - e1x * e2z
             val nz = e1x * e2y - e1y * e2x
-            // Back-face culling
             if (nz <= 0f) continue
 
             val n = norm(Vec3(nx, ny, nz))
             val dKey = (n.x * keyLight.x + n.y * keyLight.y + n.z * keyLight.z).coerceAtLeast(0f)
             val dRim = (n.x * rimLight.x + n.y * rimLight.y + n.z * rimLight.z).coerceAtLeast(0f)
-            val lit = (0.42f + dKey * 0.56f + dRim * 0.24f + f.emissive).coerceIn(0.28f, 1.28f)
+            // 柔和皮革镜面高光（低指数近似）
+            val spec = dKey * dKey * dKey * 0.22f
+            val lit = (0.40f + dKey * 0.56f + dRim * 0.26f + f.emissive).coerceIn(0.28f, 1.30f)
 
             val shaded = Color(
-                red = (f.baseColor.red * lit).coerceIn(0f, 1f),
-                green = (f.baseColor.green * lit).coerceIn(0f, 1f),
-                blue = (f.baseColor.blue * lit).coerceIn(0f, 1f),
+                red = (f.baseColor.red * lit + spec).coerceIn(0f, 1f),
+                green = (f.baseColor.green * lit + spec).coerceIn(0f, 1f),
+                blue = (f.baseColor.blue * lit + spec).coerceIn(0f, 1f),
                 alpha = f.baseColor.alpha
             )
 
@@ -2367,13 +2429,13 @@ private fun InteractiveSeat3DCanvas(
                 close()
             }
             val depth = (c0.z + c1.z + c2.z + c3.z) * 0.25f
-            val strokeCol = if (isDark) Color.White.copy(alpha = f.strokeAlpha * 0.5f) else Color.Black.copy(alpha = f.strokeAlpha * 0.45f)
+            val strokeCol = if (isDark) Color.White.copy(alpha = f.strokeAlpha * 0.42f) else Color.Black.copy(alpha = f.strokeAlpha * 0.36f)
             drawList.add(DrawFace(path, depth, shaded, strokeCol))
         }
         drawList.sortBy { it.depth }
         for (df in drawList) {
             drawPath(df.path, df.fill)
-            drawPath(df.path, df.stroke, style = Stroke(width = 0.8f))
+            drawPath(df.path, df.stroke, style = Stroke(width = 0.65f))
         }
     }
 }

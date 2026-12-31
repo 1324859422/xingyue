@@ -1318,6 +1318,50 @@ private fun CockpitApp(
                 onToast(if (msg.isNotBlank()) msg else if (target) "已开启空调" else "已关闭空调")
             }
         }
+        FloatingBallActions.getHvacTempText = {
+            val t = if (onBridge.isConnected) onBridge.readHvacLiveState().driverTempC ?: 22.0f else 22.0f
+            String.format(Locale.US, "%.1f°C", t)
+        }
+        FloatingBallActions.onHvacTempStep = { delta ->
+            val cur = if (onBridge.isConnected) onBridge.readHvacLiveState().driverTempC ?: 22.0f else 22.0f
+            val next = (cur + delta).coerceIn(16.0f, 30.0f)
+            if (onBridge.isConnected) {
+                val (_, msg) = onBridge.setHvacTemp(1, next)
+                if (msg.isNotBlank()) onToast(msg)
+            } else {
+                onToast("未连接实车车辆接口")
+            }
+            String.format(Locale.US, "%.1f°C", next)
+        }
+        FloatingBallActions.getHvacFanText = {
+            val lv = if (onBridge.isConnected) onBridge.readHvacLiveState().fanLevel ?: 3 else 3
+            "风量 ${lv}挡"
+        }
+        FloatingBallActions.onHvacFanStep = { delta ->
+            val cur = if (onBridge.isConnected) onBridge.readHvacLiveState().fanLevel ?: 3 else 3
+            val next = (cur + delta).coerceIn(0, 7)
+            if (onBridge.isConnected) {
+                val (_, msg) = onBridge.setHvacFanLevel(next)
+                if (msg.isNotBlank()) onToast(msg)
+            } else {
+                onToast("未连接实车车辆接口")
+            }
+            "风量 ${next}挡"
+        }
+        FloatingBallActions.isDefrostOn = {
+            if (onBridge.isConnected) onBridge.readHvacLiveState().frontDefrostOn == true else false
+        }
+        FloatingBallActions.onToggleDefrost = {
+            val cur = if (onBridge.isConnected) onBridge.readHvacLiveState().frontDefrostOn == true else false
+            val target = !cur
+            if (onBridge.isConnected) {
+                val (_, msg) = onBridge.setHvacExact(CarProperties.HVAC_FUNC_DEFROST_FRONT, if (target) 1 else 0)
+                onToast(if (msg.isNotBlank()) msg else if (target) "已开启前除霜" else "已关闭前除霜")
+            } else {
+                onToast("未连接实车车辆接口")
+            }
+            target
+        }
         FloatingBallActions.onOpenAiVoice = {
             activeTab = CockpitTab.AI_ASSISTANT
             aiVoiceTriggerToken++
@@ -1367,6 +1411,12 @@ private fun CockpitApp(
             FloatingBallActions.onToggleCast = null
             FloatingBallActions.isHvacOn = null
             FloatingBallActions.onToggleHvac = null
+            FloatingBallActions.getHvacTempText = null
+            FloatingBallActions.onHvacTempStep = null
+            FloatingBallActions.getHvacFanText = null
+            FloatingBallActions.onHvacFanStep = null
+            FloatingBallActions.isDefrostOn = null
+            FloatingBallActions.onToggleDefrost = null
             FloatingBallActions.onOpenAiVoice = null
             FloatingBallActions.onGoHome = null
             FloatingBallActions.onOpen360 = null
@@ -4260,9 +4310,10 @@ private fun CockpitApp(
             }
 
             var updateAdbStage by remember(upd.versionCode) { mutableStateOf("") } // "", "installing", "installed"
+            var adbInstalling by remember(upd.versionCode) { mutableStateOf(false) }
 
             fun launchInstallNow() {
-                if (updateBusy) return
+                if (updateBusy || adbInstalling) return
                 val apkFile = AutoUpdater.findCachedApk(context, upd.versionCode)
                 if (apkFile == null) {
                     launchInstallOrDownload(forceRedownload = false)
@@ -4279,17 +4330,22 @@ private fun CockpitApp(
                             delay(500L)
                         }
                         if (adbConnected) {
+                            adbInstalling = true
                             updateAdbStage = "installing"
-                            updateStatusText = "正在下载 → 正在 ADB 安装（请勿重复点击）..."
-                            val (ok, out) = AutoUpdater.installViaAdb(adbClient, apkFile)
+                            updateStatusText = "正在准备 ADB 静默安装（请勿重复点击）…"
+                            val (ok, out) = AutoUpdater.installViaAdb(adbClient, apkFile) { msg ->
+                                updateStatusText = msg
+                            }
                             if (ok) {
                                 updateAdbStage = "installed"
                                 updateStatusText = "安装成功，即将自动重启…（若未自动拉起请点「立即重启打开」）"
                                 onToast("安装成功，即将自动重启…")
                                 delay(4500L)
+                                adbInstalling = false
                                 updateBusy = false
                             } else {
                                 updateAdbStage = ""
+                                adbInstalling = false
                                 updateBusy = false
                                 updateStatusText = "ADB 安装失败：$out"
                                 onToast("ADB 安装未成功，请改用系统安装或重试")
@@ -4301,23 +4357,29 @@ private fun CockpitApp(
                             onToast(msg)
                         }
                     } finally {
+                        adbInstalling = false
                         updateJob = null
                     }
                 }
             }
 
-            if (updateDialogVisible) {
+            AnimatedVisibility(
+                visible = updateDialogVisible,
+                enter = CockpitMotion.popoverEnter(TransformOrigin(0.5f, 0f)),
+                exit = CockpitMotion.popoverExit(TransformOrigin(0.5f, 0f))
+            ) {
                 AutoUpdateOverlay(
                     upd = upd,
                     localVer = AutoUpdater.localVersionName(context),
                     updateStatusText = updateStatusText,
-                    updateBusy = updateBusy,
+                    updateBusy = updateBusy || adbInstalling,
                     updateProgress = updateProgress,
                     downloadedBytes = updateDownloadedBytes,
                     totalBytes = updateTotalBytes,
                     adbConnected = adbConnected,
                     hasCachedApk = cachedApkFile != null,
                     adbInstallStage = updateAdbStage,
+                    adbInstalling = adbInstalling,
                     palette = v8Palette,
                     onRelaunchNow = {
                         scope.launch {
@@ -4326,7 +4388,10 @@ private fun CockpitApp(
                     },
                     onCollapse = { updateDialogVisible = false },
                     onDismiss = {
-                        if (updateBusy) {
+                        if (adbInstalling) {
+                            updateDialogVisible = false
+                            onToast("正在静默安装中，请稍候自动重启")
+                        } else if (updateBusy) {
                             updateJob?.cancel()
                             updateJob = null
                             AutoUpdater.abortActiveDownload(context)
@@ -4342,6 +4407,7 @@ private fun CockpitApp(
                         }
                     },
                     onStartUpdate = {
+                        if (adbInstalling || updateBusy) return@AutoUpdateOverlay
                         if (cachedApkFile != null) {
                             launchInstallNow()
                         } else {
@@ -4350,6 +4416,7 @@ private fun CockpitApp(
                         }
                     },
                     onRedownload = {
+                        if (adbInstalling || updateBusy) return@AutoUpdateOverlay
                         AutoUpdater.clearCachedApk(context, upd.versionCode)
                         cachedApkTick++
                         launchInstallOrDownload(forceRedownload = true)
@@ -9962,6 +10029,7 @@ private fun AutoUpdateOverlay(
     adbConnected: Boolean,
     hasCachedApk: Boolean = false,
     adbInstallStage: String = "",
+    adbInstalling: Boolean = false,
     palette: CockpitPalette,
     onCollapse: () -> Unit = {},
     onDismiss: () -> Unit,
@@ -10062,7 +10130,7 @@ private fun AutoUpdateOverlay(
                 val dlMbText = String.format(Locale.US, "%.1f", downloadedBytes / (1024.0 * 1024.0))
                 val pctDisplay = if (hasCachedApk && !updateBusy) 100 else updateProgress
                 val leftText = when {
-                    adbInstallStage == "installing" -> "正在下载 → 正在 ADB 安装…"
+                    adbInstalling || adbInstallStage == "installing" -> updateStatusText.ifBlank { "正在静默安装 APK，请勿重复点击…" }
                     adbInstallStage == "installed" -> "安装成功，即将自动重启…"
                     hasCachedApk && !updateBusy -> "本地安装包已就绪，点击立即安装"
                     totalBytes > 0L -> "正在下载：$dlMbText MB / ${String.format(Locale.US, "%.1f", totalBytes / (1024.0 * 1024.0))} MB"
@@ -10126,11 +10194,11 @@ private fun AutoUpdateOverlay(
                             if (updateBusy) accentMain.copy(alpha = 0.45f)
                             else accentMain
                         )
-                        .clickable(enabled = !updateBusy) { onStartUpdate() },
+                        .clickable(enabled = !updateBusy && !adbInstalling) { onStartUpdate() },
                     contentAlignment = Alignment.Center
                 ) {
                     val btnText = when {
-                        adbInstallStage == "installing" -> "正在 ADB 安装…"
+                        adbInstalling || adbInstallStage == "installing" -> "正在安装中…"
                         adbInstallStage == "installed" -> "即将自动重启…"
                         updateBusy -> "下载中 ${updateProgress}%"
                         hasCachedApk && adbConnected -> "立即安装"
@@ -10154,7 +10222,7 @@ private fun AutoUpdateOverlay(
                     }
                 }
 
-                if (hasCachedApk && !updateBusy && adbInstallStage.isEmpty()) {
+                if (hasCachedApk && !updateBusy && !adbInstalling && adbInstallStage.isEmpty()) {
                     Box(
                         modifier = Modifier
                             .weight(0.75f)
@@ -10175,13 +10243,17 @@ private fun AutoUpdateOverlay(
                         .height(40.dp)
                         .clip(RoundedCornerShape(50))
                         .background(palette.bgCard)
-                        .border(1.dp, if (updateBusy) Color(0xFFEF4444).copy(alpha = 0.55f) else palette.border, RoundedCornerShape(50))
+                        .border(1.dp, if (updateBusy && !adbInstalling) Color(0xFFEF4444).copy(alpha = 0.55f) else palette.border, RoundedCornerShape(50))
                         .clickable { onDismiss() },
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        if (updateBusy) "取消下载" else "稍后安装",
-                        color = if (updateBusy) Color(0xFFEF4444) else palette.modalTextPrimary,
+                        when {
+                            adbInstalling -> "收起后台"
+                            updateBusy -> "取消下载"
+                            else -> "稍后安装"
+                        },
+                        color = if (updateBusy && !adbInstalling) Color(0xFFEF4444) else palette.modalTextPrimary,
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,

@@ -196,6 +196,11 @@ data class LinkUiState(
 object CarPhoneLinkManager {
     const val HTTP_PORT = 8088
     private const val UDP_DISCOVER_PORT = 8089
+    private const val TELEMETRY_TCP_PORT = 8090
+    private const val FAST_PUSH_MIN_INTERVAL_MS = 50L       // 变化即推，最高 20Hz
+    private const val FAST_PUSH_WIFI_IDLE_MS = 100L         // Wi-Fi 稳态 10Hz 刷新
+    private const val FAST_PUSH_BT_IDLE_MS = 150L           // 蓝牙 6~7Hz 刷新
+    private const val LOW_FREQ_INTERVAL_MS = 1500L          // 油量/温度/胎压/车门 1.5s 刷一次
     private const val UDP_MAGIC = "BINZ_LINK_HELLO:"
     private val SPP_UUID: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
     private const val PREF_NAME = "xyl_link_prefs"
@@ -211,13 +216,22 @@ object CarPhoneLinkManager {
     private val scanInFlight = AtomicBoolean(false)
     private var appCtx: Context? = null
     private var httpServer: ServerSocket? = null
+    private var telemetryServer: ServerSocket? = null
     private var udpSocket: DatagramSocket? = null
     private var btServer: BluetoothServerSocket? = null
     @Volatile private var btSocket: BluetoothSocket? = null
+    @Volatile private var telemetryClientSocket: Socket? = null
+    @Volatile private var telemetryClientWriter: BufferedOutputStream? = null
+    @Volatile private var telemetryClientIp: String = ""
+    private val telemetryClientLock = Any()
+    private val fastPushLock = Object()
+    @Volatile private var fastPushDirty = false
     @Volatile private var latestSnapshotProvider: (() -> VehicleSnapshot)? = null
     @Volatile private var lastWifiOkMs: Long = 0L
     @Volatile private var lastBtOkMs: Long = 0L
     @Volatile private var lastTelemetryJsonForWeb: String = "{}"
+    private val mergedWebJsonLock = Any()
+    private val mergedWebJson = JSONObject()
 
     private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.CHINA)
     private val timeFmtLock = Any()
@@ -226,7 +240,21 @@ object CarPhoneLinkManager {
     @Volatile private var latestSnapshotRef: VehicleSnapshot? = null
 
     fun updateSnapshot(snapshot: VehicleSnapshot) {
+        val prev = latestSnapshotRef
         latestSnapshotRef = snapshot
+        if (prev == null ||
+            prev.speedKmh != snapshot.speedKmh ||
+            prev.rpm != snapshot.rpm ||
+            prev.gear != snapshot.gear ||
+            kotlin.math.abs((prev.steeringAngleRaw ?: 0f) - (snapshot.steeringAngleRaw ?: 0f)) >= 0.3f ||
+            kotlin.math.abs((prev.accelPercent ?: 0f) - (snapshot.accelPercent ?: 0f)) >= 0.4f ||
+            kotlin.math.abs((prev.brakePercent ?: 0f) - (snapshot.brakePercent ?: 0f)) >= 0.4f
+        ) {
+            fastPushDirty = true
+            synchronized(fastPushLock) {
+                fastPushLock.notifyAll()
+            }
+        }
     }
 
     fun hasBluetoothConnectPermission(context: Context): Boolean {
@@ -748,11 +776,15 @@ object CarPhoneLinkManager {
             runBtServerLoop()
         }, "BinzLink-BTServer").start()
 
-        // 4. 心跳 + 广播 + 选择性车况定时推送线程
+        // 3.5 高频车况长连接 TCP 服务端 (:8090, tcpNoDelay=true, 逐行 JSON)
+        Thread({
+            runTelemetryTcpServer()
+        }, "BinzLink-FastTCP").start()
+
+        // 4. 心跳 + 广播线程（与高频车况推送彻底解耦，避免 ping 超时阻塞油门/转向刷新）
         Thread({
             var lastPingMs = 0L
             var lastBeaconMs = 0L
-            var lastPushMs = 0L
             while (running.get()) {
                 val now = System.currentTimeMillis()
                 val st = _state.value
@@ -793,17 +825,56 @@ object CarPhoneLinkManager {
                     }
                 }
 
-                // 车机发送端：Wi-Fi 每 500ms / 蓝牙每 800ms 实时推送所选车况数据
-                val pushInterval = if (_state.value.wifiConnected) 500L else 800L
-                if (_state.value.role == LinkRole.CAR_SENDER && now - lastPushMs >= pushInterval) {
-                    lastPushMs = now
+                try {
+                    Thread.sleep(300L)
+                } catch (_: InterruptedException) {
+                    break
+                }
+            }
+        }, "BinzLink-Heartbeat").start()
+
+        // 5. 独立高频车况推送线程：
+        //    高频数据（车速/转速/挡位/方向盘/油门/刹车）变化即推（min 50ms = 20Hz），稳态 Wi-Fi 100ms (10Hz) / BT 150ms
+        //    低频数据（油量/温度/胎压/车门/电瓶）每 1500ms 附带一次，大幅减小包体积并消除 Nagle 延迟
+        Thread({
+            var lastPushMs = 0L
+            var lastLowFreqMs = 0L
+            var lastUiTickMs = 0L
+            while (running.get()) {
+                val st = _state.value
+                val idleInterval = if (st.wifiConnected) FAST_PUSH_WIFI_IDLE_MS else FAST_PUSH_BT_IDLE_MS
+                val nowWait = System.currentTimeMillis()
+                val elapsed = nowWait - lastPushMs
+                val minWait = if (fastPushDirty) FAST_PUSH_MIN_INTERVAL_MS else idleInterval
+                val remain = (minWait - elapsed).coerceAtLeast(0L)
+                if (remain > 0L) {
+                    synchronized(fastPushLock) {
+                        runCatching { fastPushLock.wait(remain.coerceAtMost(idleInterval)) }
+                    }
+                    continue
+                }
+                if (!running.get()) break
+
+                if (st.role == LinkRole.CAR_SENDER && (st.wifiConnected || st.btConnected)) {
                     val snap = latestSnapshotRef
                     if (snap != null) {
-                        val json = buildTelemetryJson(snap, _state.value.syncFields).toString()
-                        lastTelemetryJsonForWeb = json
+                        val now = System.currentTimeMillis()
+                        val includeLow = (now - lastLowFreqMs) >= LOW_FREQ_INTERVAL_MS
+                        lastPushMs = now
+                        fastPushDirty = false
+                        if (includeLow) lastLowFreqMs = now
+
+                        val json = buildTelemetryJson(snap, st.syncFields, includeLowFreq = includeLow).toString()
+                        if (includeLow) {
+                            updateMergedWebJson(json)
+                        } else {
+                            updateMergedWebJson(json)
+                        }
+
                         var sentAny = false
-                        if (_state.value.wifiConnected && _state.value.targetIp.isNotBlank()) {
-                            if (pushTelemetryWifi(_state.value.targetIp, json)) {
+                        if (st.wifiConnected && st.targetIp.isNotBlank()) {
+                            // 优先走长连接 TCP :8090 (tcpNoDelay=true)；失败时自动回退 HTTP
+                            if (pushTelemetryTcp(st.targetIp, json) || pushTelemetryWifi(st.targetIp, json)) {
                                 lastWifiOkMs = System.currentTimeMillis()
                                 sentAny = true
                             }
@@ -821,25 +892,29 @@ object CarPhoneLinkManager {
                                 }
                             }
                         }
-                        if (sentAny) {
-                            _state.update { it.copy(lastSyncTimeMs = System.currentTimeMillis()) }
+                        if (sentAny && now - lastUiTickMs >= 250L) {
+                            lastUiTickMs = now
+                            _state.update { it.copy(lastSyncTimeMs = now) }
                         }
                     }
-                }
-
-                try {
-                    Thread.sleep(250L)
-                } catch (_: InterruptedException) {
-                    break
+                } else {
+                    lastPushMs = System.currentTimeMillis()
+                    synchronized(fastPushLock) {
+                        runCatching { fastPushLock.wait(250L) }
+                    }
                 }
             }
-        }, "BinzLink-Heartbeat").start()
+        }, "BinzLink-FastPush").start()
     }
 
     private fun stopServices() {
         running.set(false)
+        synchronized(fastPushLock) { fastPushLock.notifyAll() }
         runCatching { httpServer?.close() }
         httpServer = null
+        runCatching { telemetryServer?.close() }
+        telemetryServer = null
+        closeTelemetryClient()
         runCatching { httpWorkerPool?.shutdownNow() }
         httpWorkerPool = null
         runCatching { udpSocket?.close() }
@@ -854,6 +929,92 @@ object CarPhoneLinkManager {
             btListening = false,
             btConnected = false
         ) }
+    }
+
+    private fun closeTelemetryClient() {
+        synchronized(telemetryClientLock) {
+            runCatching { telemetryClientWriter?.close() }
+            runCatching { telemetryClientSocket?.close() }
+            telemetryClientWriter = null
+            telemetryClientSocket = null
+            telemetryClientIp = ""
+        }
+    }
+
+    private fun runTelemetryTcpServer() {
+        try {
+            val ss = ServerSocket().apply {
+                reuseAddress = true
+                bind(InetSocketAddress("0.0.0.0", TELEMETRY_TCP_PORT))
+            }
+            telemetryServer = ss
+            while (running.get() && !ss.isClosed) {
+                val client = try {
+                    ss.accept()
+                } catch (_: Throwable) {
+                    if (!running.get() || ss.isClosed) break
+                    continue
+                }
+                Thread({
+                    client.use { s ->
+                        runCatching {
+                            s.tcpNoDelay = true
+                            s.soTimeout = 15000
+                            val remoteIp = s.inetAddress?.hostAddress ?: ""
+                            if (remoteIp.isNotBlank() && remoteIp !in getAllLocalIps()) {
+                                lastWifiOkMs = System.currentTimeMillis()
+                                val curTarget = _state.value.targetIp
+                                if (curTarget.isBlank() || !_state.value.wifiConnected) {
+                                    _state.update { it.copy(targetIp = remoteIp, wifiConnected = true) }
+                                }
+                            }
+                            val ins = BufferedInputStream(s.getInputStream())
+                            while (running.get() && !s.isClosed) {
+                                val line = readLineAscii(ins) ?: break
+                                if (line.isBlank()) continue
+                                lastWifiOkMs = System.currentTimeMillis()
+                                parseAndStoreTelemetry(line, "WiFi")
+                            }
+                        }
+                    }
+                }, "BinzLink-FastTCP-In").start()
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun pushTelemetryTcp(ip: String, json: String): Boolean {
+        synchronized(telemetryClientLock) {
+            return try {
+                var writer = telemetryClientWriter
+                var sock = telemetryClientSocket
+                if (sock == null || sock.isClosed || !sock.isConnected || telemetryClientIp != ip || writer == null) {
+                    runCatching { writer?.close() }
+                    runCatching { sock?.close() }
+                    val s = Socket()
+                    s.tcpNoDelay = true
+                    s.keepAlive = true
+                    s.sendBufferSize = 8192
+                    s.connect(InetSocketAddress(ip, TELEMETRY_TCP_PORT), 600)
+                    sock = s
+                    writer = BufferedOutputStream(s.getOutputStream(), 1024)
+                    telemetryClientSocket = s
+                    telemetryClientWriter = writer
+                    telemetryClientIp = ip
+                }
+                writer.write(json.toByteArray(Charsets.UTF_8))
+                writer.write('\n'.code)
+                writer.flush()
+                true
+            } catch (_: Throwable) {
+                runCatching { telemetryClientWriter?.close() }
+                runCatching { telemetryClientSocket?.close() }
+                telemetryClientWriter = null
+                telemetryClientSocket = null
+                telemetryClientIp = ""
+                false
+            }
+        }
     }
 
     private fun runUdpDiscoveryListener() {
@@ -1067,6 +1228,7 @@ object CarPhoneLinkManager {
     private fun handleHttpClient(socket: Socket) {
         socket.use { s ->
             try {
+                s.tcpNoDelay = true
                 s.soTimeout = 15000
                 val ins = BufferedInputStream(s.getInputStream())
                 val out = BufferedOutputStream(s.getOutputStream())
@@ -1221,7 +1383,7 @@ object CarPhoneLinkManager {
         async function load(){const r=await fetch('/api/files');const arr=await r.json();
         document.getElementById('ls').innerHTML=arr.map(x=>'<div><a href="/api/download?name='+encodeURIComponent(x.name)+'">'+x.name+'</a> ('+Math.round(x.size/1024)+' KB)</div>').join('')||'暂无文件';
         const t=await fetch('/api/telemetry');document.getElementById('tm').innerText=await t.text();}
-        load();setInterval(load,2500);
+        load();setInterval(load,200);
         </script></body></html>
     """.trimIndent()
 
@@ -1292,7 +1454,25 @@ object CarPhoneLinkManager {
         true
     }.getOrDefault(false)
 
-    private fun buildTelemetryJson(snap: VehicleSnapshot, f: LinkSyncFields): JSONObject {
+    private fun updateMergedWebJson(jsonStr: String) {
+        runCatching {
+            val inc = JSONObject(jsonStr)
+            synchronized(mergedWebJsonLock) {
+                val keys = inc.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    mergedWebJson.put(k, inc.get(k))
+                }
+                lastTelemetryJsonForWeb = mergedWebJson.toString()
+            }
+        }
+    }
+
+    private fun buildTelemetryJson(
+        snap: VehicleSnapshot,
+        f: LinkSyncFields,
+        includeLowFreq: Boolean = true
+    ): JSONObject {
         val j = JSONObject().put("ts", System.currentTimeMillis())
         if (f.driving) {
             snap.speedKmh?.let { j.put("speed", it) }
@@ -1300,44 +1480,49 @@ object CarPhoneLinkManager {
             j.put("gear", snap.gear)
             snap.steeringAngleRaw?.let { j.put("steer", it.toDouble()) }
         }
-        if (f.tpms) {
-            snap.tpmsFlBar?.let { j.put("tpmsFl", it.toDouble()) }
-            snap.tpmsFrBar?.let { j.put("tpmsFr", it.toDouble()) }
-            snap.tpmsRlBar?.let { j.put("tpmsRl", it.toDouble()) }
-            snap.tpmsRrBar?.let { j.put("tpmsRr", it.toDouble()) }
-            snap.tpmsFlTempC?.let { j.put("tpmsFlT", it) }
-            snap.tpmsFrTempC?.let { j.put("tpmsFrT", it) }
-            snap.tpmsRlTempC?.let { j.put("tpmsRlT", it) }
-            snap.tpmsRrTempC?.let { j.put("tpmsRrT", it) }
-            j.put("tpmsLive", snap.tpmsIsLive)
-        }
-        if (f.fuel) {
-            j.put("fuelPct", snap.fuelPercent.toDouble())
-            j.put("fuelL", snap.fuelLiters.toDouble())
-            snap.rangeKm?.let { j.put("rangeKm", it) }
-            snap.odoKm?.let { j.put("odoKm", it) }
-            snap.avgFuelL100?.let { j.put("avgFuel", it.toDouble()) }
-            snap.oilLevelPct?.let { j.put("oilPct", it) }
-            snap.maintKm?.let { j.put("maintKm", it) }
-            snap.maintDays?.let { j.put("maintDays", it) }
-        }
-        if (f.temp) {
-            snap.indoorTempC?.let { j.put("indoorC", it.toDouble()) }
-            snap.ambientTempC?.let { j.put("ambientC", it.toDouble()) }
-            snap.coolantC?.let { j.put("coolantC", it) }
-        }
-        if (f.power) {
-            snap.voltage?.let { j.put("voltage", it.toDouble()) }
+        // 油门/刹车属于高频驾驶数据，跟随 driving/power 即时推送
+        if (f.power || f.driving) {
             snap.accelPercent?.let { j.put("accelPct", it.toDouble()) }
             snap.brakePercent?.let { j.put("brakePct", it.toDouble()) }
         }
-        if (f.status) {
-            j.put("doorOpen", snap.doorOpen)
-            j.put("doorFl", snap.doorFlOpen)
-            j.put("doorFr", snap.doorFrOpen)
-            j.put("doorRl", snap.doorRlOpen)
-            j.put("doorRr", snap.doorRrOpen)
-            j.put("trunkOpen", snap.trunkOpen)
+        if (includeLowFreq) {
+            if (f.tpms) {
+                snap.tpmsFlBar?.let { j.put("tpmsFl", it.toDouble()) }
+                snap.tpmsFrBar?.let { j.put("tpmsFr", it.toDouble()) }
+                snap.tpmsRlBar?.let { j.put("tpmsRl", it.toDouble()) }
+                snap.tpmsRrBar?.let { j.put("tpmsRr", it.toDouble()) }
+                snap.tpmsFlTempC?.let { j.put("tpmsFlT", it) }
+                snap.tpmsFrTempC?.let { j.put("tpmsFrT", it) }
+                snap.tpmsRlTempC?.let { j.put("tpmsRlT", it) }
+                snap.tpmsRrTempC?.let { j.put("tpmsRrT", it) }
+                j.put("tpmsLive", snap.tpmsIsLive)
+            }
+            if (f.fuel) {
+                j.put("fuelPct", snap.fuelPercent.toDouble())
+                j.put("fuelL", snap.fuelLiters.toDouble())
+                snap.rangeKm?.let { j.put("rangeKm", it) }
+                snap.odoKm?.let { j.put("odoKm", it) }
+                snap.avgFuelL100?.let { j.put("avgFuel", it.toDouble()) }
+                snap.oilLevelPct?.let { j.put("oilPct", it) }
+                snap.maintKm?.let { j.put("maintKm", it) }
+                snap.maintDays?.let { j.put("maintDays", it) }
+            }
+            if (f.temp) {
+                snap.indoorTempC?.let { j.put("indoorC", it.toDouble()) }
+                snap.ambientTempC?.let { j.put("ambientC", it.toDouble()) }
+                snap.coolantC?.let { j.put("coolantC", it) }
+            }
+            if (f.power) {
+                snap.voltage?.let { j.put("voltage", it.toDouble()) }
+            }
+            if (f.status) {
+                j.put("doorOpen", snap.doorOpen)
+                j.put("doorFl", snap.doorFlOpen)
+                j.put("doorFr", snap.doorFrOpen)
+                j.put("doorRl", snap.doorRlOpen)
+                j.put("doorRr", snap.doorRrOpen)
+                j.put("trunkOpen", snap.trunkOpen)
+            }
         }
         return j
     }
@@ -1345,48 +1530,52 @@ object CarPhoneLinkManager {
     private fun parseAndStoreTelemetry(jsonStr: String, channel: String) {
         runCatching {
             val j = JSONObject(jsonStr)
-            lastTelemetryJsonForWeb = jsonStr
-            val view = ReceivedTelemetryView(
-                timestampMs = j.optLong("ts", System.currentTimeMillis()),
-                sourceChannel = channel,
-                speedKmh = if (j.has("speed")) j.optInt("speed") else null,
-                rpm = if (j.has("rpm")) j.optInt("rpm") else null,
-                gear = if (j.has("gear")) j.optString("gear") else null,
-                steeringAngleRaw = if (j.has("steer")) j.optDouble("steer").toFloat() else null,
-                tpmsFl = if (j.has("tpmsFl")) j.optDouble("tpmsFl").toFloat() else null,
-                tpmsFr = if (j.has("tpmsFr")) j.optDouble("tpmsFr").toFloat() else null,
-                tpmsRl = if (j.has("tpmsRl")) j.optDouble("tpmsRl").toFloat() else null,
-                tpmsRr = if (j.has("tpmsRr")) j.optDouble("tpmsRr").toFloat() else null,
-                tpmsFlTempC = if (j.has("tpmsFlT")) j.optInt("tpmsFlT") else null,
-                tpmsFrTempC = if (j.has("tpmsFrT")) j.optInt("tpmsFrT") else null,
-                tpmsRlTempC = if (j.has("tpmsRlT")) j.optInt("tpmsRlT") else null,
-                tpmsRrTempC = if (j.has("tpmsRrT")) j.optInt("tpmsRrT") else null,
-                tpmsIsLive = if (j.has("tpmsLive")) j.optBoolean("tpmsLive") else null,
-                fuelPct = if (j.has("fuelPct")) j.optDouble("fuelPct").toFloat() else null,
-                fuelLiters = if (j.has("fuelL")) j.optDouble("fuelL").toFloat() else null,
-                rangeKm = if (j.has("rangeKm")) j.optInt("rangeKm") else null,
-                odoKm = if (j.has("odoKm")) j.optInt("odoKm") else null,
-                avgFuelL100 = if (j.has("avgFuel")) j.optDouble("avgFuel").toFloat() else null,
-                oilLevelPct = if (j.has("oilPct")) j.optInt("oilPct") else null,
-                maintKm = if (j.has("maintKm")) j.optInt("maintKm") else null,
-                maintDays = if (j.has("maintDays")) j.optInt("maintDays") else null,
-                indoorC = if (j.has("indoorC")) j.optDouble("indoorC").toFloat() else null,
-                ambientC = if (j.has("ambientC")) j.optDouble("ambientC").toFloat() else null,
-                coolantC = if (j.has("coolantC")) j.optInt("coolantC") else null,
-                voltage = if (j.has("voltage")) j.optDouble("voltage").toFloat() else null,
-                accelPct = if (j.has("accelPct")) j.optDouble("accelPct").toFloat() else null,
-                brakePct = if (j.has("brakePct")) j.optDouble("brakePct").toFloat() else null,
-                doorOpen = if (j.has("doorOpen")) j.optBoolean("doorOpen") else null,
-                doorFlOpen = if (j.has("doorFl")) j.optBoolean("doorFl") else null,
-                doorFrOpen = if (j.has("doorFr")) j.optBoolean("doorFr") else null,
-                doorRlOpen = if (j.has("doorRl")) j.optBoolean("doorRl") else null,
-                doorRrOpen = if (j.has("doorRr")) j.optBoolean("doorRr") else null,
-                trunkOpen = if (j.has("trunkOpen")) j.optBoolean("trunkOpen") else null
-            )
-            _state.update { it.copy(
-                received = view,
-                lastSyncTimeMs = System.currentTimeMillis()
-            ) }
+            updateMergedWebJson(jsonStr)
+            val nowMs = System.currentTimeMillis()
+            _state.update { cur ->
+                val prev = cur.received ?: ReceivedTelemetryView()
+                val view = prev.copy(
+                    timestampMs = j.optLong("ts", nowMs),
+                    sourceChannel = channel,
+                    speedKmh = if (j.has("speed")) j.optInt("speed") else prev.speedKmh,
+                    rpm = if (j.has("rpm")) j.optInt("rpm") else prev.rpm,
+                    gear = if (j.has("gear")) j.optString("gear") else prev.gear,
+                    steeringAngleRaw = if (j.has("steer")) j.optDouble("steer").toFloat() else prev.steeringAngleRaw,
+                    tpmsFl = if (j.has("tpmsFl")) j.optDouble("tpmsFl").toFloat() else prev.tpmsFl,
+                    tpmsFr = if (j.has("tpmsFr")) j.optDouble("tpmsFr").toFloat() else prev.tpmsFr,
+                    tpmsRl = if (j.has("tpmsRl")) j.optDouble("tpmsRl").toFloat() else prev.tpmsRl,
+                    tpmsRr = if (j.has("tpmsRr")) j.optDouble("tpmsRr").toFloat() else prev.tpmsRr,
+                    tpmsFlTempC = if (j.has("tpmsFlT")) j.optInt("tpmsFlT") else prev.tpmsFlTempC,
+                    tpmsFrTempC = if (j.has("tpmsFrT")) j.optInt("tpmsFrT") else prev.tpmsFrTempC,
+                    tpmsRlTempC = if (j.has("tpmsRlT")) j.optInt("tpmsRlT") else prev.tpmsRlTempC,
+                    tpmsRrTempC = if (j.has("tpmsRrT")) j.optInt("tpmsRrT") else prev.tpmsRrTempC,
+                    tpmsIsLive = if (j.has("tpmsLive")) j.optBoolean("tpmsLive") else prev.tpmsIsLive,
+                    fuelPct = if (j.has("fuelPct")) j.optDouble("fuelPct").toFloat() else prev.fuelPct,
+                    fuelLiters = if (j.has("fuelL")) j.optDouble("fuelL").toFloat() else prev.fuelLiters,
+                    rangeKm = if (j.has("rangeKm")) j.optInt("rangeKm") else prev.rangeKm,
+                    odoKm = if (j.has("odoKm")) j.optInt("odoKm") else prev.odoKm,
+                    avgFuelL100 = if (j.has("avgFuel")) j.optDouble("avgFuel").toFloat() else prev.avgFuelL100,
+                    oilLevelPct = if (j.has("oilPct")) j.optInt("oilPct") else prev.oilLevelPct,
+                    maintKm = if (j.has("maintKm")) j.optInt("maintKm") else prev.maintKm,
+                    maintDays = if (j.has("maintDays")) j.optInt("maintDays") else prev.maintDays,
+                    indoorC = if (j.has("indoorC")) j.optDouble("indoorC").toFloat() else prev.indoorC,
+                    ambientC = if (j.has("ambientC")) j.optDouble("ambientC").toFloat() else prev.ambientC,
+                    coolantC = if (j.has("coolantC")) j.optInt("coolantC") else prev.coolantC,
+                    voltage = if (j.has("voltage")) j.optDouble("voltage").toFloat() else prev.voltage,
+                    accelPct = if (j.has("accelPct")) j.optDouble("accelPct").toFloat() else prev.accelPct,
+                    brakePct = if (j.has("brakePct")) j.optDouble("brakePct").toFloat() else prev.brakePct,
+                    doorOpen = if (j.has("doorOpen")) j.optBoolean("doorOpen") else prev.doorOpen,
+                    doorFlOpen = if (j.has("doorFl")) j.optBoolean("doorFl") else prev.doorFlOpen,
+                    doorFrOpen = if (j.has("doorFr")) j.optBoolean("doorFr") else prev.doorFrOpen,
+                    doorRlOpen = if (j.has("doorRl")) j.optBoolean("doorRl") else prev.doorRlOpen,
+                    doorRrOpen = if (j.has("doorRr")) j.optBoolean("doorRr") else prev.doorRrOpen,
+                    trunkOpen = if (j.has("trunkOpen")) j.optBoolean("trunkOpen") else prev.trunkOpen
+                )
+                cur.copy(
+                    received = view,
+                    lastSyncTimeMs = nowMs
+                )
+            }
         }
     }
 
