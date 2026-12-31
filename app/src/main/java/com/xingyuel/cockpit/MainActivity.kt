@@ -127,6 +127,7 @@ import com.xingyuel.cockpit.cluster.ProjectionExitOverlay
 import com.xingyuel.cockpit.overlay.FloatingBallActions
 import com.xingyuel.cockpit.overlay.FloatingBallService
 import com.xingyuel.cockpit.sound.CustomSoundManager
+import com.xingyuel.cockpit.sound.SoundAudioChannel
 import com.xingyuel.cockpit.sound.SoundEvent
 import com.xingyuel.cockpit.telemetry.TelemetryChartScreen
 import com.xingyuel.cockpit.telemetry.TelemetryHistoryStore
