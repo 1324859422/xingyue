@@ -29,6 +29,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -692,17 +693,17 @@ private data class InteractiveSvcRow(
     val onAction: () -> Unit
 )
 
-private enum class CockpitTab(val title: String) {
-    HOME("首页看板"),
-    OVERVIEW("实时监控"),
-    CLUSTER("仪表投射"),
-    WALLPAPER("壁纸屏保"),
-    CONTROL("车控开关"),
-    SOUND("音效提示"),
-    AI_ASSISTANT("AI助手"),
-    PROFILE("爱车档案"),
-    ADB("ADB终端"),
-    TOOLS("系统设置")
+private enum class CockpitTab(val title: String, val icon: String) {
+    HOME("首页看板", "⌂"),
+    OVERVIEW("实时监控", "◎"),
+    CLUSTER("仪表投射", "▣"),
+    WALLPAPER("壁纸屏保", "◫"),
+    CONTROL("车控开关", "◈"),
+    SOUND("音效提示", "♪"),
+    AI_ASSISTANT("AI助手", "✦"),
+    PROFILE("爱车档案", "☰"),
+    ADB("ADB终端", ">_"),
+    TOOLS("系统设置", "⚙")
 }
 
 @Composable
@@ -1669,6 +1670,12 @@ private fun CockpitApp(
                         accelPercent = latestFast.accelPercent ?: full.accelPercent
                     )
                 }
+                val avmVhal = withContext(Dispatchers.IO) {
+                    runCatching { com.xingyuel.cockpit.automation.AdvancedVhalBridge.isAvm360Active(context) }.getOrNull()
+                }
+                if (avmVhal != null) {
+                    com.xingyuel.cockpit.ui.AvmSideDockController.setAvmWindowOpen(avmVhal)
+                }
             }
 
             // 换挡自动提示音（V15.68：启动/重连后先静默采样 3 次作为基准，彻底避免行驶中打开软件误报「已挂入D挡」）
@@ -2437,19 +2444,195 @@ private fun CockpitApp(
             }
 
             // 主体区：宽屏为左侧导航 + 右侧内容；竖屏/星越L分屏为全宽内容 + 底部胶囊导航
+            val isAvmExposedStrip by com.xingyuel.cockpit.ui.AvmSideDockController.isAvmWindowOpen.collectAsState()
             Row(modifier = Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (!isCompactLayout) {
+                if (isAvmExposedStrip) {
+                    val railCorner = v8Palette.cardCornerDp.coerceIn(12, 22).dp
+                    val itemCorner = (v8Palette.cardCornerDp - 4).coerceIn(8, 14).dp
+                    val steerRaw = snapshot.steeringAngleRaw ?: 0f
+                    val steerText = when {
+                        kotlin.math.abs(steerRaw) < 3f -> "回正 0°"
+                        steerRaw > 0f -> "左 ${kotlin.math.abs(steerRaw).toInt()}°"
+                        else -> "右 ${kotlin.math.abs(steerRaw).toInt()}°"
+                    }
+                    fun fmtTpms(v: Float?) = v?.let { String.format(Locale.US, "%.1f", it) } ?: "--"
+                    Column(
+                        modifier = Modifier
+                            .width(96.dp)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(railCorner))
+                            .background(ui.bgPanel)
+                            .border(v8Palette.borderWidthDp.dp, ui.border, RoundedCornerShape(railCorner))
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 6.dp, vertical = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        // 时间 + 360 标识
+                        Text(clock, color = ui.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(ui.accentSoft)
+                                .border(1.dp, ui.accent.copy(alpha = 0.55f), RoundedCornerShape(999.dp))
+                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Text("360° 车况", color = ui.accent, fontSize = 9.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+
+                        // 挡位 + 车速 + 转向角
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(itemCorner))
+                                .background(ui.bgCard)
+                                .border(1.dp, ui.border, RoundedCornerShape(itemCorner))
+                                .padding(vertical = 7.dp, horizontal = 4.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                snapshot.gear,
+                                color = if (snapshot.gear == "R") Color(0xFFEF4444) else if (snapshot.gear == "D") Color(0xFF22C55E) else ui.accent,
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1
+                            )
+                            Text("${snapshot.speedKmh ?: 0} km/h", color = ui.textPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                            Text(steerText, color = ui.textSecondary, fontSize = 9.5.sp, maxLines = 1)
+                        }
+
+                        // 四轮胎压紧凑 2x2
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(itemCorner))
+                                .background(ui.bgCard)
+                                .border(1.dp, ui.border, RoundedCornerShape(itemCorner))
+                                .padding(vertical = 6.dp, horizontal = 4.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Text("胎压 Bar", color = ui.textSecondary, fontSize = 8.5.sp, fontWeight = FontWeight.SemiBold)
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                                Text(fmtTpms(snapshot.tpmsFlBar), color = ui.textPrimary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                Text(fmtTpms(snapshot.tpmsFrBar), color = ui.textPrimary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            }
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                                Text(fmtTpms(snapshot.tpmsRlBar), color = ui.textPrimary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                Text(fmtTpms(snapshot.tpmsRrBar), color = ui.textPrimary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+
+                        // 油耗/油量简报
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(itemCorner))
+                                .background(ui.bgCard)
+                                .border(1.dp, ui.border, RoundedCornerShape(itemCorner))
+                                .padding(vertical = 5.dp, horizontal = 4.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text("油量 ${snapshot.fuelPercent.toInt()}%", color = ui.textPrimary, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                            Text(snapshot.rangeKm?.let { "${it}km" } ?: "--", color = ui.textSecondary, fontSize = 8.5.sp, maxLines = 1)
+                        }
+
+                        Spacer(modifier = Modifier.weight(1f, fill = false))
+
+                        // 窄条极简快捷按钮
+                        listOf(
+                            "⌂ 看板" to CockpitTab.HOME,
+                            "◎ 监控" to CockpitTab.OVERVIEW
+                        ).forEach { (lbl, targetTab) ->
+                            val isCur = activeTab == targetTab
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(if (isCur) ui.accent else ui.bgCard)
+                                    .border(1.dp, if (isCur) ui.accent else ui.border, RoundedCornerShape(999.dp))
+                                    .bubbleClickable { activeTab = targetTab }
+                                    .padding(vertical = 6.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(lbl, color = if (isCur) Color.White else ui.textPrimary, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Color(0xFFE11D48))
+                                .bubbleClickable {
+                                    com.xingyuel.cockpit.automation.AdvancedVhalBridge.setAvm360(context, false)
+                                }
+                                .padding(vertical = 7.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("退出360", color = Color.White, fontSize = 10.5.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+                        }
+                    }
+                } else {
+                var navCollapsed by remember { mutableStateOf(prefs.getBoolean("nav_collapsed", false)) }
+                val navWidth by animateDpAsState(
+                    targetValue = if (navCollapsed) 58.dp else 128.dp,
+                    animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
+                    label = "nav_rail_width"
+                )
+                val railCorner = v8Palette.cardCornerDp.coerceIn(12, 22).dp
+                val itemCorner = (v8Palette.cardCornerDp - 4).coerceIn(8, 14).dp
                 Column(
                     modifier = Modifier
-                        .width(114.dp)
+                        .width(navWidth)
                         .fillMaxHeight()
-                        .clip(RoundedCornerShape(16.dp))
+                        .clip(RoundedCornerShape(railCorner))
                         .background(ui.bgPanel)
-                        .border(1.dp, ui.border, RoundedCornerShape(16.dp))
+                        .border(v8Palette.borderWidthDp.dp, ui.border, RoundedCornerShape(railCorner))
                         .verticalScroll(rememberScrollState())
                         .padding(7.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
+                    // 顶部导航栏标题 + 一键收起/展开切换
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 3.dp, vertical = 2.dp),
+                        horizontalArrangement = if (navCollapsed) Arrangement.Center else Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (!navCollapsed) {
+                            Text(
+                                "驾驶菜单",
+                                color = ui.textSecondary,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(CircleShape)
+                                .background(ui.bgCard.copy(alpha = 0.8f))
+                                .border(1.dp, ui.border, CircleShape)
+                                .bubbleClickable {
+                                    navCollapsed = !navCollapsed
+                                    prefs.edit().putBoolean("nav_collapsed", navCollapsed).apply()
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                if (navCollapsed) "▶" else "◀",
+                                color = ui.textSecondary,
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
                     val navBounds = remember { mutableStateMapOf<Int, Rect>() }
                     var dragNavIdx by remember { mutableStateOf(-1) }
                     var hoverNavIdx by remember { mutableStateOf(-1) }
@@ -2480,12 +2663,13 @@ private fun CockpitApp(
                                     scaleX = navScale
                                     scaleY = navScale
                                 }
-                                .clip(RoundedCornerShape(11.dp))
+                                .clip(RoundedCornerShape(itemCorner))
                                 .background(if (selected) v8Palette.navActiveBg else Color.Transparent)
                                 .then(
                                     when {
-                                        isDragging -> Modifier.border(1.5.dp, v8Palette.accent, RoundedCornerShape(11.dp))
-                                        isHovered -> Modifier.border(1.5.dp, v8Palette.accent.copy(alpha = 0.7f), RoundedCornerShape(11.dp))
+                                        isDragging -> Modifier.border(1.5.dp, v8Palette.accent, RoundedCornerShape(itemCorner))
+                                        isHovered -> Modifier.border(1.5.dp, v8Palette.accent.copy(alpha = 0.7f), RoundedCornerShape(itemCorner))
+                                        selected -> Modifier.border(1.dp, v8Palette.accent.copy(alpha = 0.5f), RoundedCornerShape(itemCorner))
                                         else -> Modifier
                                     }
                                 )
@@ -2529,44 +2713,71 @@ private fun CockpitApp(
                                     } else Modifier
                                 )
                                 .bubbleClickable { activeTab = tab }
-                                .padding(horizontal = 10.dp, vertical = 9.dp)
+                                .padding(horizontal = if (navCollapsed) 4.dp else 9.dp, vertical = 9.dp),
+                            contentAlignment = if (navCollapsed) Alignment.Center else Alignment.CenterStart
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(7.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .width(3.dp)
-                                        .height(14.dp)
-                                        .clip(RoundedCornerShape(50))
-                                        .background(if (selected) ui.accent else Color.Transparent)
-                                )
+                            if (navCollapsed) {
                                 Text(
-                                    text = tab.title,
+                                    text = tab.icon,
                                     color = if (selected) v8Palette.navActiveText else ui.textPrimary,
-                                    fontSize = 13.sp,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold
                                 )
+                            } else {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(3.dp)
+                                            .height(14.dp)
+                                            .clip(RoundedCornerShape(50))
+                                            .background(if (selected) v8Palette.navActiveText else Color.Transparent)
+                                    )
+                                    Text(
+                                        text = tab.icon,
+                                        color = if (selected) v8Palette.navActiveText else ui.accent,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
+                                    )
+                                    Text(
+                                        text = tab.title,
+                                        color = if (selected) v8Palette.navActiveText else ui.textPrimary,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
                             }
                         }
                     }
-                    Text(if (layoutDragLocked) "布局已锁定（顶部可解锁）" else "长按菜单可拖动排序", color = ui.textSecondary.copy(alpha = 0.7f), fontSize = 9.sp, modifier = Modifier.padding(top = 2.dp, start = 6.dp))
+                    if (!navCollapsed) {
+                        Text(if (layoutDragLocked) "布局已锁定（顶部可解锁）" else "长按菜单可拖动排序", color = ui.textSecondary.copy(alpha = 0.7f), fontSize = 9.sp, modifier = Modifier.padding(top = 2.dp, start = 6.dp))
+                    }
                     val verStr = remember { runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrDefault("12.7.0") }
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(top = 4.dp)
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(itemCorner))
                             .background(ui.bgCard.copy(alpha = 0.7f))
-                            .border(1.dp, ui.border, RoundedCornerShape(10.dp))
+                            .border(1.dp, ui.border, RoundedCornerShape(itemCorner))
                             .bubbleClickable { triggerCheckUpdate() }
-                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                            .padding(horizontal = 6.dp, vertical = 6.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Text("2021款 · V$verStr", color = ui.textPrimary, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
-                        Text("点此检查更新", color = v8Palette.accent, fontSize = 8.5.sp, fontWeight = FontWeight.Medium)
+                        if (navCollapsed) {
+                            Text("↻", color = v8Palette.accent, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                            Text("V$verStr", color = ui.textSecondary, fontSize = 8.sp, maxLines = 1)
+                        } else {
+                            Text("2021款 · V$verStr", color = ui.textPrimary, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                            Text("点此检查更新", color = v8Palette.accent, fontSize = 8.5.sp, fontWeight = FontWeight.Medium)
+                        }
                     }
+                }
                 }
                 }
 
@@ -6083,20 +6294,21 @@ private fun ControlScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 val btnMod2 = if (isCompact) Modifier else Modifier.weight(1f)
+                var quickAvmOn by remember { mutableStateOf(com.xingyuel.cockpit.automation.AdvancedVhalBridge.isAvm360Active(context) == true) }
                 TactileIconButton(
-                    label = "360全景",
+                    label = if (quickAvmOn) "关闭360" else "360全景",
                     iconType = CarQuickIconType.CAMERA_360,
-                    active = false,
+                    active = quickAvmOn,
                     activeColor = Color(0xFF06B6D4),
                     bgInactive = ui.bgPanel,
                     borderInactive = ui.border,
                     textInactive = ui.textPrimary,
-                    isActionPulse = true,
                     modifier = btnMod2
                 ) {
                     floatingSeatTarget = null
-                    val ok = com.xingyuel.cockpit.automation.AdvancedVhalBridge.launchAvm360(context)
-                    hvacHint = if (ok) "已呼出原厂 360 全景影像" else "已发送 360 全景指令"
+                    val nextOn = com.xingyuel.cockpit.automation.AdvancedVhalBridge.toggleAvm360(context, quickAvmOn)
+                    quickAvmOn = nextOn
+                    hvacHint = if (nextOn) "已开启原厂 360 全景影像" else "已关闭 360 全景影像"
                     CockpitBannerBus.show(hvacHint)
                 }
                 TactileIconButton(
@@ -7375,14 +7587,6 @@ private fun ToolsScreen(
                     SmallToggle("恢复默认布局", false, ui, Modifier.weight(1f), onResetHomeLayout)
                 }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SmallToggle("预览360停泊侧栏", false, ui, Modifier.weight(1f)) {
-                        if (com.xingyuel.cockpit.ui.AvmSideDockController.isShowing()) {
-                            com.xingyuel.cockpit.ui.AvmSideDockController.dismiss(context)
-                        } else {
-                            com.xingyuel.cockpit.ui.AvmSideDockController.show(context)
-                            CockpitBannerBus.show("已预览 360° 停泊侧栏（实车开 360 时自动弹出）")
-                        }
-                    }
                     SmallToggle("清除保养提醒", false, ui, Modifier.weight(1f)) {
                         SafetyConfirmBus.ask(
                             title = "确认清除保养提醒？",
@@ -7395,35 +7599,40 @@ private fun ToolsScreen(
                 }
             }
 
-            // 分组 6：方向盘按键自定义
-            if (wheelTick >= 0) {
-                SettingsGroupCard(
-                    badge = "控",
-                    badgeColor = Color(0xFFFF375F),
-                    title = "方向盘按键自定义",
-                    subtitle = "实车抓码学习，自定义单击 / 双击 / 长按快捷动作",
-                    bgPanel = ui.bgPanel,
-                    border = ui.border,
-                    textPrimary = ui.textPrimary,
-                    textSecondary = ui.textSecondary
+            // 分组 6：方向盘方控与按键自定义（已与「智能联动」多通道抓码引擎合并）
+            SettingsGroupCard(
+                badge = "控",
+                badgeColor = Color(0xFFFF375F),
+                title = "方向盘方控与按键自定义",
+                subtitle = "已统一使用银河OS 四通道抓码引擎（支持自定义任意按键与 MODE 键）",
+                bgPanel = ui.bgPanel,
+                border = ui.border,
+                textPrimary = ui.textPrimary,
+                textSecondary = ui.textSecondary
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(ui.bgCard)
+                        .border(1.dp, ui.border, RoundedCornerShape(12.dp))
+                        .bubbleClickable { toolsSubTab = 1 }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    SteeringWheelSection(
-                        palette = palette,
-                        a11yEnabled = a11yEnabled,
-                        thirdPartyMediaEnabled = SteeringWheelKeyBridge.thirdPartyMediaControlEnabled,
-                        learningActive = SteeringWheelKeyBridge.learningActive,
-                        capturedKeyCode = SteeringWheelKeyBridge.lastCapturedKeyCode,
-                        capturedKeyName = SteeringWheelKeyBridge.lastCapturedKeyName,
-                        lastLog = SteeringWheelKeyBridge.lastTriggerLog,
-                        slots = SteeringWheelKeyBridge.slots,
-                        onOpenA11ySettings = { onOpenSystemIntent("a11y") },
-                        onToggleThirdPartyMedia = onToggleThirdPartyMedia,
-                        onStartLearning = onStartWheelLearning,
-                        onStopLearning = onStopWheelLearning,
-                        onBindCapturedCode = onBindWheelCode,
-                        onClearSlotCode = onClearWheelCode,
-                        onSelectSlotAction = onSelectWheelAction
-                    )
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("抓码学习、第三方切歌与自定义按键映射", color = ui.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text("点击直接前往「智能联动 → 方向盘方控与按键自定义」", color = ui.textSecondary, fontSize = 10.5.sp)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(ui.accent)
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Text("去配置 ↗", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
                 }
             }
         }
@@ -9890,9 +10099,9 @@ private fun BottomCompactNavBar(
         modifier = Modifier
             .fillMaxWidth()
             .height(48.dp)
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(999.dp))
             .background(bgPanel)
-            .border(1.dp, border, RoundedCornerShape(16.dp))
+            .border(1.dp, border, RoundedCornerShape(999.dp))
             .horizontalScroll(rememberScrollState())
             .padding(horizontal = 6.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -9903,14 +10112,14 @@ private fun BottomCompactNavBar(
             Box(
                 modifier = Modifier
                     .fillMaxHeight()
-                    .clip(RoundedCornerShape(11.dp))
+                    .clip(RoundedCornerShape(999.dp))
                     .background(if (selected) navActiveBg else Color.Transparent)
                     .bubbleClickable { onSelectTab(tab) }
-                    .padding(horizontal = 9.dp),
+                    .padding(horizontal = 10.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = tab.title,
+                    text = "${tab.icon} ${tab.title}",
                     color = if (selected) navActiveText else textPrimary,
                     fontSize = 11.5.sp,
                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
@@ -9922,7 +10131,7 @@ private fun BottomCompactNavBar(
         Box(
             modifier = Modifier
                 .fillMaxHeight()
-                .clip(RoundedCornerShape(11.dp))
+                .clip(RoundedCornerShape(999.dp))
                 .background(accent.copy(alpha = 0.14f))
                 .bubbleClickable { onCheckUpdate() }
                 .padding(horizontal = 10.dp),

@@ -145,12 +145,26 @@ object AutoUpdater {
             val fallbackUrl = json.optString("fallbackApkUrl", "")
             val changelog = json.optString("changelog", "发现新版本，支持自动更新安装")
             val curCode = localVersionCode(context)
-            if (remoteCode > curCode && remoteName.isNotBlank() && apkUrl.isNotBlank()) {
+            val curName = localVersionName(context)
+            val hasNewer = remoteCode > curCode || (remoteCode >= curCode && compareVersionNames(remoteName, curName) > 0)
+            if (hasNewer && remoteName.isNotBlank() && apkUrl.isNotBlank()) {
                 RemoteUpdateInfo(remoteCode, remoteName, apkUrl, changelog, fallbackUrl)
             } else {
                 null
             }
         }
+    }
+
+    private fun compareVersionNames(a: String, b: String): Int {
+        val pa = a.trim().removePrefix("V").removePrefix("v").split('.').mapNotNull { it.toIntOrNull() }
+        val pb = b.trim().removePrefix("V").removePrefix("v").split('.').mapNotNull { it.toIntOrNull() }
+        val n = maxOf(pa.size, pb.size)
+        for (i in 0 until n) {
+            val va = pa.getOrElse(i) { 0 }
+            val vb = pb.getOrElse(i) { 0 }
+            if (va != vb) return va.compareTo(vb)
+        }
+        return 0
     }
 
     @Volatile

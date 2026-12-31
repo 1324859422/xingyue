@@ -511,38 +511,31 @@ fun DualSeatModelingSection(
             }
         }
 
-        // 副驾右侧：迎宾1/迎宾2 组合胶囊（迎宾开启时外圈发绿提醒） + ⚙ 设置（弹出二级录制窗口）
+        // 副驾右侧：统一克制的「迎宾1 / 迎宾2」分段胶囊（去掉刺眼荧光绿外框与多余圆点，兼容全部 8 套主题） + ⚙ 设置
+        val onAccentText = if (accent.luminance() > 0.56f) Color(0xFF0F172A) else Color.White
         val passHeaderRight: @Composable () -> Unit = {
-            Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
-                val groupBg = if (welcomeEnabled) Color(0xFF16A34A).copy(alpha = 0.18f) else capsuleSurface
-                val groupBorder = if (welcomeEnabled) Color(0xFF22C55E) else capsuleBorderCol
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Row(
                     modifier = Modifier
-                        .height(26.dp)
-                        .then(
-                            if (welcomeEnabled) {
-                                Modifier.shadow(
-                                    elevation = 6.dp,
-                                    shape = RoundedCornerShape(999.dp),
-                                    ambientColor = Color(0xFF22C55E),
-                                    spotColor = Color(0xFF22C55E)
-                                )
-                            } else Modifier
-                        )
+                        .height(27.dp)
                         .clip(RoundedCornerShape(999.dp))
-                        .background(groupBg)
-                        .border(if (welcomeEnabled) 1.5.dp else 1.dp, groupBorder, RoundedCornerShape(999.dp))
-                        .padding(2.dp),
+                        .background(capsuleSurface)
+                        .border(
+                            width = 1.dp,
+                            color = if (welcomeEnabled) accent.copy(alpha = 0.52f) else capsuleBorderCol,
+                            shape = RoundedCornerShape(999.dp)
+                        )
+                        .padding(horizontal = 3.dp, vertical = 2.dp),
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (welcomeEnabled) {
                         Box(
                             modifier = Modifier
-                                .padding(start = 5.dp, end = 2.dp)
-                                .size(6.dp)
+                                .padding(start = 5.dp, end = 3.dp)
+                                .size(5.dp)
                                 .clip(CircleShape)
-                                .background(Color(0xFF22C55E))
+                                .background(Color(0xFF34A874))
                         )
                     }
                     passSlots.forEach { slot ->
@@ -552,18 +545,18 @@ fun DualSeatModelingSection(
                                 .fillMaxHeight()
                                 .clip(RoundedCornerShape(999.dp))
                                 .background(if (selected) accent else Color.Transparent)
-                                .clickable {
+                                .bubbleClickable {
                                     SeatMotorController.selectSlot(context, slot.index)
                                     SeatMotorController.recallPassengerSlot(context, slot.index)
                                 }
-                                .padding(horizontal = 8.dp),
+                                .padding(horizontal = 9.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                if (slot.saved && !selected) "${slot.label}·" else slot.label,
-                                color = if (selected) Color.White else capsuleTextCol,
-                                fontSize = 9.5.sp,
-                                fontWeight = FontWeight.ExtraBold,
+                                slot.label,
+                                color = if (selected) onAccentText else capsuleTextCol,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
                                 maxLines = 1,
                                 softWrap = false
                             )
@@ -572,19 +565,19 @@ fun DualSeatModelingSection(
                 }
                 Box(
                     modifier = Modifier
-                        .height(26.dp)
+                        .height(27.dp)
                         .clip(RoundedCornerShape(999.dp))
-                        .background(if (isRecording) accent.copy(alpha = 0.22f) else capsuleSurface)
-                        .border(1.dp, if (isRecording) accent else capsuleBorderCol, RoundedCornerShape(999.dp))
-                        .clickable { showRecorderDialog = true }
-                        .padding(horizontal = 8.dp),
+                        .background(if (isRecording) accent.copy(alpha = 0.18f) else capsuleSurface)
+                        .border(1.dp, if (isRecording) accent.copy(alpha = 0.65f) else capsuleBorderCol, RoundedCornerShape(999.dp))
+                        .bubbleClickable { showRecorderDialog = true }
+                        .padding(horizontal = 9.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         "⚙ 设置",
                         color = if (isRecording) accent else capsuleTextCol,
-                        fontSize = 9.5.sp,
-                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         softWrap = false
                     )

@@ -397,20 +397,38 @@ object AdvancedVhalBridge {
     fun setAvm360(context: Context, on: Boolean): Boolean {
         ensureInit(context)
         val v = if (on) 1 else 0
-        return setFunctionValue(FUNC_AVM_360, v, 0) || setFunctionValue(FUNC_AVM_360, v, ZONE_GLOBAL)
+        val ok0 = setFunctionValue(FUNC_AVM_360, v, 0)
+        val okGlobal = setFunctionValue(FUNC_AVM_360, v, ZONE_GLOBAL)
+        com.xingyuel.cockpit.ui.AvmSideDockController.setAvmWindowOpen(on)
+        if (!on) {
+            SteeringAngle360Controller.resetState()
+        }
+        return ok0 || okGlobal
     }
 
     fun launchAvm360(context: Context): Boolean {
-        val launched = runCatching {
+        com.xingyuel.cockpit.ui.AvmSideDockController.setAvmWindowOpen(true)
+        val vhalOk = setAvm360(context, true)
+        if (vhalOk) return true
+        return runCatching {
             val intent = Intent().apply {
                 component = ComponentName("com.ecarx.parking", "com.ecarx.parking.MainAvmActivity")
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
             }
             context.startActivity(intent)
             true
         }.getOrDefault(false)
-        if (launched) return true
-        return setAvm360(context, true)
+    }
+
+    fun toggleAvm360(context: Context, fallbackCurrentlyOn: Boolean = false): Boolean {
+        val activeNow = isAvm360Active(context) ?: fallbackCurrentlyOn
+        return if (activeNow) {
+            setAvm360(context, false)
+            false
+        } else {
+            launchAvm360(context)
+            true
+        }
     }
 
     fun setDayNightMode(context: Context, night: Boolean): Boolean {

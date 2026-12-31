@@ -186,12 +186,12 @@ fun UiStylePickerOverlay(
                             Column(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .clip(RoundedCornerShape(16.dp))
+                                    .clip(RoundedCornerShape(previewPal.cardCornerDp.coerceIn(10, 22).dp))
                                     .background(palette.modalItemBg)
                                     .border(
-                                        width = if (selected) 2.5.dp else 1.2.dp,
+                                        width = if (selected) 2.2.dp else previewPal.borderWidthDp.dp,
                                         color = if (selected) previewPal.accent else palette.border,
-                                        shape = RoundedCornerShape(16.dp)
+                                        shape = RoundedCornerShape(previewPal.cardCornerDp.coerceIn(10, 22).dp)
                                     )
                                     .bubbleClickable {
                                         onSelectStyle(style)
@@ -204,9 +204,9 @@ fun UiStylePickerOverlay(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(64.dp)
-                                        .clip(RoundedCornerShape(11.dp))
+                                        .clip(RoundedCornerShape((previewPal.cardCornerDp - 4).coerceIn(6, 18).dp))
                                         .background(previewPal.mediaCardBrush)
-                                        .border(1.dp, previewPal.border, RoundedCornerShape(11.dp))
+                                        .border(1.dp, previewPal.border, RoundedCornerShape((previewPal.cardCornerDp - 4).coerceIn(6, 18).dp))
                                         .padding(8.dp)
                                 ) {
                                     Row(

@@ -20,6 +20,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -98,12 +99,12 @@ fun CarPhoneLinkOverlay(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.56f))
-            .clickable { onDismiss() },
+            .noRippleClickable { onDismiss() },
         contentAlignment = Alignment.Center
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth(0.92f)
+                .fillMaxWidth(if (isCompact) 0.95f else 0.92f)
                 .widthIn(max = 980.dp)
                 .fillMaxHeight(0.88f)
                 .clip(RoundedCornerShape(22.dp))
@@ -113,55 +114,87 @@ fun CarPhoneLinkOverlay(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // 顶部标题栏 + 总开关 + 关闭按钮
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            val dotColor = when {
+                !st.enabled -> textSecondary
+                st.isAnyConnected -> green
+                else -> orange
+            }
+            val badgeTxt = when {
+                !st.enabled -> "已关闭"
+                st.wifiConnecting || st.btConnecting -> "握手中..."
+                st.activeChannelLabel != null -> "已连接 · ${st.activeChannelLabel}"
+                else -> "待连接"
+            }
+
+            if (isCompact) {
+                // 竖屏两行顶栏：彻底解决「通道已开启」右侧裁切问题
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    val dotColor = when {
-                        !st.enabled -> textSecondary
-                        st.isAnyConnected -> green
-                        else -> orange
-                    }
-                    Box(modifier = Modifier.size(9.dp).clip(CircleShape).background(dotColor))
-                    Text(
-                        "手机 ⇄ 车机通道",
-                        color = textPrimary,
-                        fontSize = 15.5.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                    val badgeTxt = when {
-                        !st.enabled -> "已关闭"
-                        st.activeChannelLabel != null -> "已连接 · ${st.activeChannelLabel}"
-                        else -> "待连接"
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(modifier = Modifier.size(9.dp).clip(CircleShape).background(dotColor))
+                        Text(
+                            "手机 ⇄ 车机通道",
+                            color = textPrimary,
+                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
-                            .background(if (st.isAnyConnected) greenSoft else bgCard)
-                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                            .background(bgCard)
+                            .border(1.dp, border, RoundedCornerShape(50))
+                            .bubbleClickable { onDismiss() }
+                            .padding(horizontal = 13.dp, vertical = 5.dp)
                     ) {
-                        Text(
-                            badgeTxt,
-                            color = if (st.isAnyConnected) green else if (st.enabled) orange else textSecondary,
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.Bold
-                        )
+                        Text("关闭", color = textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    // V15.70 身份选择胶囊移入顶栏：未选显示醒目红橙「选择身份」，选定后记忆为蓝色「车机端/手机端」
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(if (st.isAnyConnected) greenSoft else bgCard)
+                            .border(1.dp, if (st.isAnyConnected) green.copy(alpha = 0.5f) else border, RoundedCornerShape(50))
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (st.wifiConnecting || st.btConnecting) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(11.dp),
+                                strokeWidth = 1.6.dp,
+                                color = accent
+                            )
+                        }
+                        Text(
+                            badgeTxt,
+                            color = if (st.isAnyConnected) green else if (st.wifiConnecting || st.btConnecting) accent else if (st.enabled) orange else textSecondary,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                    Spacer(modifier = Modifier.weight(1f))
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
                             .background(if (rolePicked) accentSoft else Color(0xFFDC2626))
                             .border(1.dp, if (rolePicked) accent.copy(alpha = 0.65f) else Color(0xFFDC2626), RoundedCornerShape(50))
-                            .clickable { showRolePickerModal = true }
+                            .bubbleClickable { showRolePickerModal = true }
                             .padding(horizontal = 11.dp, vertical = 5.dp)
                     ) {
                         Text(
@@ -173,22 +206,6 @@ fun CarPhoneLinkOverlay(
                             color = if (rolePicked) accent else Color.White,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.ExtraBold,
-                            maxLines = 1
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(50))
-                            .background(if (st.enabled) green else bgCard)
-                            .border(1.dp, if (st.enabled) green else border, RoundedCornerShape(50))
-                            .clickable { CarPhoneLinkManager.setEnabled(context, !st.enabled) }
-                            .padding(horizontal = 14.dp, vertical = 5.dp)
-                    ) {
-                        Text(
-                            if (st.enabled) "通道已开启" else "打开通道",
-                            color = if (st.enabled) Color.White else textPrimary,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             softWrap = false
                         )
@@ -196,12 +213,115 @@ fun CarPhoneLinkOverlay(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
-                            .background(bgCard)
-                            .border(1.dp, border, RoundedCornerShape(50))
-                            .clickable { onDismiss() }
-                            .padding(horizontal = 12.dp, vertical = 5.dp)
+                            .background(if (st.enabled) green else bgCard)
+                            .border(1.dp, if (st.enabled) green else border, RoundedCornerShape(50))
+                            .bubbleClickable { CarPhoneLinkManager.setEnabled(context, !st.enabled) }
+                            .padding(horizontal = 13.dp, vertical = 5.dp)
                     ) {
-                        Text("关闭", color = textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            if (st.enabled) "通道已开启" else "打开通道",
+                            color = if (st.enabled) Color.White else textPrimary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            } else {
+                // 横屏单行舒展顶栏
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(modifier = Modifier.size(9.dp).clip(CircleShape).background(dotColor))
+                        Text(
+                            "手机 ⇄ 车机通道",
+                            color = textPrimary,
+                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(if (st.isAnyConnected) greenSoft else bgCard)
+                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (st.wifiConnecting || st.btConnecting) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(10.dp),
+                                    strokeWidth = 1.5.dp,
+                                    color = accent
+                                )
+                            }
+                            Text(
+                                badgeTxt,
+                                color = if (st.isAnyConnected) green else if (st.wifiConnecting || st.btConnecting) accent else if (st.enabled) orange else textSecondary,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(if (rolePicked) accentSoft else Color(0xFFDC2626))
+                                .border(1.dp, if (rolePicked) accent.copy(alpha = 0.65f) else Color(0xFFDC2626), RoundedCornerShape(50))
+                                .bubbleClickable { showRolePickerModal = true }
+                                .padding(horizontal = 11.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = when {
+                                    !rolePicked -> "选择身份 ▾"
+                                    st.role == LinkRole.CAR_SENDER -> "车机端 ▾"
+                                    else -> "手机端 ▾"
+                                },
+                                color = if (rolePicked) accent else Color.White,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(if (st.enabled) green else bgCard)
+                                .border(1.dp, if (st.enabled) green else border, RoundedCornerShape(50))
+                                .bubbleClickable { CarPhoneLinkManager.setEnabled(context, !st.enabled) }
+                                .padding(horizontal = 14.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                if (st.enabled) "通道已开启" else "打开通道",
+                                color = if (st.enabled) Color.White else textPrimary,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(bgCard)
+                                .border(1.dp, border, RoundedCornerShape(50))
+                                .bubbleClickable { onDismiss() }
+                                .padding(horizontal = 12.dp, vertical = 5.dp)
+                        ) {
+                            Text("关闭", color = textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                        }
                     }
                 }
             }
@@ -209,11 +329,64 @@ fun CarPhoneLinkOverlay(
             if (st.statusHint.isNotBlank()) {
                 Text(
                     st.statusHint,
-                    color = textSecondary,
+                    color = if (st.isAnyConnected) green else textSecondary,
                     fontSize = 11.sp,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
+            }
+
+            // 文件接收/发送成功可点击交互提示卡（显示文件名 + 保存位置 + 一键打开）
+            st.lastCompletedFile?.let { done ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(greenSoft)
+                        .border(1.dp, green.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            "✓ ${done.direction}成功 · ${done.fileName} (${done.sizeText})",
+                            color = textPrimary,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            "位置：binzxy / 传输文件 · ${done.channel} · ${done.time}",
+                            color = green,
+                            fontSize = 10.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(green)
+                                .bubbleClickable { CarPhoneLinkManager.openTransferredFile(context, done.filePath) }
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                        ) {
+                            Text("打开文件", color = Color.White, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(bgCard)
+                                .border(1.dp, border, RoundedCornerShape(999.dp))
+                                .bubbleClickable { CarPhoneLinkManager.clearLastCompletedFile() }
+                                .padding(horizontal = 9.dp, vertical = 5.dp)
+                        ) {
+                            Text("知道了", color = textSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                        }
+                    }
+                }
             }
 
             Column(
@@ -529,10 +702,10 @@ fun CarPhoneLinkOverlay(
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Box(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(10.dp))
+                                        .clip(RoundedCornerShape(999.dp))
                                         .background(if (st.btConnected) danger.copy(alpha = 0.16f) else accent)
-                                        .border(1.dp, if (st.btConnected) danger.copy(alpha = 0.6f) else accent, RoundedCornerShape(10.dp))
-                                        .clickable {
+                                        .border(1.dp, if (st.btConnected) danger.copy(alpha = 0.6f) else accent, RoundedCornerShape(999.dp))
+                                        .bubbleClickable(enabled = !st.btConnecting) {
                                             runCatching {
                                                 val missing = CarPhoneLinkManager.missingLinkPermissions(context)
                                                 if (!st.btConnected && !CarPhoneLinkManager.hasBluetoothConnectPermission(context) && missing.isNotEmpty()) {
@@ -549,12 +722,25 @@ fun CarPhoneLinkOverlay(
                                         }
                                         .padding(horizontal = 14.dp, vertical = 6.dp)
                                 ) {
-                                    Text(
-                                        if (st.btConnected) "断开蓝牙" else "连接选中设备",
-                                        color = if (st.btConnected) danger else Color.White,
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        if (st.btConnecting) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(12.dp),
+                                                strokeWidth = 1.6.dp,
+                                                color = Color.White
+                                            )
+                                        }
+                                        Text(
+                                            when {
+                                                st.btConnecting -> "正在握手..."
+                                                st.btConnected -> "断开蓝牙"
+                                                else -> "连接选中设备"
+                                            },
+                                            color = if (st.btConnected) danger else Color.White,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -607,9 +793,13 @@ fun CarPhoneLinkOverlay(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(8.dp))
+                                        .clip(RoundedCornerShape(10.dp))
                                         .background(bgCard)
-                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                        .border(1.dp, if (log.ok && log.filePath.isNotBlank()) border else Color.Transparent, RoundedCornerShape(10.dp))
+                                        .clickable(enabled = log.ok && log.filePath.isNotBlank()) {
+                                            CarPhoneLinkManager.openTransferredFile(context, log.filePath)
+                                        }
+                                        .padding(horizontal = 9.dp, vertical = 6.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -619,9 +809,14 @@ fun CarPhoneLinkOverlay(
                                         fontSize = 10.5.sp,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
+                                        modifier = Modifier.weight(1f).padding(end = 6.dp)
                                     )
-                                    Text(log.time, color = textSecondary, fontSize = 10.sp)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        if (log.ok && log.filePath.isNotBlank()) {
+                                            Text("打开 ↗", color = accent, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                        Text(log.time, color = textSecondary, fontSize = 9.5.sp)
+                                    }
                                 }
                             }
                         }

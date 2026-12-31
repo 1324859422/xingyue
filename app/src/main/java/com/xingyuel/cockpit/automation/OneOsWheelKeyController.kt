@@ -26,6 +26,14 @@ import kotlinx.coroutines.flow.asStateFlow
  * - 通道 3：车机方控广播嗅探器（ACTION_MEDIA_BUTTON + 常见吉利/ECARX 方控广播）
  * - 通道 4：OneOS 服务兼容绑定（仅当车机装有 com.geely.service.oneosapi 时静默连接，2021 款银河 OS 不再报红）
  */
+data class CustomWheelKeyBinding(
+    val keyCode: Int,
+    val label: String,
+    val singleAction: ModeKeyAction = ModeKeyAction.NONE,
+    val doubleAction: ModeKeyAction = ModeKeyAction.NONE,
+    val longAction: ModeKeyAction = ModeKeyAction.NONE
+)
+
 object OneOsWheelKeyController {
     const val KEY_PLAY_PAUSE = 200085
     const val KEY_NEXT = 200087
@@ -33,6 +41,8 @@ object OneOsWheelKeyController {
     const val KEY_MODE = 200110
     const val KEY_WECHAT = 200400
 
+    private const val PREF_CUSTOM = "xyl_oneos_wheel_custom"
+    private const val KEY_BINDINGS_JSON = "bindings_json"
     private const val PKG_ONEOS = "com.geely.service.oneosapi"
     private const val CLS_ONEOS = "com.geely.service.oneosapi.OneOSApiService"
 
@@ -71,6 +81,13 @@ object OneOsWheelKeyController {
 
     private val _recentCapturedKeys = MutableStateFlow<List<String>>(emptyList())
     val recentCapturedKeys: StateFlow<List<String>> = _recentCapturedKeys.asStateFlow()
+
+    private val _recentCapturedCodes = MutableStateFlow<List<Pair<Int, String>>>(emptyList())
+    val recentCapturedCodes: StateFlow<List<Pair<Int, String>>> = _recentCapturedCodes.asStateFlow()
+
+    private val _customBindings = MutableStateFlow<List<CustomWheelKeyBinding>>(emptyList())
+    val customBindings: StateFlow<List<CustomWheelKeyBinding>> = _customBindings.asStateFlow()
+    private var bindingsLoaded = false
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var appContext: Context? = null
@@ -121,8 +138,73 @@ object OneOsWheelKeyController {
         }
     }
 
+    fun ensureBindingsLoaded(context: Context) {
+        if (bindingsLoaded) return
+        bindingsLoaded = true
+        val raw = context.applicationContext.getSharedPreferences(PREF_CUSTOM, Context.MODE_PRIVATE)
+            .getString(KEY_BINDINGS_JSON, "[]") ?: "[]"
+        val list = mutableListOf<CustomWheelKeyBinding>()
+        runCatching {
+            val arr = org.json.JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                list.add(
+                    CustomWheelKeyBinding(
+                        keyCode = o.optInt("keyCode", 0),
+                        label = o.optString("label", "按键 ${o.optInt("keyCode", 0)}"),
+                        singleAction = runCatching { ModeKeyAction.valueOf(o.optString("single", "NONE")) }.getOrDefault(ModeKeyAction.NONE),
+                        doubleAction = runCatching { ModeKeyAction.valueOf(o.optString("double", "NONE")) }.getOrDefault(ModeKeyAction.NONE),
+                        longAction = runCatching { ModeKeyAction.valueOf(o.optString("long", "NONE")) }.getOrDefault(ModeKeyAction.NONE)
+                    )
+                )
+            }
+        }
+        _customBindings.value = list
+    }
+
+    private fun saveCustomBindings(context: Context, list: List<CustomWheelKeyBinding>) {
+        _customBindings.value = list
+        val arr = org.json.JSONArray()
+        list.forEach { b ->
+            arr.put(
+                org.json.JSONObject()
+                    .put("keyCode", b.keyCode)
+                    .put("label", b.label)
+                    .put("single", b.singleAction.name)
+                    .put("double", b.doubleAction.name)
+                    .put("long", b.longAction.name)
+            )
+        }
+        context.applicationContext.getSharedPreferences(PREF_CUSTOM, Context.MODE_PRIVATE)
+            .edit().putString(KEY_BINDINGS_JSON, arr.toString()).apply()
+    }
+
+    fun addOrUpdateBinding(context: Context, binding: CustomWheelKeyBinding) {
+        ensureBindingsLoaded(context)
+        val next = _customBindings.value.filterNot { it.keyCode == binding.keyCode } + binding
+        saveCustomBindings(context, next)
+    }
+
+    fun removeBinding(context: Context, keyCode: Int) {
+        ensureBindingsLoaded(context)
+        saveCustomBindings(context, _customBindings.value.filterNot { it.keyCode == keyCode })
+    }
+
+    private fun friendlyKeyLabel(keyCode: Int): String = when (keyCode) {
+        KEY_MODE -> "MODE 键 (200110)"
+        KEY_WECHAT -> "微信/方控键 (200400)"
+        KEY_NEXT, KeyEvent.KEYCODE_MEDIA_NEXT -> "下一首 ($keyCode)"
+        KEY_PREVIOUS, KeyEvent.KEYCODE_MEDIA_PREVIOUS -> "上一首 ($keyCode)"
+        KEY_PLAY_PAUSE, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> "播放/暂停 ($keyCode)"
+        else -> {
+            val n = KeyEvent.keyCodeToString(keyCode).removePrefix("KEYCODE_")
+            "按键 $keyCode ($n)"
+        }
+    }
+
     fun clearCapturedKeys() {
         _recentCapturedKeys.value = emptyList()
+        _recentCapturedCodes.value = emptyList()
     }
 
     private fun recordKeyCapture(source: String, keyCode: Int, action: Int) {
@@ -132,6 +214,9 @@ object OneOsWheelKeyController {
         _lastEventText.value = entry
         val cur = _recentCapturedKeys.value
         _recentCapturedKeys.value = (listOf(entry) + cur).take(8)
+        val lbl = friendlyKeyLabel(keyCode)
+        val codes = _recentCapturedCodes.value.filterNot { it.first == keyCode }
+        _recentCapturedCodes.value = (listOf(keyCode to lbl) + codes).take(6)
     }
 
     /**
@@ -146,6 +231,11 @@ object OneOsWheelKeyController {
             recordKeyCapture("直捕", keyCode, action)
         }
         if (!cfg.oneOsWheelEnabled && !cfg.modeKeyCustomEnabled) return false
+
+        // 自定义按键绑定优先匹配
+        if (handleCustomBindingEvent(keyCode, action)) {
+            return true
+        }
 
         // 识别标准媒体键 & 吉利常见方控键
         val isMediaNext = keyCode == KeyEvent.KEYCODE_MEDIA_NEXT || keyCode == KEY_NEXT
@@ -174,12 +264,79 @@ object OneOsWheelKeyController {
         return false
     }
 
+    private var customDownKeyCode: Int = -1
+    private var customLongFired: Boolean = false
+    private var customClickCount: Int = 0
+    private var customClickKeyCode: Int = -1
+    private val customLongRunnable = Runnable {
+        val binding = _customBindings.value.firstOrNull { it.keyCode == customDownKeyCode } ?: return@Runnable
+        if (binding.longAction != ModeKeyAction.NONE) {
+            customLongFired = true
+            customClickCount = 0
+            _lastEventText.value = "${binding.label} 长按 → ${binding.longAction.label}"
+            actionCallback?.invoke(binding.longAction)
+        }
+    }
+    private val customFlushRunnable = Runnable {
+        val count = customClickCount
+        val kc = customClickKeyCode
+        customClickCount = 0
+        customClickKeyCode = -1
+        val binding = _customBindings.value.firstOrNull { it.keyCode == kc } ?: return@Runnable
+        val act = if (count >= 2 && binding.doubleAction != ModeKeyAction.NONE) {
+            binding.doubleAction
+        } else {
+            binding.singleAction
+        }
+        if (act != ModeKeyAction.NONE) {
+            _lastEventText.value = "${binding.label} ${if (count >= 2) "双击" else "单击"} → ${act.label}"
+            actionCallback?.invoke(act)
+        }
+    }
+
+    private fun handleCustomBindingEvent(keyCode: Int, action: Int): Boolean {
+        val binding = _customBindings.value.firstOrNull { it.keyCode == keyCode } ?: return false
+        val hasAny = binding.singleAction != ModeKeyAction.NONE ||
+            binding.doubleAction != ModeKeyAction.NONE ||
+            binding.longAction != ModeKeyAction.NONE
+        if (!hasAny) return false
+        when (action) {
+            KeyEvent.ACTION_DOWN -> {
+                if (customDownKeyCode != keyCode) {
+                    customDownKeyCode = keyCode
+                    customLongFired = false
+                    mainHandler.removeCallbacks(customLongRunnable)
+                    mainHandler.postDelayed(customLongRunnable, longPressThresholdMs)
+                }
+            }
+            KeyEvent.ACTION_UP -> {
+                mainHandler.removeCallbacks(customLongRunnable)
+                customDownKeyCode = -1
+                if (!customLongFired) {
+                    if (customClickKeyCode != keyCode) {
+                        customClickCount = 0
+                        customClickKeyCode = keyCode
+                    }
+                    customClickCount++
+                    mainHandler.removeCallbacks(customFlushRunnable)
+                    if (binding.doubleAction == ModeKeyAction.NONE) {
+                        customFlushRunnable.run()
+                    } else {
+                        mainHandler.postDelayed(customFlushRunnable, multiClickWindowMs)
+                    }
+                }
+            }
+        }
+        return true
+    }
+
     fun start(
         context: Context,
         onModeAction: (ModeKeyAction) -> Unit,
         onMediaKey: (Int) -> Unit
     ) {
         appContext = context.applicationContext
+        ensureBindingsLoaded(appContext!!)
         actionCallback = onModeAction
         mediaKeyCallback = onMediaKey
 
@@ -513,6 +670,9 @@ object OneOsWheelKeyController {
         val cfg = AutomationPrefs.current()
         if (_captureMode.value && action == KeyEvent.ACTION_DOWN) {
             recordKeyCapture("方控", keyCode, action)
+        }
+        if (handleCustomBindingEvent(keyCode, action)) {
+            return
         }
         if (keyCode == KEY_MODE && cfg.modeKeyCustomEnabled) {
             when (action) {

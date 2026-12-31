@@ -154,6 +154,11 @@ fun LiveMonitorScreen(
             val rpm = snapshot.rpm ?: 0
             val accel = (snapshot.accelPercent ?: 0f).coerceIn(0f, 100f)
             val brake = (snapshot.brakePercent ?: 0f).coerceIn(0f, 100f)
+            val isDarkSurface = (bgPanel.red * 0.299f + bgPanel.green * 0.587f + bgPanel.blue * 0.114f) < 0.48f
+            val speedTextColor = if (isDarkSurface) Color(0xFF60A5FA) else Color(0xFF1D4ED8)
+            val rpmTextColor = if (isDarkSurface) Color(0xFFA5B4FC) else Color(0xFF4F46E5)
+            val accelColor = if (isDarkSurface) Color(0xFF34D399) else Color(0xFF059669)
+            val brakeColor = if (isDarkSurface) Color(0xFFF87171) else Color(0xFFDC2626)
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Column(
                     modifier = Modifier
@@ -169,7 +174,7 @@ fun LiveMonitorScreen(
                         Text("建模 ↗", color = accent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                     }
                     Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("$spd", color = Color(0xFF1D4ED8), fontSize = 28.sp, fontWeight = FontWeight.ExtraBold)
+                        Text("$spd", color = speedTextColor, fontSize = 28.sp, fontWeight = FontWeight.ExtraBold)
                         Text("km/h", color = textSecondary, fontSize = 11.sp, modifier = Modifier.padding(bottom = 4.dp))
                     }
                     DynamicMetricBar((spd / 160f).coerceIn(0f, 1f), Color(0xFF3B82F6), Color(0xFF06B6D4), bgCard, segments = 16, heightDp = 10, barStyle = barStyle, fxStyle = fxStyle)
@@ -189,7 +194,7 @@ fun LiveMonitorScreen(
                         Text("曲线 ↗", color = accent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                     }
                     Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("$rpm", color = Color(0xFF6366F1), fontSize = 28.sp, fontWeight = FontWeight.ExtraBold)
+                        Text("$rpm", color = rpmTextColor, fontSize = 28.sp, fontWeight = FontWeight.ExtraBold)
                         Text("RPM", color = textSecondary, fontSize = 11.sp, modifier = Modifier.padding(bottom = 4.dp))
                     }
                     DynamicMetricBar((rpm / 6000f).coerceIn(0f, 1f), Color(0xFF6366F1), Color(0xFFEC4899), bgCard, segments = 16, heightDp = 10, barStyle = barStyle, fxStyle = fxStyle)
@@ -208,10 +213,10 @@ fun LiveMonitorScreen(
             ) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(Color(0xFF059669)))
+                        Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(accelColor))
                         Text("油门开合", color = textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                     }
-                    Text("${accel.toInt()}%", color = Color(0xFF059669), fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                    Text("${accel.toInt()}%", color = accelColor, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
                 }
                 DynamicMetricBar(accel / 100f, Color(0xFF10B981), Color(0xFF059669), bgCard, segments = 24, heightDp = 11, barStyle = barStyle, fxStyle = fxStyle)
             }
@@ -228,10 +233,10 @@ fun LiveMonitorScreen(
             ) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(Color(0xFFDC2626)))
+                        Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(brakeColor))
                         Text("刹车深度", color = textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                     }
-                    Text("${brake.toInt()}%", color = Color(0xFFDC2626), fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                    Text("${brake.toInt()}%", color = brakeColor, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
                 }
                 DynamicMetricBar(brake / 100f, Color(0xFFF97316), Color(0xFFDC2626), bgCard, segments = 24, heightDp = 11, barStyle = barStyle, fxStyle = fxStyle)
             }
@@ -632,20 +637,34 @@ fun LiveMonitorScreen(
                     Text("核心驾驶动态", color = textPrimary, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
+                    val openBarStyleMenu: () -> Unit = {
+                        FloatingCapsuleBus.show(
+                            FloatingCapsuleMenu.DrivingBarStyleMenu(
+                                barStyle = barStyle,
+                                barLabels = barStyleLabels,
+                                onSelectBar = { idx ->
+                                    barStyle = idx
+                                    monitorUiPrefs.edit().putInt("bar_style", idx).apply()
+                                },
+                                fxStyle = fxStyle,
+                                fxLabels = fxLabels,
+                                onSelectFx = { idx ->
+                                    fxStyle = idx
+                                    monitorUiPrefs.edit().putInt("fx_style", idx).apply()
+                                }
+                            )
+                        )
+                    }
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
                             .background(accent.copy(alpha = 0.14f))
                             .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(50))
-                            .clickable {
-                                val next = (fxStyle + 1) % fxLabels.size
-                                fxStyle = next
-                                monitorUiPrefs.edit().putInt("fx_style", next).apply()
-                            }
+                            .bubbleClickable(onClick = openBarStyleMenu)
                             .padding(horizontal = 9.dp, vertical = 4.dp)
                     ) {
                         Text(
-                            fxLabels[fxStyle.coerceIn(0, fxLabels.lastIndex)],
+                            "${fxLabels[fxStyle.coerceIn(0, fxLabels.lastIndex)]} ▾",
                             color = accent,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Bold,
@@ -658,17 +677,13 @@ fun LiveMonitorScreen(
                             .clip(RoundedCornerShape(50))
                             .background(bgPanel)
                             .border(1.dp, border.copy(alpha = 0.7f), RoundedCornerShape(50))
-                            .clickable {
-                                val next = (barStyle + 1) % barStyleLabels.size
-                                barStyle = next
-                                monitorUiPrefs.edit().putInt("bar_style", next).apply()
-                            }
+                            .bubbleClickable(onClick = openBarStyleMenu)
                             .padding(horizontal = 10.dp, vertical = 4.dp)
                     ) {
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Box(modifier = Modifier.size(5.dp).clip(CircleShape).background(Color(0xFFEF4444)))
+                            Box(modifier = Modifier.size(5.dp).clip(CircleShape).background(accent))
                             Text(
-                                barStyleLabels[barStyle.coerceIn(0, barStyleLabels.lastIndex)],
+                                "${barStyleLabels[barStyle.coerceIn(0, barStyleLabels.lastIndex)]} ▾",
                                 color = textPrimary,
                                 fontSize = 10.5.sp,
                                 fontWeight = FontWeight.Bold,
@@ -838,6 +853,48 @@ fun LiveMonitorScreen(
     }
 }
 
+private fun applyBarFxColor(
+    baseColor: Color,
+    t: Float,
+    phase: Float,
+    fxStyle: Int,
+    isPeak: Boolean = false
+): Color = when (fxStyle) {
+    0 -> { // 赛博流光：扫光高亮
+        val d = kotlin.math.abs(t - phase)
+        if (d < 0.17f) lerpColor(baseColor, Color.White, (1f - d / 0.17f) * 0.45f) else baseColor
+    }
+    1 -> { // 能量波纹：连续波浪明暗
+        val wave = kotlin.math.sin((t * 6.283f) - (phase * 6.283f)).toFloat() * 0.5f + 0.5f
+        lerpColor(baseColor, Color.White, wave * 0.28f)
+    }
+    2 -> { // 竞速拖尾：峰值锁白
+        if (isPeak) Color.White else baseColor
+    }
+    else -> { // 极简呼吸：柔和呼吸光感
+        val breath = kotlin.math.sin(phase * 6.283f).toFloat() * 0.5f + 0.5f
+        baseColor.copy(alpha = (0.72f + breath * 0.28f).coerceIn(0f, 1f))
+    }
+}
+
+private fun applyBarIdleBoost(
+    trackColor: Color,
+    activeStart: Color,
+    t: Float,
+    phase: Float,
+    fxStyle: Int
+): Color {
+    val boost = when (fxStyle) {
+        0 -> {
+            val d = kotlin.math.abs(t - phase)
+            if (d < 0.14f) (1f - d / 0.14f) * 0.20f else 0f
+        }
+        1 -> (kotlin.math.sin((t * 6.283f) - (phase * 6.283f)).toFloat() * 0.5f + 0.5f) * 0.13f
+        else -> 0f
+    }
+    return if (boost > 0f) lerpColor(trackColor, activeStart, boost) else trackColor
+}
+
 @Composable
 private fun DynamicMetricBar(
     fraction: Float,
@@ -850,7 +907,7 @@ private fun DynamicMetricBar(
     fxStyle: Int = 0
 ) {
     when (barStyle) {
-        1 -> MonitorProgressBar(fraction, activeStart, trackColor, heightDp = (heightDp - 3).coerceAtLeast(6))
+        1 -> SmoothFxBar(fraction, activeStart, activeEnd, trackColor, (heightDp - 2).coerceAtLeast(6), fxStyle)
         2 -> SlantedMechaBar(fraction, activeStart, activeEnd, trackColor, segments, heightDp, fxStyle)
         3 -> DualRowMatrixBar(fraction, activeStart, activeEnd, trackColor, segments, heightDp, fxStyle)
         4 -> SteppedEqBar(fraction, activeStart, activeEnd, trackColor, segments, heightDp, fxStyle)
@@ -860,7 +917,82 @@ private fun DynamicMetricBar(
 }
 
 /**
- * 样式2：斜切机甲能量条（超跑平行四边形分段 + 峰值锁定）
+ * 样式1：流线平滑条（支持全部 4 种动态效果 + 竞速拖尾峰值标尺）
+ */
+@Composable
+private fun SmoothFxBar(
+    fraction: Float,
+    activeStart: Color,
+    activeEnd: Color,
+    trackColor: Color,
+    heightDp: Int,
+    fxStyle: Int
+) {
+    val clamped = fraction.coerceIn(0f, 1f)
+    val animFraction by animateFloatAsState(
+        targetValue = clamped,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = Spring.DampingRatioNoBouncy),
+        label = "smooth_fx_bar"
+    )
+    var peakHold by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(clamped) {
+        if (clamped >= peakHold) peakHold = clamped else { kotlinx.coroutines.delay(450L); peakHold = clamped }
+    }
+    val animPeak by animateFloatAsState(peakHold, tween(550), label = "smooth_fx_peak")
+    val inf = rememberInfiniteTransition(label = "smooth_fx_inf")
+    val phase by inf.animateFloat(
+        0f, 1f,
+        infiniteRepeatable(tween(if (fxStyle == 2) 1200 else if (fxStyle == 3) 2600 else 1600, easing = LinearEasing), RepeatMode.Restart),
+        label = "smooth_fx_p"
+    )
+    Canvas(modifier = Modifier.fillMaxWidth().height(heightDp.dp)) {
+        val r = CornerRadius(size.height / 2f, size.height / 2f)
+        drawRoundRect(color = trackColor, size = size, cornerRadius = r)
+        val fillW = (size.width * animFraction).coerceAtLeast(0f)
+        if (fxStyle == 2 && animPeak > animFraction + 0.01f) {
+            val peakX = (size.width * animPeak).coerceIn(4f, size.width)
+            drawRoundRect(
+                color = activeEnd.copy(alpha = 0.25f),
+                topLeft = Offset(fillW, 0f),
+                size = Size((peakX - fillW).coerceAtLeast(2f), size.height),
+                cornerRadius = r
+            )
+            drawRoundRect(
+                color = activeEnd.copy(alpha = 0.9f),
+                topLeft = Offset((peakX - 3.dp.toPx()).coerceAtLeast(0f), 0f),
+                size = Size(3.dp.toPx(), size.height),
+                cornerRadius = r
+            )
+        }
+        if (fillW > 2f) {
+            val baseAlpha = if (fxStyle == 3) 0.72f + (kotlin.math.sin(phase * 6.283f).toFloat() * 0.5f + 0.5f) * 0.28f else 1f
+            drawRoundRect(
+                brush = Brush.horizontalGradient(listOf(activeStart.copy(alpha = baseAlpha), activeEnd.copy(alpha = baseAlpha)), 0f, fillW.coerceAtLeast(4f)),
+                size = Size(fillW, size.height),
+                cornerRadius = r
+            )
+            if (fxStyle == 0) {
+                val sweepX = (fillW * phase).coerceIn(0f, fillW)
+                drawRoundRect(
+                    color = Color.White.copy(alpha = 0.42f),
+                    topLeft = Offset((sweepX - 18.dp.toPx()).coerceAtLeast(0f), 0f),
+                    size = Size(18.dp.toPx().coerceAtMost(fillW), size.height),
+                    cornerRadius = r
+                )
+            } else if (fxStyle == 1) {
+                val waveAlpha = 0.16f + (kotlin.math.sin(phase * 6.283f).toFloat() * 0.5f + 0.5f) * 0.22f
+                drawRoundRect(
+                    color = Color.White.copy(alpha = waveAlpha),
+                    size = Size(fillW, size.height * 0.45f),
+                    cornerRadius = r
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 样式2：斜切机甲能量条（超跑平行四边形分段 + 全部4种动态效果）
  */
 @Composable
 private fun SlantedMechaBar(
@@ -880,11 +1012,15 @@ private fun SlantedMechaBar(
     )
     var peakHold by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(clamped) {
-        if (clamped >= peakHold) peakHold = clamped else { kotlinx.coroutines.delay(420L); peakHold = clamped }
+        if (clamped >= peakHold) peakHold = clamped else { kotlinx.coroutines.delay(450L); peakHold = clamped }
     }
-    val animPeak by animateFloatAsState(peakHold, tween(500), label = "mecha_peak")
+    val animPeak by animateFloatAsState(peakHold, tween(520), label = "mecha_peak")
     val inf = rememberInfiniteTransition(label = "mecha_fx")
-    val phase by inf.animateFloat(0f, 1f, infiniteRepeatable(tween(1500, easing = LinearEasing), RepeatMode.Restart), label = "mecha_p")
+    val phase by inf.animateFloat(
+        0f, 1f,
+        infiniteRepeatable(tween(if (fxStyle == 2) 1200 else if (fxStyle == 3) 2600 else 1500, easing = LinearEasing), RepeatMode.Restart),
+        label = "mecha_p"
+    )
 
     Canvas(modifier = Modifier.fillMaxWidth().height(heightDp.dp)) {
         val skew = size.height * 0.42f
@@ -910,20 +1046,19 @@ private fun SlantedMechaBar(
                 lineTo(x, size.height)
                 close()
             }
-            drawPath(path, color = trackColor)
+            drawPath(path, color = applyBarIdleBoost(trackColor, activeStart, t, phase, fxStyle))
             if (fillAlpha > 0f) {
-                val d = kotlin.math.abs(t - phase)
-                val col = if (fxStyle == 0 && d < 0.16f) lerpColor(segColor, Color.White, (1f - d / 0.16f) * 0.4f) else segColor
-                drawPath(path, color = col.copy(alpha = fillAlpha))
-            } else if (i == peakIdx && animPeak > 0.05f) {
-                drawPath(path, color = activeEnd.copy(alpha = 0.85f))
+                val col = applyBarFxColor(segColor, t, phase, fxStyle, isPeak = (i == peakIdx && animPeak > 0.04f))
+                drawPath(path, color = if (fxStyle == 3) col else col.copy(alpha = fillAlpha))
+            } else if (fxStyle == 2 && i == peakIdx && animPeak > 0.04f) {
+                drawPath(path, color = activeEnd.copy(alpha = 0.88f))
             }
         }
     }
 }
 
 /**
- * 样式3：双排蜂窝微粒 LED 矩阵
+ * 样式3：双排蜂窝微粒 LED 矩阵（支持全部4种动态效果 + 峰值拖尾）
  */
 @Composable
 private fun DualRowMatrixBar(
@@ -937,8 +1072,17 @@ private fun DualRowMatrixBar(
 ) {
     val clamped = fraction.coerceIn(0f, 1f)
     val animFraction by animateFloatAsState(clamped, spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = Spring.DampingRatioNoBouncy), label = "matrix_bar")
+    var peakHold by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(clamped) {
+        if (clamped >= peakHold) peakHold = clamped else { kotlinx.coroutines.delay(450L); peakHold = clamped }
+    }
+    val animPeak by animateFloatAsState(peakHold, tween(520), label = "matrix_peak")
     val inf = rememberInfiniteTransition(label = "matrix_fx")
-    val phase by inf.animateFloat(0f, 1f, infiniteRepeatable(tween(1800, easing = LinearEasing), RepeatMode.Restart), label = "matrix_p")
+    val phase by inf.animateFloat(
+        0f, 1f,
+        infiniteRepeatable(tween(if (fxStyle == 2) 1200 else if (fxStyle == 3) 2600 else 1700, easing = LinearEasing), RepeatMode.Restart),
+        label = "matrix_p"
+    )
 
     Canvas(modifier = Modifier.fillMaxWidth().height((heightDp + 2).dp)) {
         val cols = segments.coerceAtLeast(12)
@@ -946,6 +1090,7 @@ private fun DualRowMatrixBar(
         val cellW = ((size.width - gap * (cols - 1)) / cols).coerceAtLeast(2f)
         val cellH = ((size.height - gap) / 2f).coerceAtLeast(2f)
         val activeFloat = animFraction * cols
+        val peakIdx = (animPeak * cols).toInt().coerceIn(0, cols - 1)
         val r = CornerRadius(cellH * 0.45f, cellH * 0.45f)
 
         for (c in 0 until cols) {
@@ -960,10 +1105,12 @@ private fun DualRowMatrixBar(
                     c < activeFloat - offsetShift -> ((activeFloat - offsetShift - c)).coerceIn(0.2f, 1f)
                     else -> 0f
                 }
-                drawRoundRect(trackColor, Offset(x, y), Size(cellW, cellH), r)
+                drawRoundRect(applyBarIdleBoost(trackColor, activeStart, t, phase, fxStyle), Offset(x, y), Size(cellW, cellH), r)
                 if (alpha > 0f) {
-                    val pulse = if (fxStyle == 1) (kotlin.math.sin((t * 6.28f - phase * 6.28f)).toFloat() * 0.5f + 0.5f) * 0.25f else 0f
-                    drawRoundRect(lerpColor(baseCol, Color.White, pulse).copy(alpha = alpha), Offset(x, y), Size(cellW, cellH), r)
+                    val col = applyBarFxColor(baseCol, t, phase, fxStyle, isPeak = (c == peakIdx && animPeak > 0.04f))
+                    drawRoundRect(if (fxStyle == 3) col else col.copy(alpha = alpha), Offset(x, y), Size(cellW, cellH), r)
+                } else if (fxStyle == 2 && c == peakIdx && animPeak > 0.04f) {
+                    drawRoundRect(activeEnd.copy(alpha = 0.85f), Offset(x, y), Size(cellW, cellH), r)
                 }
             }
         }
@@ -971,7 +1118,7 @@ private fun DualRowMatrixBar(
 }
 
 /**
- * 样式4：F1 阶梯递增均衡条（从左到右逐渐升高，红线区更有冲击力）
+ * 样式4：F1 阶梯递增均衡条（支持全部4种动态效果 + 峰值拖尾）
  */
 @Composable
 private fun SteppedEqBar(
@@ -985,13 +1132,23 @@ private fun SteppedEqBar(
 ) {
     val clamped = fraction.coerceIn(0f, 1f)
     val animFraction by animateFloatAsState(clamped, spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = Spring.DampingRatioNoBouncy), label = "eq_bar")
+    var peakHold by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(clamped) {
+        if (clamped >= peakHold) peakHold = clamped else { kotlinx.coroutines.delay(450L); peakHold = clamped }
+    }
+    val animPeak by animateFloatAsState(peakHold, tween(520), label = "eq_peak")
     val inf = rememberInfiniteTransition(label = "eq_fx")
-    val phase by inf.animateFloat(0f, 1f, infiniteRepeatable(tween(1400, easing = LinearEasing), RepeatMode.Restart), label = "eq_p")
+    val phase by inf.animateFloat(
+        0f, 1f,
+        infiniteRepeatable(tween(if (fxStyle == 2) 1200 else if (fxStyle == 3) 2600 else 1400, easing = LinearEasing), RepeatMode.Restart),
+        label = "eq_p"
+    )
 
     Canvas(modifier = Modifier.fillMaxWidth().height((heightDp + 3).dp)) {
         val gap = 2.5.dp.toPx()
         val segW = ((size.width - gap * (segments - 1)) / segments).coerceAtLeast(2f)
         val activeFloat = animFraction * segments
+        val peakIdx = (animPeak * segments).toInt().coerceIn(0, segments - 1)
         val r = CornerRadius(2.dp.toPx(), 2.dp.toPx())
 
         for (i in 0 until segments) {
@@ -1005,18 +1162,19 @@ private fun SteppedEqBar(
                 i < activeFloat -> (activeFloat - i).coerceIn(0.25f, 1f)
                 else -> 0f
             }
-            drawRoundRect(trackColor, Offset(x, y), Size(segW, h), r)
+            drawRoundRect(applyBarIdleBoost(trackColor, activeStart, t, phase, fxStyle), Offset(x, y), Size(segW, h), r)
             if (alpha > 0f) {
-                val d = kotlin.math.abs(t - phase)
-                val col = if (fxStyle == 0 && d < 0.15f) lerpColor(segCol, Color.White, (1f - d / 0.15f) * 0.4f) else segCol
-                drawRoundRect(col.copy(alpha = alpha), Offset(x, y), Size(segW, h), r)
+                val col = applyBarFxColor(segCol, t, phase, fxStyle, isPeak = (i == peakIdx && animPeak > 0.04f))
+                drawRoundRect(if (fxStyle == 3) col else col.copy(alpha = alpha), Offset(x, y), Size(segW, h), r)
+            } else if (fxStyle == 2 && i == peakIdx && animPeak > 0.04f) {
+                drawRoundRect(activeEnd.copy(alpha = 0.88f), Offset(x, y), Size(segW, h), r)
             }
         }
     }
 }
 
 /**
- * 样式5：霓虹激光脉冲条（渐变核心光柱 + 发光尾点）
+ * 样式5：霓虹激光脉冲条（支持全部4种动态效果 + 峰值拖尾光柱）
  */
 @Composable
 private fun NeonPulseBar(
@@ -1029,8 +1187,17 @@ private fun NeonPulseBar(
 ) {
     val clamped = fraction.coerceIn(0f, 1f)
     val animFraction by animateFloatAsState(clamped, spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = Spring.DampingRatioNoBouncy), label = "neon_bar")
+    var peakHold by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(clamped) {
+        if (clamped >= peakHold) peakHold = clamped else { kotlinx.coroutines.delay(450L); peakHold = clamped }
+    }
+    val animPeak by animateFloatAsState(peakHold, tween(520), label = "neon_peak")
     val inf = rememberInfiniteTransition(label = "neon_fx")
-    val phase by inf.animateFloat(0f, 1f, infiniteRepeatable(tween(1600, easing = LinearEasing), RepeatMode.Restart), label = "neon_p")
+    val phase by inf.animateFloat(
+        0f, 1f,
+        infiniteRepeatable(tween(if (fxStyle == 2) 1200 else if (fxStyle == 3) 2600 else 1600, easing = LinearEasing), RepeatMode.Restart),
+        label = "neon_p"
+    )
 
     Canvas(modifier = Modifier.fillMaxWidth().height(heightDp.dp)) {
         val cy = size.height / 2f
@@ -1038,23 +1205,40 @@ private fun NeonPulseBar(
         val r = CornerRadius(barH / 2f, barH / 2f)
         drawRoundRect(trackColor, Offset(0f, cy - barH / 2f), Size(size.width, barH), r)
         val fillW = (size.width * animFraction).coerceAtLeast(0f)
-        if (fillW > 2f) {
+        if (fxStyle == 2 && animPeak > animFraction + 0.01f) {
+            val peakX = (size.width * animPeak).coerceIn(4f, size.width)
             drawRoundRect(
-                brush = Brush.horizontalGradient(listOf(activeStart, activeEnd), startX = 0f, endX = fillW.coerceAtLeast(4f)),
+                color = activeEnd.copy(alpha = 0.28f),
+                topLeft = Offset(fillW, cy - barH / 2f),
+                size = Size((peakX - fillW).coerceAtLeast(2f), barH),
+                cornerRadius = r
+            )
+            drawCircle(activeEnd.copy(alpha = 0.9f), radius = barH * 0.52f, center = Offset(peakX, cy))
+        }
+        if (fillW > 2f) {
+            val baseAlpha = if (fxStyle == 3) 0.72f + (kotlin.math.sin(phase * 6.283f).toFloat() * 0.5f + 0.5f) * 0.28f else 1f
+            drawRoundRect(
+                brush = Brush.horizontalGradient(listOf(activeStart.copy(alpha = baseAlpha), activeEnd.copy(alpha = baseAlpha)), startX = 0f, endX = fillW.coerceAtLeast(4f)),
                 topLeft = Offset(0f, cy - barH / 2f),
                 size = Size(fillW, barH),
                 cornerRadius = r
             )
-            // 核心高光细线
             drawRoundRect(
-                color = Color.White.copy(alpha = 0.48f),
+                color = Color.White.copy(alpha = 0.45f * baseAlpha),
                 topLeft = Offset(2f, cy - barH * 0.16f),
                 size = Size((fillW - 4f).coerceAtLeast(1f), barH * 0.32f),
                 cornerRadius = r
             )
-            // 发光脉冲光晕端点
-            val haloR = size.height * (0.55f + (if (fxStyle == 3) kotlin.math.sin(phase * 6.28f).toFloat() * 0.15f else 0.1f))
-            drawCircle(activeEnd.copy(alpha = 0.32f), radius = haloR, center = Offset(fillW, cy))
+            if (fxStyle == 0) {
+                val sweepX = (fillW * phase).coerceIn(0f, fillW)
+                drawCircle(Color.White.copy(alpha = 0.75f), radius = barH * 0.45f, center = Offset(sweepX, cy))
+            }
+            val haloR = size.height * (0.52f + when (fxStyle) {
+                1 -> (kotlin.math.sin(phase * 6.283f).toFloat() * 0.5f + 0.5f) * 0.22f
+                3 -> kotlin.math.sin(phase * 6.283f).toFloat() * 0.16f
+                else -> 0.10f
+            })
+            drawCircle(activeEnd.copy(alpha = 0.30f), radius = haloR, center = Offset(fillW, cy))
             drawCircle(Color.White, radius = (barH * 0.42f).coerceAtLeast(2.5f), center = Offset(fillW, cy))
         }
     }

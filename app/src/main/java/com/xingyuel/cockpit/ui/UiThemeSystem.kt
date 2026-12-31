@@ -149,50 +149,50 @@ enum class CockpitUiStyle(
     CARPLAY(
         id = "carplay",
         label = "经典 CarPlay",
-        subtitle = "苹果车机极简风",
-        swatchColors = listOf(Color(0xFFF4F6FA), Color(0xFF007AFF))
+        subtitle = "极简中性 · 18dp 均衡圆角",
+        swatchColors = listOf(Color(0xFFEEF1F5), Color(0xFF3B82F6))
     ),
     ICE_BLUE(
         id = "iceblue",
         label = "冰蓝轻盈",
-        subtitle = "通透科技 · 彩色数据卡",
-        swatchColors = listOf(Color(0xFFDBEAFE), Color(0xFF2563EB))
+        subtitle = "冷冽钢蓝 · 14dp 利落切角",
+        swatchColors = listOf(Color(0xFFDCE7F5), Color(0xFF4A78B5))
     ),
     AURORA(
         id = "aurora",
         label = "弥散流光",
-        subtitle = "毛玻璃浮窗 · 渐变光影",
-        swatchColors = listOf(Color(0xFFA3E635), Color(0xFFFB923C))
+        subtitle = "磨砂浮层 · 24dp 柔光玻璃",
+        swatchColors = listOf(Color(0xFF8EA870), Color(0xFFC48B5C))
     ),
     FOREST_MIST(
         id = "forest",
         label = "青岚森屿",
-        subtitle = "北欧静谧 · 松绿质感",
-        swatchColors = listOf(Color(0xFFA7F3D0), Color(0xFF0F766E))
+        subtitle = "北欧鼠尾草 · 20dp 静谧质感",
+        swatchColors = listOf(Color(0xFF9EC5B9), Color(0xFF2D6A62))
     ),
     SUNSET_ROSE(
         id = "sunset",
         label = "落日霞光",
-        subtitle = "暖金暮色 · 氛围座舱",
-        swatchColors = listOf(Color(0xFFFBCFE8), Color(0xFFE11D48))
+        subtitle = "低饱和暮粉 · 22dp 氛围座舱",
+        swatchColors = listOf(Color(0xFFDDB7B5), Color(0xFFB55D63))
     ),
     DARK_KNIGHT(
         id = "dark_knight",
         label = "黑武士战斗风",
-        subtitle = "碳纤暗黑 · 炽烈战机红",
-        swatchColors = listOf(Color(0xFF111318), Color(0xFFFF1E2D))
+        subtitle = "哑光碳纤 · 10dp 机甲硬朗",
+        swatchColors = listOf(Color(0xFF15171C), Color(0xFFC84349))
     ),
     DEEP_BLUE(
         id = "deep_blue",
         label = "深蓝科技",
-        subtitle = "星越L 座舱深海蓝 · 统一蓝调护眼",
-        swatchColors = listOf(Color(0xFF0A162E), Color(0xFF38BDF8))
+        subtitle = "午夜深海蓝 · 16dp 护眼座舱",
+        swatchColors = listOf(Color(0xFF0E1B30), Color(0xFF5FA8D3))
     ),
     KAWAII_CREAM(
         id = "kawaii",
         label = "软萌卡哇伊",
-        subtitle = "草莓奶昔 · 马卡龙棉花糖",
-        swatchColors = listOf(Color(0xFFFFE4EC), Color(0xFFFF6B9D))
+        subtitle = "丝绒干枯粉 · 26dp 奶油气泡",
+        swatchColors = listOf(Color(0xFFF3DCE5), Color(0xFFC97896))
     );
 
     companion object {
@@ -235,7 +235,9 @@ data class CockpitPalette(
     val modalItemBg: Color,
     val telemetryTileBrushes: List<Brush>,
     val telemetryTileLightText: Boolean,
-    val cardCornerDp: Int
+    val cardCornerDp: Int,
+    val borderWidthDp: Float = 1f,
+    val useMonoNums: Boolean = false
 )
 
 fun resolveCockpitPalette(style: CockpitUiStyle, dark: Boolean): CockpitPalette {
@@ -619,40 +621,40 @@ fun resolveCockpitPalette(style: CockpitUiStyle, dark: Boolean): CockpitPalette 
             } else {
                 CockpitPalette(
                     style = style, isDark = true,
-                    bgMain = Color(0xFF1A0F14),
-                    bgBrush = Brush.linearGradient(listOf(Color(0xFF180D12), Color(0xFF241219), Color(0xFF1E1310))),
-                    bgPanel = Color(0xE82A161E),
-                    bgCard = Color(0xFF3A1F2A),
-                    border = Color(0x36FB7185),
-                    textPrimary = Color(0xFFFFF1F2),
-                    textSecondary = Color(0xFFC99CA7),
-                    accent = Color(0xFFFB7185),
-                    accentSoft = Color(0x2EFB7185),
-                    green = Color(0xFF34D399),
-                    greenSoft = Color(0x2834D399),
-                    orange = Color(0xFFFB923C),
-                    orangeSoft = Color(0x28FB923C),
-                    danger = Color(0xFFF43F5E),
-                    dangerSoft = Color(0x28F43F5E),
-                    navActiveBg = Color(0xFFE11D48),
+                    bgMain = Color(0xFF171215),
+                    bgBrush = Brush.linearGradient(listOf(Color(0xFF161114), Color(0xFF1E1619), Color(0xFF191412))),
+                    bgPanel = Color(0xEC241B1E),
+                    bgCard = Color(0xFF2F2327),
+                    border = Color(0x30C78288),
+                    textPrimary = Color(0xFFF6F0F0),
+                    textSecondary = Color(0xFFB59EA2),
+                    accent = Color(0xFFC97B80),
+                    accentSoft = Color(0x28C97B80),
+                    green = Color(0xFF4CA885),
+                    greenSoft = Color(0x244CA885),
+                    orange = Color(0xFFD1936B),
+                    orangeSoft = Color(0x24D1936B),
+                    danger = Color(0xFFD1666F),
+                    dangerSoft = Color(0x24D1666F),
+                    navActiveBg = Color(0xFFB05F66),
                     navActiveText = Color.White,
-                    mediaCardBrush = Brush.linearGradient(listOf(Color(0xFF881337), Color(0xFFBE123C), Color(0xFFC2410C))),
-                    mediaTextPrimary = Color.White,
-                    mediaTextSecondary = Color(0xD0FFFFFF),
-                    mediaLyricActive = Color(0xFFFEF08A),
-                    mediaBtnBg = Color(0x28FFFFFF),
-                    mediaPrimaryBtnBg = Color(0xFFFEF08A),
-                    mediaPrimaryBtnText = Color(0xFF4C0519),
-                    volFillBrush = Brush.verticalGradient(listOf(Color(0xFFF43F5E), Color(0xFFEA580C))),
-                    modalBg = Color(0xF529151D),
-                    modalTextPrimary = Color(0xFFFFF1F2),
-                    modalTextSecondary = Color(0xFFC99CA7),
-                    modalItemBg = Color(0xFF3A1F2A),
+                    mediaCardBrush = Brush.linearGradient(listOf(Color(0xFF3E2228), Color(0xFF563036), Color(0xFF4D3226))),
+                    mediaTextPrimary = Color(0xFFFBF5F5),
+                    mediaTextSecondary = Color(0xCCD8C2C4),
+                    mediaLyricActive = Color(0xFFEBD2B0),
+                    mediaBtnBg = Color(0x24FFFFFF),
+                    mediaPrimaryBtnBg = Color(0xFFD9A39F),
+                    mediaPrimaryBtnText = Color(0xFF241317),
+                    volFillBrush = Brush.verticalGradient(listOf(Color(0xFFD18A8E), Color(0xFFB8795B))),
+                    modalBg = Color(0xF521191C),
+                    modalTextPrimary = Color(0xFFF6F0F0),
+                    modalTextSecondary = Color(0xFFB59EA2),
+                    modalItemBg = Color(0xFF2F2327),
                     telemetryTileBrushes = listOf(
-                        Brush.linearGradient(listOf(Color(0xFF9F1239), Color(0xFFBE123C))),
-                        Brush.linearGradient(listOf(Color(0xFF9A3412), Color(0xFFC2410C))),
-                        Brush.linearGradient(listOf(Color(0xFF86198F), Color(0xFFA21CAF))),
-                        Brush.linearGradient(listOf(Color(0xFF065F46), Color(0xFF047857)))
+                        Brush.linearGradient(listOf(Color(0xFF3B2429), Color(0xFF4B2D32))),
+                        Brush.linearGradient(listOf(Color(0xFF3D2A21), Color(0xFF4E3528))),
+                        Brush.linearGradient(listOf(Color(0xFF342433), Color(0xFF422D40))),
+                        Brush.linearGradient(listOf(Color(0xFF1F312D), Color(0xFF273E38)))
                     ),
                     telemetryTileLightText = true,
                     cardCornerDp = 22
@@ -741,47 +743,49 @@ fun resolveCockpitPalette(style: CockpitUiStyle, dark: Boolean): CockpitPalette 
             }
         }
 
-        // ===== NEW #6：黑武士战斗风（碳纤黑 + 炽烈战斗红） =====
+        // ===== NEW #6：黑武士战斗风（哑光碳纤黑 + 低饱和战机红 · 10dp 利落切角） =====
         CockpitUiStyle.DARK_KNIGHT -> {
             CockpitPalette(
                 style = style, isDark = true,
-                bgMain = Color(0xFF07080B),
-                bgBrush = Brush.linearGradient(listOf(Color(0xFF06070A), Color(0xFF100A0D), Color(0xFF090A0F))),
-                bgPanel = Color(0xF212141A),
-                bgCard = Color(0xFF1A1D26),
-                border = Color(0x4DFF1E2D),
-                textPrimary = Color(0xFFF8FAFC),
-                textSecondary = Color(0xFF94A3B8),
-                accent = Color(0xFFFF1E2D),
-                accentSoft = Color(0x2EFF1E2D),
-                green = Color(0xFF22C55E),
-                greenSoft = Color(0x2622C55E),
-                orange = Color(0xFFFF5A1F),
-                orangeSoft = Color(0x2BFF5A1F),
-                danger = Color(0xFFFF1E2D),
-                dangerSoft = Color(0x33FF1E2D),
-                navActiveBg = Color(0xFFFF1E2D),
+                bgMain = Color(0xFF0C0D10),
+                bgBrush = Brush.linearGradient(listOf(Color(0xFF0B0C0F), Color(0xFF141114), Color(0xFF0E0F13))),
+                bgPanel = Color(0xF215171C),
+                bgCard = Color(0xFF1E2128),
+                border = Color(0x3DC84349),
+                textPrimary = Color(0xFFECEEF2),
+                textSecondary = Color(0xFF8E96A4),
+                accent = Color(0xFFC84349),
+                accentSoft = Color(0x28C84349),
+                green = Color(0xFF4AA87A),
+                greenSoft = Color(0x224AA87A),
+                orange = Color(0xFFD07A48),
+                orangeSoft = Color(0x22D07A48),
+                danger = Color(0xFFD04A50),
+                dangerSoft = Color(0x28D04A50),
+                navActiveBg = Color(0xFFB53B41),
                 navActiveText = Color.White,
-                mediaCardBrush = Brush.linearGradient(listOf(Color(0xFF1A080C), Color(0xFF380A12), Color(0xFF14161E))),
-                mediaTextPrimary = Color.White,
-                mediaTextSecondary = Color(0xCCFDA4AF),
-                mediaLyricActive = Color(0xFFFF4D5A),
-                mediaBtnBg = Color(0x24FFFFFF),
-                mediaPrimaryBtnBg = Color(0xFFFF1E2D),
+                mediaCardBrush = Brush.linearGradient(listOf(Color(0xFF181216), Color(0xFF2E171D), Color(0xFF151820))),
+                mediaTextPrimary = Color(0xFFF3F4F6),
+                mediaTextSecondary = Color(0xCCCFB4B8),
+                mediaLyricActive = Color(0xFFD87A7E),
+                mediaBtnBg = Color(0x22FFFFFF),
+                mediaPrimaryBtnBg = Color(0xFFB53B41),
                 mediaPrimaryBtnText = Color.White,
-                volFillBrush = Brush.verticalGradient(listOf(Color(0xFFFF6B35), Color(0xFFFF1E2D))),
-                modalBg = Color(0xF5110B0E),
-                modalTextPrimary = Color.White,
-                modalTextSecondary = Color(0xFF94A3B8),
-                modalItemBg = Color(0xFF1B1E28),
+                volFillBrush = Brush.verticalGradient(listOf(Color(0xFFC97858), Color(0xFFB53B41))),
+                modalBg = Color(0xF5121318),
+                modalTextPrimary = Color(0xFFECEEF2),
+                modalTextSecondary = Color(0xFF8E96A4),
+                modalItemBg = Color(0xFF1E2128),
                 telemetryTileBrushes = listOf(
-                    Brush.linearGradient(listOf(Color(0xFF1B1E28), Color(0xFF2A1016))),
-                    Brush.linearGradient(listOf(Color(0xFF2A0C12), Color(0xFF4C0D18))),
-                    Brush.linearGradient(listOf(Color(0xFF1E1B28), Color(0xFF2E1220))),
-                    Brush.linearGradient(listOf(Color(0xFF0E1F1D), Color(0xFF132E28)))
+                    Brush.linearGradient(listOf(Color(0xFF1D2027), Color(0xFF271B1F))),
+                    Brush.linearGradient(listOf(Color(0xFF26171C), Color(0xFF381C22))),
+                    Brush.linearGradient(listOf(Color(0xFF1E1D26), Color(0xFF291D26))),
+                    Brush.linearGradient(listOf(Color(0xFF152220), Color(0xFF1B2C29)))
                 ),
                 telemetryTileLightText = true,
-                cardCornerDp = 14
+                cardCornerDp = 10,
+                borderWidthDp = 1.2f,
+                useMonoNums = true
             )
         }
 
@@ -831,40 +835,40 @@ fun resolveCockpitPalette(style: CockpitUiStyle, dark: Boolean): CockpitPalette 
             } else {
                 CockpitPalette(
                     style = style, isDark = true,
-                    bgMain = Color(0xFF211320),
-                    bgBrush = Brush.linearGradient(listOf(Color(0xFF241322), Color(0xFF1E162B), Color(0xFF291724))),
-                    bgPanel = Color(0xEC321D30),
-                    bgCard = Color(0xFF422740),
-                    border = Color(0x4DFF85B3),
-                    textPrimary = Color(0xFFFFF0F6),
-                    textSecondary = Color(0xFFD8A8C0),
-                    accent = Color(0xFFEC4899),
-                    accentSoft = Color(0x33EC4899),
-                    green = Color(0xFF34D399),
-                    greenSoft = Color(0x2834D399),
-                    orange = Color(0xFFFBBF24),
-                    orangeSoft = Color(0x28FBBF24),
-                    danger = Color(0xFFFB7185),
-                    dangerSoft = Color(0x28FB7185),
-                    navActiveBg = Color(0xFFFF6B9D),
+                    bgMain = Color(0xFF1B151B),
+                    bgBrush = Brush.linearGradient(listOf(Color(0xFF1D151D), Color(0xFF1A1722), Color(0xFF20161D))),
+                    bgPanel = Color(0xEC271E26),
+                    bgCard = Color(0xFF332732),
+                    border = Color(0x36C98FA7),
+                    textPrimary = Color(0xFFF5ECF0),
+                    textSecondary = Color(0xFFBFA1B0),
+                    accent = Color(0xFFC9809E),
+                    accentSoft = Color(0x28C9809E),
+                    green = Color(0xFF56B090),
+                    greenSoft = Color(0x2456B090),
+                    orange = Color(0xFFD6A86E),
+                    orangeSoft = Color(0x24D6A86E),
+                    danger = Color(0xFFD17386),
+                    dangerSoft = Color(0x24D17386),
+                    navActiveBg = Color(0xFFB86F8D),
                     navActiveText = Color.White,
-                    mediaCardBrush = Brush.linearGradient(listOf(Color(0xFF9D174D), Color(0xFFBE185D), Color(0xFF7E22CE))),
-                    mediaTextPrimary = Color.White,
-                    mediaTextSecondary = Color(0xE0FFFFFF),
-                    mediaLyricActive = Color(0xFFFEF08A),
-                    mediaBtnBg = Color(0x4524081A),
-                    mediaPrimaryBtnBg = Color(0xFFFEF08A),
-                    mediaPrimaryBtnText = Color(0xFF831843),
-                    volFillBrush = Brush.verticalGradient(listOf(Color(0xFFFF4D8D), Color(0xFF9333EA))),
-                    modalBg = Color(0xF52C192B),
-                    modalTextPrimary = Color(0xFFFFF0F6),
-                    modalTextSecondary = Color(0xFFD8A8C0),
-                    modalItemBg = Color(0xFF422740),
+                    mediaCardBrush = Brush.linearGradient(listOf(Color(0xFF47273B), Color(0xFF582E47), Color(0xFF3F2B56))),
+                    mediaTextPrimary = Color(0xFFFBF5F8),
+                    mediaTextSecondary = Color(0xD8D7C0CD),
+                    mediaLyricActive = Color(0xFFEBD9A2),
+                    mediaBtnBg = Color(0x351F101A),
+                    mediaPrimaryBtnBg = Color(0xFFE2B8C9),
+                    mediaPrimaryBtnText = Color(0xFF2E1724),
+                    volFillBrush = Brush.verticalGradient(listOf(Color(0xFFD18AA8), Color(0xFF966BB5))),
+                    modalBg = Color(0xF5241C23),
+                    modalTextPrimary = Color(0xFFF5ECF0),
+                    modalTextSecondary = Color(0xFFBFA1B0),
+                    modalItemBg = Color(0xFF332732),
                     telemetryTileBrushes = listOf(
-                        Brush.linearGradient(listOf(Color(0xFF9D174D), Color(0xFFDB2777))),
-                        Brush.linearGradient(listOf(Color(0xFFB45309), Color(0xFFD97706))),
-                        Brush.linearGradient(listOf(Color(0xFF6D28D9), Color(0xFF9333EA))),
-                        Brush.linearGradient(listOf(Color(0xFF047857), Color(0xFF10B981)))
+                        Brush.linearGradient(listOf(Color(0xFF442737), Color(0xFF573145))),
+                        Brush.linearGradient(listOf(Color(0xFF423222), Color(0xFF543F2A))),
+                        Brush.linearGradient(listOf(Color(0xFF35284A), Color(0xFF44335E))),
+                        Brush.linearGradient(listOf(Color(0xFF1F3831), Color(0xFF27473E)))
                     ),
                     telemetryTileLightText = true,
                     cardCornerDp = 26

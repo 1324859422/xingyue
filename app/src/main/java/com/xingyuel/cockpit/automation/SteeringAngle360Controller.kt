@@ -31,8 +31,8 @@ data class SteeringAngle360Config(
  */
 object SteeringAngle360Controller {
     private const val PREFS = "xyl_steer_360_prefs"
-    private const val OPEN_DEBOUNCE_MS = 400L
-    private const val CLOSE_DEBOUNCE_MS = 600L
+    private const val OPEN_DEBOUNCE_MS = 60L
+    private const val CLOSE_DEBOUNCE_MS = 350L
     private const val PROBE_TIMEOUT_MS = 450L
     private const val ACTION_TIMEOUT_MS = 1800L
 
@@ -53,6 +53,12 @@ object SteeringAngle360Controller {
     private var openedByUs = false
     private var aboveSinceMs = 0L
     private var belowSinceMs = 0L
+
+    fun resetState() {
+        openedByUs = false
+        aboveSinceMs = 0L
+        belowSinceMs = 0L
+    }
 
     fun ensureLoaded(context: Context) {
         if (loaded) return

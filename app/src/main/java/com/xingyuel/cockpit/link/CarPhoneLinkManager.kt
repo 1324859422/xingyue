@@ -83,7 +83,17 @@ data class TransferLogItem(
     val fileName: String,
     val sizeText: String,
     val ok: Boolean,
-    val note: String = ""
+    val note: String = "",
+    val filePath: String = ""
+)
+
+data class LastTransferredFile(
+    val fileName: String,
+    val filePath: String,
+    val sizeText: String,
+    val direction: String, // "接收" / "发送"
+    val channel: String,   // "WiFi" / "蓝牙"
+    val time: String
 )
 
 data class PendingIncomingOffer(
@@ -150,12 +160,14 @@ data class LinkUiState(
     val httpPort: Int = 8088,
     val targetIp: String = "",
     val wifiListening: Boolean = false,
+    val wifiConnecting: Boolean = false,
     val wifiConnected: Boolean = false,
     val wifiScanning: Boolean = false,
     val discoveredWifiPeers: List<DiscoveredWifiPeer> = emptyList(),
     val btAvailable: Boolean = false,
     val btPermissionMissing: Boolean = false,
     val btListening: Boolean = false,
+    val btConnecting: Boolean = false,
     val btConnected: Boolean = false,
     val btSelectedName: String = "",
     val btSelectedAddress: String = "",
@@ -165,6 +177,7 @@ data class LinkUiState(
     val received: ReceivedTelemetryView? = null,
     val transferLogs: List<TransferLogItem> = emptyList(),
     val pendingIncomingOffer: PendingIncomingOffer? = null,
+    val lastCompletedFile: LastTransferredFile? = null,
     val pendingOutgoingHint: String = "",
     val statusHint: String = "通道已关闭"
 ) {
@@ -450,18 +463,21 @@ object CarPhoneLinkManager {
             _state.update { it.copy(statusHint = "请先扫描选择设备，或输入对端 Wi-Fi IP") }
             return
         }
-        _state.update { it.copy(statusHint = "正在连接 Wi-Fi 通道 $ip:$HTTP_PORT ...") }
+        _state.update { it.copy(wifiConnecting = true, statusHint = "正在与 $ip:$HTTP_PORT 握手...") }
         Thread {
             val (ok, reason) = pingWifiWithReason(ip)
             if (ok) {
                 lastWifiOkMs = System.currentTimeMillis()
                 _state.update { it.copy(
+                    wifiConnecting = false,
                     wifiConnected = true,
-                    statusHint = "Wi-Fi 通道已联通 ($ip)"
+                    statusHint = "✓ Wi-Fi 握手成功，通道已联通 ($ip)"
                 ) }
+                CockpitBannerBus.show("Wi-Fi 已连接 ($ip)", CockpitBannerTone.SUCCESS)
             } else {
                 val msg = "Wi-Fi 连接失败 ($ip): $reason"
                 _state.update { it.copy(
+                    wifiConnecting = false,
                     wifiConnected = false,
                     statusHint = msg
                 ) }
@@ -490,11 +506,14 @@ object CarPhoneLinkManager {
             _state.update { it.copy(statusHint = "蓝牙未开启") }
             return
         }
-        _state.update { it.copy(statusHint = "正在连接蓝牙 ${_state.value.btSelectedName}...") }
+        _state.update { it.copy(btConnecting = true, statusHint = "正在与蓝牙 ${_state.value.btSelectedName} 握手...") }
         Thread {
             try {
                 closeBtSocket()
-                val adapter = BluetoothAdapter.getDefaultAdapter() ?: return@Thread
+                val adapter = BluetoothAdapter.getDefaultAdapter() ?: run {
+                    _state.update { it.copy(btConnecting = false) }
+                    return@Thread
+                }
                 val device: BluetoothDevice = adapter.getRemoteDevice(addr)
                 if (ctx == null || hasBluetoothScanPermission(ctx)) {
                     runCatching { adapter.cancelDiscovery() }
@@ -504,12 +523,15 @@ object CarPhoneLinkManager {
                 btSocket = sock
                 lastBtOkMs = System.currentTimeMillis()
                 _state.update { it.copy(
+                    btConnecting = false,
                     btConnected = true,
-                    statusHint = "蓝牙通道已连接：${_state.value.btSelectedName}"
+                    statusHint = "✓ 蓝牙握手成功：${_state.value.btSelectedName}"
                 ) }
+                CockpitBannerBus.show("蓝牙已连接：${_state.value.btSelectedName}", CockpitBannerTone.SUCCESS)
                 runBtReaderLoop(sock)
             } catch (e: SecurityException) {
                 _state.update { it.copy(
+                    btConnecting = false,
                     btConnected = false,
                     btPermissionMissing = true,
                     statusHint = "缺少蓝牙权限，请点击「授予蓝牙权限」"
@@ -519,6 +541,7 @@ object CarPhoneLinkManager {
                 closeBtSocket()
                 val errMsg = "蓝牙连接失败：${e.message ?: e.javaClass.simpleName}"
                 _state.update { it.copy(
+                    btConnecting = false,
                     btConnected = false,
                     statusHint = errMsg
                 ) }
@@ -527,9 +550,13 @@ object CarPhoneLinkManager {
         }.start()
     }
 
+    fun clearLastCompletedFile() {
+        _state.update { it.copy(lastCompletedFile = null) }
+    }
+
     fun disconnectBluetooth() {
         closeBtSocket()
-        _state.update { it.copy(btConnected = false, statusHint = "已断开蓝牙连接") }
+        _state.update { it.copy(btConnecting = false, btConnected = false, statusHint = "已断开蓝牙连接") }
     }
 
     fun sendFile(context: Context, file: File) {
@@ -645,10 +672,12 @@ object CarPhoneLinkManager {
                         if (ok) ch = "蓝牙"
                     }
                 }
-                appendLog("发送", ch, file.name, sizeStr, ok, if (ok) "" else "传输失败")
+                appendLog("发送", ch, file.name, sizeStr, ok, if (ok) "" else "传输失败", if (ok) file.absolutePath else "")
+                val nowStr = synchronized(timeFmtLock) { timeFmt.format(Date()) }
                 _state.update { it.copy(
                     pendingOutgoingHint = "",
-                    statusHint = if (ok) "已通过 $ch 发送完成：${file.name}" else "文件传输失败：${file.name}"
+                    lastCompletedFile = if (ok) LastTransferredFile(file.name, file.absolutePath, sizeStr, "发送", ch, nowStr) else it.lastCompletedFile,
+                    statusHint = if (ok) "✓ 已通过 $ch 发送完成：${file.name}" else "文件传输失败：${file.name}"
                 ) }
             }.start()
         }
@@ -1008,8 +1037,13 @@ object CarPhoneLinkManager {
                             FileOutputStream(dest).use { fos ->
                                 copyExactBytes(ins, fos, size)
                             }
-                            appendLog("接收", "蓝牙", safe, formatSize(size), true)
-                            _state.update { it.copy(statusHint = "已通过蓝牙接收：$safe") }
+                            val sz = formatSize(size)
+                            appendLog("接收", "蓝牙", safe, sz, true, "", dest.absolutePath)
+                            val nowStr = synchronized(timeFmtLock) { timeFmt.format(Date()) }
+                            _state.update { it.copy(
+                                lastCompletedFile = LastTransferredFile(safe, dest.absolutePath, sz, "接收", "蓝牙", nowStr),
+                                statusHint = "✓ 已通过蓝牙接收：$safe"
+                            ) }
                         }
                     }
                 }
@@ -1124,8 +1158,13 @@ object CarPhoneLinkManager {
                         FileOutputStream(dest).use { fos ->
                             copyExactBytes(ins, fos, contentLength)
                         }
-                        appendLog("接收", "WiFi", safe, formatSize(dest.length()), true)
-                        _state.update { it.copy(statusHint = "已通过 Wi-Fi 接收：$safe") }
+                        val sz = formatSize(dest.length())
+                        appendLog("接收", "WiFi", safe, sz, true, "", dest.absolutePath)
+                        val nowStr = synchronized(timeFmtLock) { timeFmt.format(Date()) }
+                        _state.update { it.copy(
+                            lastCompletedFile = LastTransferredFile(safe, dest.absolutePath, sz, "接收", "WiFi", nowStr),
+                            statusHint = "✓ 已通过 Wi-Fi 接收：$safe"
+                        ) }
                         writeHttpResponse(out, 200, "application/json; charset=utf-8", """{"ok":true,"name":"$safe"}""".toByteArray(Charsets.UTF_8))
                     }
                     method == "GET" && path == "/api/download" -> {
@@ -1351,7 +1390,32 @@ object CarPhoneLinkManager {
         }
     }
 
-    private fun appendLog(dir: String, channel: String, name: String, size: String, ok: Boolean, note: String = "") {
+    fun openTransferredFile(context: Context, filePath: String) {
+        val f = if (filePath.isNotBlank()) File(filePath) else null
+        if (f == null || !f.exists()) {
+            CockpitBannerBus.show("文件位于：binzxy / 传输文件（请用文件管理器查看）", CockpitBannerTone.INFO)
+            return
+        }
+        runCatching {
+            val uri = androidx.core.content.FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                f
+            )
+            val ext = f.extension.lowercase(Locale.US)
+            val mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "*/*"
+            val intent = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, mime)
+                addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        }.onFailure {
+            CockpitBannerBus.show("已保存：${f.name}（binzxy / 传输文件）", CockpitBannerTone.INFO)
+        }
+    }
+
+    private fun appendLog(dir: String, channel: String, name: String, size: String, ok: Boolean, note: String = "", filePath: String = "") {
         val item = TransferLogItem(
             time = synchronized(timeFmtLock) { timeFmt.format(Date()) },
             direction = dir,
@@ -1359,7 +1423,8 @@ object CarPhoneLinkManager {
             fileName = name,
             sizeText = size,
             ok = ok,
-            note = note
+            note = note,
+            filePath = filePath
         )
         _state.update { it.copy(
             transferLogs = (listOf(item) + _state.value.transferLogs).take(15)

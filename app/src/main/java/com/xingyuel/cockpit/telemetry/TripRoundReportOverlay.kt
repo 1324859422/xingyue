@@ -220,6 +220,7 @@ fun TripRoundReportOverlay(
         else -> Color(0xFFFF9500)
     }
 
+    val onAccentText = if (accent.red * 0.299f + accent.green * 0.587f + accent.blue * 0.114f > 0.58f) Color(0xFF0F172A) else Color.White
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -229,15 +230,15 @@ fun TripRoundReportOverlay(
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth(if (LocalCompactLayout.current) 0.94f else 0.82f)
-                .fillMaxHeight(0.88f)
-                .widthIn(max = 880.dp)
-                .clip(RoundedCornerShape(22.dp))
+                .fillMaxWidth(if (LocalCompactLayout.current) 0.94f else 0.86f)
+                .fillMaxHeight(0.92f)
+                .widthIn(max = 900.dp)
+                .clip(RoundedCornerShape(20.dp))
                 .background(modalBg)
-                .border(1.5.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(22.dp))
+                .border(1.5.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(20.dp))
                 .clickable(enabled = false) {}
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             // 顶栏（固定不滚）
             Row(
@@ -245,23 +246,23 @@ fun TripRoundReportOverlay(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("行程深度总结报告", color = textPrimary, fontSize = 17.sp, fontWeight = FontWeight.ExtraBold)
+                        Text("行程深度总结报告", color = textPrimary, fontSize = 15.5.sp, fontWeight = FontWeight.ExtraBold)
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(50))
                                 .background(scoreColor.copy(alpha = 0.16f))
                                 .border(1.dp, scoreColor.copy(alpha = 0.45f), RoundedCornerShape(50))
-                                .padding(horizontal = 9.dp, vertical = 3.dp)
+                                .padding(horizontal = 8.dp, vertical = 2.dp)
                         ) {
-                            Text(styleBadge, color = scoreColor, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text(styleBadge, color = scoreColor, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                     Text(
                         "${report.triggerLabel} · ${dateFmt.format(Date(report.startMs))} ~ ${timeFmt.format(Date(report.endMs))}",
                         color = textSecondary,
-                        fontSize = 11.sp
+                        fontSize = 10.5.sp
                     )
                 }
                 Box(
@@ -271,17 +272,17 @@ fun TripRoundReportOverlay(
                         .noRippleClickable { onDismiss() }
                         .padding(horizontal = 14.dp, vertical = 6.dp)
                 ) {
-                    Text("我知道了", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text("我知道了", color = onAccentText, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                 }
             }
 
-            // 内容区可滚动，小屏也绝不裁切
+            // 内容区可滚动，车机 720p 横屏也能完整展示
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(7.dp)
             ) {
                 val isCompactRep = LocalCompactLayout.current
                 val kpi1: @Composable (Modifier) -> Unit = { mod ->
@@ -486,15 +487,15 @@ private fun TripKpiBox(
 ) {
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(13.dp))
+            .clip(RoundedCornerShape(12.dp))
             .background(bgCard)
-            .border(1.dp, border, RoundedCornerShape(13.dp))
-            .padding(horizontal = 10.dp, vertical = 9.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp)
+            .border(1.dp, border, RoundedCornerShape(12.dp))
+            .padding(horizontal = 9.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(1.dp)
     ) {
-        Text(label, color = textSecondary, fontSize = 10.sp)
-        Text(value, color = color, fontSize = 14.5.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
-        Text(sub, color = textSecondary, fontSize = 9.5.sp, maxLines = 1)
+        Text(label, color = textSecondary, fontSize = 9.5.sp)
+        Text(value, color = color, fontSize = 13.5.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+        Text(sub, color = textSecondary, fontSize = 9.sp, maxLines = 1)
     }
 }
 
@@ -510,14 +511,14 @@ private fun TripDetailChip(
 ) {
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(9.dp))
             .background(bgCard)
-            .border(1.dp, border, RoundedCornerShape(10.dp))
-            .padding(horizontal = 9.dp, vertical = 6.dp),
+            .border(1.dp, border, RoundedCornerShape(9.dp))
+            .padding(horizontal = 8.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(label, color = textSecondary, fontSize = 10.sp)
-        Text(value, color = textPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        Text(label, color = textSecondary, fontSize = 9.5.sp)
+        Text(value, color = textPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
     }
 }

@@ -71,6 +71,16 @@ sealed class FloatingCapsuleMenu {
         val onSelectId: (String) -> Unit,
         override val autoDismissMs: Long = 6000L
     ) : FloatingCapsuleMenu()
+
+    data class DrivingBarStyleMenu(
+        val barStyle: Int,
+        val barLabels: List<String>,
+        val onSelectBar: (Int) -> Unit,
+        val fxStyle: Int,
+        val fxLabels: List<String>,
+        val onSelectFx: (Int) -> Unit,
+        override val autoDismissMs: Long = 10000L
+    ) : FloatingCapsuleMenu()
 }
 
 data class FloatingCapsuleMenuState(
@@ -465,6 +475,123 @@ fun GlobalFloatingCapsuleOverlay(
                                         maxLines = 1,
                                         softWrap = false
                                     )
+                                }
+                            }
+                        }
+                    }
+
+                    is FloatingCapsuleMenu.DrivingBarStyleMenu -> {
+                        val onAccentText = if (accent.red * 0.299f + accent.green * 0.587f + accent.blue * 0.114f > 0.58f) {
+                            Color(0xFF0F172A)
+                        } else {
+                            Color.White
+                        }
+                        Column(
+                            modifier = Modifier
+                                .shadow(14.dp, RoundedCornerShape(22.dp))
+                                .widthIn(min = 310.dp, max = 560.dp)
+                                .clip(RoundedCornerShape(22.dp))
+                                .background(capsuleBg)
+                                .border(1.3.dp, accent.copy(alpha = 0.65f), RoundedCornerShape(22.dp))
+                                .clickable(enabled = false) {}
+                                .padding(horizontal = 14.dp, vertical = 11.dp),
+                            verticalArrangement = Arrangement.spacedBy(9.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    "进度条外观与动效（点击即刻切换）",
+                                    color = capsuleTextPrimary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(capsulePillBg)
+                                        .noRippleClickable { FloatingCapsuleBus.dismiss() }
+                                        .padding(horizontal = 10.dp, vertical = 3.dp)
+                                ) {
+                                    Text("完成", color = capsuleTextPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Text("条形样式", color = capsuleTextSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                menu.barLabels.chunked(3).forEachIndexed { rowIdx, chunk ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        chunk.forEachIndexed { colIdx, lbl ->
+                                            val realIdx = rowIdx * 3 + colIdx
+                                            val sel = menu.barStyle == realIdx
+                                            Box(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .height(32.dp)
+                                                    .clip(RoundedCornerShape(999.dp))
+                                                    .background(if (sel) accent else capsulePillBg)
+                                                    .border(1.dp, if (sel) accent else capsuleBorder, RoundedCornerShape(999.dp))
+                                                    .bubbleClickable {
+                                                        menu.onSelectBar(realIdx)
+                                                        FloatingCapsuleBus.updateIfOpen { cur ->
+                                                            if (cur is FloatingCapsuleMenu.DrivingBarStyleMenu) cur.copy(barStyle = realIdx) else cur
+                                                        }
+                                                    },
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    lbl,
+                                                    color = if (sel) onAccentText else capsuleTextPrimary,
+                                                    fontSize = 10.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    softWrap = false
+                                                )
+                                            }
+                                        }
+                                        if (chunk.size < 3) {
+                                            repeat(3 - chunk.size) { Spacer(modifier = Modifier.weight(1f)) }
+                                        }
+                                    }
+                                }
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Text("动态效果（全部条形均生效）", color = capsuleTextSecondary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    menu.fxLabels.forEachIndexed { fxIdx, lbl ->
+                                        val sel = menu.fxStyle == fxIdx
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(30.dp)
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .background(if (sel) accent.copy(alpha = 0.22f) else capsulePillBg)
+                                                .border(1.dp, if (sel) accent else capsuleBorder, RoundedCornerShape(999.dp))
+                                                .bubbleClickable {
+                                                    menu.onSelectFx(fxIdx)
+                                                    FloatingCapsuleBus.updateIfOpen { cur ->
+                                                        if (cur is FloatingCapsuleMenu.DrivingBarStyleMenu) cur.copy(fxStyle = fxIdx) else cur
+                                                    }
+                                                },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                lbl,
+                                                color = if (sel) accent else capsuleTextPrimary,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }

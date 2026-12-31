@@ -38,6 +38,13 @@ object AvmSideDockController {
     private var dockView: View? = null
     private var refreshRunnable: Runnable? = null
 
+    private val _isAvmWindowOpen = kotlinx.coroutines.flow.MutableStateFlow(false)
+    val isAvmWindowOpen: kotlinx.coroutines.flow.StateFlow<Boolean> = _isAvmWindowOpen
+
+    fun setAvmWindowOpen(open: Boolean) {
+        _isAvmWindowOpen.value = open
+    }
+
     @Volatile
     var latestSnapshot: VehicleSnapshot = VehicleSnapshot()
         private set
@@ -49,13 +56,12 @@ object AvmSideDockController {
     private var volumeDucked: Boolean = false
     private var lastAutoShowMs: Long = 0L
 
-    fun isEnabled(ctx: Context): Boolean =
-        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_ENABLED, true)
+    fun isEnabled(ctx: Context): Boolean = false
 
     fun setEnabled(ctx: Context, enabled: Boolean) {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putBoolean(KEY_ENABLED, enabled).apply()
-        if (!enabled) dismiss(ctx)
+            .edit().putBoolean(KEY_ENABLED, false).apply()
+        dismiss(ctx)
     }
 
     fun isShowing(): Boolean = dockView != null
@@ -65,29 +71,20 @@ object AvmSideDockController {
     }
 
     fun onWindowChanged(ctx: Context, pkg: String?, cls: String?) {
-        if (!isEnabled(ctx)) return
+        // 已停用悬浮侧栏弹窗，改为更新主界面自适应 360 窄条状态
+        if (dockView != null) {
+            dismiss(ctx.applicationContext)
+        }
         val p = pkg.orEmpty().lowercase(Locale.US)
         val c = cls.orEmpty().lowercase(Locale.US)
         if (p.isBlank() || p == ctx.packageName.lowercase(Locale.US)) return
-
-        val keywords = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getString(KEY_KEYWORDS, DEFAULT_KEYWORDS)
-            .orEmpty()
-            .split(',', '，')
-            .map { it.trim().lowercase(Locale.US) }
-            .filter { it.length >= 3 }
-
         val combined = "$p/$c"
+        val keywords = listOf("avm", "360", "panorama", "surround", "rearview", "ecarx.parking")
         val isAvm = keywords.any { combined.contains(it) }
         if (isAvm) {
-            val now = System.currentTimeMillis()
-            if (dockView == null && now - lastAutoShowMs > 800L) {
-                lastAutoShowMs = now
-                mainHandler.post { show(ctx.applicationContext) }
-            }
-        } else if (dockView != null && p != "com.android.systemui") {
-            // 切换到其他应用时自动收起
-            dismiss(ctx.applicationContext)
+            _isAvmWindowOpen.value = true
+        } else if (p != "com.android.systemui") {
+            _isAvmWindowOpen.value = false
         }
     }
 
