@@ -150,7 +150,8 @@ data class ReceivedTelemetryView(
     val doorFrOpen: Boolean? = null,
     val doorRlOpen: Boolean? = null,
     val doorRrOpen: Boolean? = null,
-    val trunkOpen: Boolean? = null
+    val trunkOpen: Boolean? = null,
+    val fuelNoData: Boolean = false
 )
 
 data class LinkUiState(
@@ -1491,6 +1492,19 @@ object CarPhoneLinkManager {
         }
     }
 
+    private fun putFiniteDouble(j: JSONObject, key: String, value: Float) {
+        val d = value.toDouble()
+        if (d.isFinite()) {
+            j.put(key, d)
+        }
+    }
+
+    private fun optFiniteFloat(j: JSONObject, key: String, fallback: Float?): Float? {
+        if (!j.has(key) || j.isNull(key)) return fallback
+        val d = j.optDouble(key, Double.NaN)
+        return if (d.isFinite()) d.toFloat() else fallback
+    }
+
     private fun buildTelemetryJson(
         snap: VehicleSnapshot,
         f: LinkSyncFields,
@@ -1498,22 +1512,22 @@ object CarPhoneLinkManager {
     ): JSONObject {
         val j = JSONObject().put("ts", System.currentTimeMillis())
         if (f.driving) {
-            snap.speedKmh?.let { j.put("speed", it) }
-            snap.rpm?.let { j.put("rpm", it) }
+            snap.speedKmh?.takeIf { it in 0..400 }?.let { j.put("speed", it) }
+            snap.rpm?.takeIf { it in 0..12000 }?.let { j.put("rpm", it) }
             j.put("gear", snap.gear)
-            snap.steeringAngleRaw?.let { j.put("steer", it.toDouble()) }
+            snap.steeringAngleRaw?.let { putFiniteDouble(j, "steer", it) }
         }
         // 油门/刹车属于高频驾驶数据，跟随 driving/power 即时推送
         if (f.power || f.driving) {
-            snap.accelPercent?.let { j.put("accelPct", it.toDouble()) }
-            snap.brakePercent?.let { j.put("brakePct", it.toDouble()) }
+            snap.accelPercent?.let { putFiniteDouble(j, "accelPct", it.coerceIn(0f, 100f)) }
+            snap.brakePercent?.let { putFiniteDouble(j, "brakePct", it.coerceIn(0f, 100f)) }
         }
         if (includeLowFreq) {
             if (f.tpms) {
-                snap.tpmsFlBar?.let { j.put("tpmsFl", it.toDouble()) }
-                snap.tpmsFrBar?.let { j.put("tpmsFr", it.toDouble()) }
-                snap.tpmsRlBar?.let { j.put("tpmsRl", it.toDouble()) }
-                snap.tpmsRrBar?.let { j.put("tpmsRr", it.toDouble()) }
+                snap.tpmsFlBar?.let { putFiniteDouble(j, "tpmsFl", it) }
+                snap.tpmsFrBar?.let { putFiniteDouble(j, "tpmsFr", it) }
+                snap.tpmsRlBar?.let { putFiniteDouble(j, "tpmsRl", it) }
+                snap.tpmsRrBar?.let { putFiniteDouble(j, "tpmsRr", it) }
                 snap.tpmsFlTempC?.let { j.put("tpmsFlT", it) }
                 snap.tpmsFrTempC?.let { j.put("tpmsFrT", it) }
                 snap.tpmsRlTempC?.let { j.put("tpmsRlT", it) }
@@ -1521,22 +1535,53 @@ object CarPhoneLinkManager {
                 j.put("tpmsLive", snap.tpmsIsLive)
             }
             if (f.fuel) {
-                j.put("fuelPct", snap.fuelPercent.toDouble())
-                j.put("fuelL", snap.fuelLiters.toDouble())
-                snap.rangeKm?.let { j.put("rangeKm", it) }
-                snap.odoKm?.let { j.put("odoKm", it) }
-                snap.avgFuelL100?.let { j.put("avgFuel", it.toDouble()) }
-                snap.oilLevelPct?.let { j.put("oilPct", it) }
-                snap.maintKm?.let { j.put("maintKm", it) }
-                snap.maintDays?.let { j.put("maintDays", it) }
+                var hasAnyFuelField = false
+                if (snap.fuelPercent.isFinite() && snap.fuelPercent in 0.1f..100f) {
+                    j.put("fuelPct", snap.fuelPercent.toDouble())
+                    hasAnyFuelField = true
+                }
+                if (snap.fuelLiters.isFinite() && snap.fuelLiters in 0.1f..120f) {
+                    j.put("fuelL", snap.fuelLiters.toDouble())
+                    hasAnyFuelField = true
+                }
+                snap.rangeKm?.takeIf { it in 1..2000 }?.let {
+                    j.put("rangeKm", it)
+                    hasAnyFuelField = true
+                }
+                snap.odoKm?.takeIf { it in 1..999999 }?.let {
+                    j.put("odoKm", it)
+                    hasAnyFuelField = true
+                }
+                snap.avgFuelL100?.takeIf { it.isFinite() && it in 0.1f..60f }?.let {
+                    j.put("avgFuel", it.toDouble())
+                    hasAnyFuelField = true
+                }
+                snap.oilLevelPct?.takeIf { it in 0..100 }?.let {
+                    j.put("oilPct", it)
+                    hasAnyFuelField = true
+                }
+                snap.maintKm?.takeIf { it in 0..100000 }?.let {
+                    j.put("maintKm", it)
+                    hasAnyFuelField = true
+                }
+                snap.maintDays?.takeIf { it in 0..1500 }?.let {
+                    j.put("maintDays", it)
+                    hasAnyFuelField = true
+                }
+                // 未启动/未抓到油量数据时仅标记暂缺，不发送无效值，等有真实数据时自动恢复发送
+                if (!hasAnyFuelField) {
+                    j.put("fuelNoData", true)
+                } else {
+                    j.put("fuelNoData", false)
+                }
             }
             if (f.temp) {
-                snap.indoorTempC?.let { j.put("indoorC", it.toDouble()) }
-                snap.ambientTempC?.let { j.put("ambientC", it.toDouble()) }
+                snap.indoorTempC?.let { putFiniteDouble(j, "indoorC", it) }
+                snap.ambientTempC?.let { putFiniteDouble(j, "ambientC", it) }
                 snap.coolantC?.let { j.put("coolantC", it) }
             }
             if (f.power) {
-                snap.voltage?.let { j.put("voltage", it.toDouble()) }
+                snap.voltage?.let { putFiniteDouble(j, "voltage", it) }
             }
             if (f.status) {
                 j.put("doorOpen", snap.doorOpen)
@@ -1557,42 +1602,44 @@ object CarPhoneLinkManager {
             val nowMs = System.currentTimeMillis()
             _state.update { cur ->
                 val prev = cur.received ?: ReceivedTelemetryView()
+                val nextFuelNoData = if (j.has("fuelNoData")) j.optBoolean("fuelNoData", false) else prev.fuelNoData
                 val view = prev.copy(
                     timestampMs = j.optLong("ts", nowMs),
                     sourceChannel = channel,
                     speedKmh = if (j.has("speed")) j.optInt("speed") else prev.speedKmh,
                     rpm = if (j.has("rpm")) j.optInt("rpm") else prev.rpm,
                     gear = if (j.has("gear")) j.optString("gear") else prev.gear,
-                    steeringAngleRaw = if (j.has("steer")) j.optDouble("steer").toFloat() else prev.steeringAngleRaw,
-                    tpmsFl = if (j.has("tpmsFl")) j.optDouble("tpmsFl").toFloat() else prev.tpmsFl,
-                    tpmsFr = if (j.has("tpmsFr")) j.optDouble("tpmsFr").toFloat() else prev.tpmsFr,
-                    tpmsRl = if (j.has("tpmsRl")) j.optDouble("tpmsRl").toFloat() else prev.tpmsRl,
-                    tpmsRr = if (j.has("tpmsRr")) j.optDouble("tpmsRr").toFloat() else prev.tpmsRr,
+                    steeringAngleRaw = optFiniteFloat(j, "steer", prev.steeringAngleRaw),
+                    tpmsFl = optFiniteFloat(j, "tpmsFl", prev.tpmsFl),
+                    tpmsFr = optFiniteFloat(j, "tpmsFr", prev.tpmsFr),
+                    tpmsRl = optFiniteFloat(j, "tpmsRl", prev.tpmsRl),
+                    tpmsRr = optFiniteFloat(j, "tpmsRr", prev.tpmsRr),
                     tpmsFlTempC = if (j.has("tpmsFlT")) j.optInt("tpmsFlT") else prev.tpmsFlTempC,
                     tpmsFrTempC = if (j.has("tpmsFrT")) j.optInt("tpmsFrT") else prev.tpmsFrTempC,
                     tpmsRlTempC = if (j.has("tpmsRlT")) j.optInt("tpmsRlT") else prev.tpmsRlTempC,
                     tpmsRrTempC = if (j.has("tpmsRrT")) j.optInt("tpmsRrT") else prev.tpmsRrTempC,
                     tpmsIsLive = if (j.has("tpmsLive")) j.optBoolean("tpmsLive") else prev.tpmsIsLive,
-                    fuelPct = if (j.has("fuelPct")) j.optDouble("fuelPct").toFloat() else prev.fuelPct,
-                    fuelLiters = if (j.has("fuelL")) j.optDouble("fuelL").toFloat() else prev.fuelLiters,
-                    rangeKm = if (j.has("rangeKm")) j.optInt("rangeKm") else prev.rangeKm,
-                    odoKm = if (j.has("odoKm")) j.optInt("odoKm") else prev.odoKm,
-                    avgFuelL100 = if (j.has("avgFuel")) j.optDouble("avgFuel").toFloat() else prev.avgFuelL100,
-                    oilLevelPct = if (j.has("oilPct")) j.optInt("oilPct") else prev.oilLevelPct,
-                    maintKm = if (j.has("maintKm")) j.optInt("maintKm") else prev.maintKm,
-                    maintDays = if (j.has("maintDays")) j.optInt("maintDays") else prev.maintDays,
-                    indoorC = if (j.has("indoorC")) j.optDouble("indoorC").toFloat() else prev.indoorC,
-                    ambientC = if (j.has("ambientC")) j.optDouble("ambientC").toFloat() else prev.ambientC,
+                    fuelPct = optFiniteFloat(j, "fuelPct", prev.fuelPct)?.takeIf { it in 0f..100f } ?: prev.fuelPct,
+                    fuelLiters = optFiniteFloat(j, "fuelL", prev.fuelLiters)?.takeIf { it in 0f..120f } ?: prev.fuelLiters,
+                    rangeKm = if (j.has("rangeKm")) j.optInt("rangeKm").takeIf { it in 1..2000 } ?: prev.rangeKm else prev.rangeKm,
+                    odoKm = if (j.has("odoKm")) j.optInt("odoKm").takeIf { it in 1..999999 } ?: prev.odoKm else prev.odoKm,
+                    avgFuelL100 = optFiniteFloat(j, "avgFuel", prev.avgFuelL100)?.takeIf { it in 0.1f..60f } ?: prev.avgFuelL100,
+                    oilLevelPct = if (j.has("oilPct")) j.optInt("oilPct").takeIf { it in 0..100 } ?: prev.oilLevelPct else prev.oilLevelPct,
+                    maintKm = if (j.has("maintKm")) j.optInt("maintKm").takeIf { it in 0..100000 } ?: prev.maintKm else prev.maintKm,
+                    maintDays = if (j.has("maintDays")) j.optInt("maintDays").takeIf { it in 0..1500 } ?: prev.maintDays else prev.maintDays,
+                    indoorC = optFiniteFloat(j, "indoorC", prev.indoorC),
+                    ambientC = optFiniteFloat(j, "ambientC", prev.ambientC),
                     coolantC = if (j.has("coolantC")) j.optInt("coolantC") else prev.coolantC,
-                    voltage = if (j.has("voltage")) j.optDouble("voltage").toFloat() else prev.voltage,
-                    accelPct = if (j.has("accelPct")) j.optDouble("accelPct").toFloat() else prev.accelPct,
-                    brakePct = if (j.has("brakePct")) j.optDouble("brakePct").toFloat() else prev.brakePct,
+                    voltage = optFiniteFloat(j, "voltage", prev.voltage),
+                    accelPct = optFiniteFloat(j, "accelPct", prev.accelPct)?.coerceIn(0f, 100f),
+                    brakePct = optFiniteFloat(j, "brakePct", prev.brakePct)?.coerceIn(0f, 100f),
                     doorOpen = if (j.has("doorOpen")) j.optBoolean("doorOpen") else prev.doorOpen,
                     doorFlOpen = if (j.has("doorFl")) j.optBoolean("doorFl") else prev.doorFlOpen,
                     doorFrOpen = if (j.has("doorFr")) j.optBoolean("doorFr") else prev.doorFrOpen,
                     doorRlOpen = if (j.has("doorRl")) j.optBoolean("doorRl") else prev.doorRlOpen,
                     doorRrOpen = if (j.has("doorRr")) j.optBoolean("doorRr") else prev.doorRrOpen,
-                    trunkOpen = if (j.has("trunkOpen")) j.optBoolean("trunkOpen") else prev.trunkOpen
+                    trunkOpen = if (j.has("trunkOpen")) j.optBoolean("trunkOpen") else prev.trunkOpen,
+                    fuelNoData = if (j.has("fuelPct")) false else nextFuelNoData
                 )
                 cur.copy(
                     received = view,

@@ -1252,43 +1252,50 @@ private fun CockpitApp(
     LaunchedEffect(linkState.role, linkState.received) {
         val r = linkState.received ?: return@LaunchedEffect
         if (linkState.role == com.xingyuel.cockpit.link.LinkRole.PHONE_RECEIVER && !onBridge.isConnected && !simDriving) {
-            snapshot = snapshot.copy(
-                ecarxAvailable = true,
-                statusMessage = "已同步实车数据（${r.sourceChannel}）",
-                speedKmh = r.speedKmh ?: snapshot.speedKmh,
-                rpm = r.rpm ?: snapshot.rpm,
-                gear = r.gear ?: snapshot.gear,
-                steeringAngleRaw = r.steeringAngleRaw ?: snapshot.steeringAngleRaw,
-                tpmsFlBar = r.tpmsFl ?: snapshot.tpmsFlBar,
-                tpmsFrBar = r.tpmsFr ?: snapshot.tpmsFrBar,
-                tpmsRlBar = r.tpmsRl ?: snapshot.tpmsRlBar,
-                tpmsRrBar = r.tpmsRr ?: snapshot.tpmsRrBar,
-                tpmsFlTempC = r.tpmsFlTempC ?: snapshot.tpmsFlTempC,
-                tpmsFrTempC = r.tpmsFrTempC ?: snapshot.tpmsFrTempC,
-                tpmsRlTempC = r.tpmsRlTempC ?: snapshot.tpmsRlTempC,
-                tpmsRrTempC = r.tpmsRrTempC ?: snapshot.tpmsRrTempC,
-                tpmsIsLive = r.tpmsIsLive ?: snapshot.tpmsIsLive,
-                fuelPercent = r.fuelPct ?: snapshot.fuelPercent,
-                fuelLiters = r.fuelLiters ?: snapshot.fuelLiters,
-                rangeKm = r.rangeKm ?: snapshot.rangeKm,
-                odoKm = r.odoKm ?: snapshot.odoKm,
-                avgFuelL100 = r.avgFuelL100 ?: snapshot.avgFuelL100,
-                oilLevelPct = r.oilLevelPct ?: snapshot.oilLevelPct,
-                maintKm = r.maintKm ?: snapshot.maintKm,
-                maintDays = r.maintDays ?: snapshot.maintDays,
-                indoorTempC = r.indoorC ?: snapshot.indoorTempC,
-                ambientTempC = r.ambientC ?: snapshot.ambientTempC,
-                coolantC = r.coolantC ?: snapshot.coolantC,
-                voltage = r.voltage ?: snapshot.voltage,
-                accelPercent = r.accelPct ?: snapshot.accelPercent,
-                brakePercent = r.brakePct ?: snapshot.brakePercent,
-                doorOpen = r.doorOpen ?: snapshot.doorOpen,
-                doorFlOpen = r.doorFlOpen ?: snapshot.doorFlOpen,
-                doorFrOpen = r.doorFrOpen ?: snapshot.doorFrOpen,
-                doorRlOpen = r.doorRlOpen ?: snapshot.doorRlOpen,
-                doorRrOpen = r.doorRrOpen ?: snapshot.doorRrOpen,
-                trunkOpen = r.trunkOpen ?: snapshot.trunkOpen
-            )
+            runCatching {
+                val safeStatus = if (r.fuelNoData) {
+                    "已同步实车（${r.sourceChannel} · 油量暂缺）"
+                } else {
+                    "已同步实车数据（${r.sourceChannel}）"
+                }
+                snapshot = snapshot.copy(
+                    ecarxAvailable = true,
+                    statusMessage = safeStatus,
+                    speedKmh = r.speedKmh ?: snapshot.speedKmh,
+                    rpm = r.rpm ?: snapshot.rpm,
+                    gear = r.gear ?: snapshot.gear,
+                    steeringAngleRaw = r.steeringAngleRaw?.takeIf { it.isFinite() } ?: snapshot.steeringAngleRaw,
+                    tpmsFlBar = r.tpmsFl?.takeIf { it.isFinite() } ?: snapshot.tpmsFlBar,
+                    tpmsFrBar = r.tpmsFr?.takeIf { it.isFinite() } ?: snapshot.tpmsFrBar,
+                    tpmsRlBar = r.tpmsRl?.takeIf { it.isFinite() } ?: snapshot.tpmsRlBar,
+                    tpmsRrBar = r.tpmsRr?.takeIf { it.isFinite() } ?: snapshot.tpmsRrBar,
+                    tpmsFlTempC = r.tpmsFlTempC ?: snapshot.tpmsFlTempC,
+                    tpmsFrTempC = r.tpmsFrTempC ?: snapshot.tpmsFrTempC,
+                    tpmsRlTempC = r.tpmsRlTempC ?: snapshot.tpmsRlTempC,
+                    tpmsRrTempC = r.tpmsRrTempC ?: snapshot.tpmsRrTempC,
+                    tpmsIsLive = r.tpmsIsLive ?: snapshot.tpmsIsLive,
+                    fuelPercent = r.fuelPct?.takeIf { it.isFinite() && it in 0f..100f } ?: snapshot.fuelPercent,
+                    fuelLiters = r.fuelLiters?.takeIf { it.isFinite() && it in 0f..120f } ?: snapshot.fuelLiters,
+                    rangeKm = r.rangeKm?.takeIf { it in 1..2000 } ?: snapshot.rangeKm,
+                    odoKm = r.odoKm?.takeIf { it in 1..999999 } ?: snapshot.odoKm,
+                    avgFuelL100 = r.avgFuelL100?.takeIf { it.isFinite() && it in 0.1f..60f } ?: snapshot.avgFuelL100,
+                    oilLevelPct = r.oilLevelPct?.takeIf { it in 0..100 } ?: snapshot.oilLevelPct,
+                    maintKm = r.maintKm?.takeIf { it in 0..100000 } ?: snapshot.maintKm,
+                    maintDays = r.maintDays?.takeIf { it in 0..1500 } ?: snapshot.maintDays,
+                    indoorTempC = r.indoorC?.takeIf { it.isFinite() } ?: snapshot.indoorTempC,
+                    ambientTempC = r.ambientC?.takeIf { it.isFinite() } ?: snapshot.ambientTempC,
+                    coolantC = r.coolantC ?: snapshot.coolantC,
+                    voltage = r.voltage?.takeIf { it.isFinite() } ?: snapshot.voltage,
+                    accelPercent = r.accelPct?.takeIf { it.isFinite() }?.coerceIn(0f, 100f) ?: snapshot.accelPercent,
+                    brakePercent = r.brakePct?.takeIf { it.isFinite() }?.coerceIn(0f, 100f) ?: snapshot.brakePercent,
+                    doorOpen = r.doorOpen ?: snapshot.doorOpen,
+                    doorFlOpen = r.doorFlOpen ?: snapshot.doorFlOpen,
+                    doorFrOpen = r.doorFrOpen ?: snapshot.doorFrOpen,
+                    doorRlOpen = r.doorRlOpen ?: snapshot.doorRlOpen,
+                    doorRrOpen = r.doorRrOpen ?: snapshot.doorRrOpen,
+                    trunkOpen = r.trunkOpen ?: snapshot.trunkOpen
+                )
+            }
         }
     }
     DisposableEffect(Unit) {
