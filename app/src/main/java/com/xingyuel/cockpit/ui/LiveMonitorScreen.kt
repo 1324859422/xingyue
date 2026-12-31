@@ -37,6 +37,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -1443,62 +1444,66 @@ private fun SteeringWheelLiveCard(
             Text("查看转角曲线 ↗", color = accent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
         }
 
-        // 下方 1:1 均分并占满剩余高度，避免底部大面积留白
+        // 下方 1:1 均分（固定自适应高度，竖屏不溢出、横屏与左侧三行等高不留空格）
+        val isCompact = LocalCompactLayout.current
+        val stageH = if (isCompact) 108.dp else 118.dp
+        val carW = if (isCompact) 90.dp else 98.dp
+        val carH = if (isCompact) 104.dp else 114.dp
+        val wheelSz = if (isCompact) 104.dp else 114.dp
         val estWheelDeg = abs(animatedAngle / 15f).coerceIn(0f, 35f)
         val estTurns = abs(animatedAngle / 360f)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(1f),
+                .height(stageH),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // 左侧：车身前轮俯视精细建模（随卡片高度自适应放大）
+            // 左侧：车身前轮俯视精细建模
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .padding(vertical = 4.dp),
+                    .clipToBounds(),
                 contentAlignment = Alignment.Center
             ) {
                 Canvas(
                     modifier = Modifier
-                        .fillMaxHeight()
-                        .aspectRatio(0.84f)
-                        .widthIn(max = 124.dp)
+                        .width(carW)
+                        .height(carH)
                 ) {
                     val cx = size.width / 2f
                     val wheelDeg = (-animatedAngle / 15f).coerceIn(-35f, 35f)
                     val axleY = size.height * 0.36f
                     val trackHalf = size.width * 0.36f
-                    val tireW = (size.width * 0.135f).coerceIn(11.dp.toPx(), 16.dp.toPx())
-                    val tireH = (size.height * 0.23f).coerceIn(24.dp.toPx(), 36.dp.toPx())
+                    val tireW = (size.width * 0.135f).coerceIn(10.dp.toPx(), 14.dp.toPx())
+                    val tireH = (size.height * 0.23f).coerceIn(22.dp.toPx(), 30.dp.toPx())
 
                     // 车身轮廓底影与前大灯微光
                     drawRoundRect(
                         color = border.copy(alpha = 0.28f),
                         topLeft = Offset(cx - trackHalf + 4.dp.toPx(), size.height * 0.08f),
                         size = Size((trackHalf - 4.dp.toPx()) * 2f, size.height * 0.84f),
-                        cornerRadius = CornerRadius(16.dp.toPx(), 16.dp.toPx())
+                        cornerRadius = CornerRadius(14.dp.toPx(), 14.dp.toPx())
                     )
                     // 前挡风玻璃微透轮廓
                     drawRoundRect(
                         color = textPrimary.copy(alpha = 0.07f),
-                        topLeft = Offset(cx - trackHalf + 11.dp.toPx(), size.height * 0.26f),
-                        size = Size((trackHalf - 11.dp.toPx()) * 2f, size.height * 0.17f),
-                        cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx())
+                        topLeft = Offset(cx - trackHalf + 10.dp.toPx(), size.height * 0.26f),
+                        size = Size((trackHalf - 10.dp.toPx()) * 2f, size.height * 0.17f),
+                        cornerRadius = CornerRadius(5.dp.toPx(), 5.dp.toPx())
                     )
                     // 前大灯微光
                     drawRoundRect(
                         color = accent.copy(alpha = 0.38f),
-                        topLeft = Offset(cx - trackHalf + 9.dp.toPx(), size.height * 0.105f),
-                        size = Size(14.dp.toPx(), 4.dp.toPx()),
+                        topLeft = Offset(cx - trackHalf + 8.dp.toPx(), size.height * 0.105f),
+                        size = Size(12.dp.toPx(), 3.5.dp.toPx()),
                         cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
                     )
                     drawRoundRect(
                         color = accent.copy(alpha = 0.38f),
-                        topLeft = Offset(cx + trackHalf - 23.dp.toPx(), size.height * 0.105f),
-                        size = Size(14.dp.toPx(), 4.dp.toPx()),
+                        topLeft = Offset(cx + trackHalf - 20.dp.toPx(), size.height * 0.105f),
+                        size = Size(12.dp.toPx(), 3.5.dp.toPx()),
                         cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
                     )
                     // 转向拉杆与中线
@@ -1506,7 +1511,7 @@ private fun SteeringWheelLiveCard(
                         color = textSecondary.copy(alpha = 0.55f),
                         start = Offset(cx - trackHalf, axleY),
                         end = Offset(cx + trackHalf, axleY),
-                        strokeWidth = 3.2.dp.toPx(),
+                        strokeWidth = 3.dp.toPx(),
                         cap = StrokeCap.Round
                     )
                     drawLine(
@@ -1529,7 +1534,7 @@ private fun SteeringWheelLiveCard(
                             color = textPrimary.copy(alpha = 0.36f),
                             topLeft = Offset(wx - tireW / 2f, rearAxleY - tireH * 0.46f),
                             size = Size(tireW, tireH * 0.92f),
-                            cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+                            cornerRadius = CornerRadius(3.5.dp.toPx(), 3.5.dp.toPx())
                         )
                     }
                     // 左右前轮随转向角同步偏转
@@ -1540,13 +1545,13 @@ private fun SteeringWheelLiveCard(
                                 color = textPrimary.copy(alpha = 0.92f),
                                 topLeft = Offset(wx - tireW / 2f, axleY - tireH / 2f),
                                 size = Size(tireW, tireH),
-                                cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+                                cornerRadius = CornerRadius(3.5.dp.toPx(), 3.5.dp.toPx())
                             )
                             drawLine(
                                 color = wheelColor,
                                 start = Offset(wx, axleY - tireH * 0.44f),
                                 end = Offset(wx, axleY - tireH * 0.10f),
-                                strokeWidth = 2.6.dp.toPx(),
+                                strokeWidth = 2.4.dp.toPx(),
                                 cap = StrokeCap.Round
                             )
                         }
@@ -1554,28 +1559,25 @@ private fun SteeringWheelLiveCard(
                         drawLine(
                             color = wheelColor.copy(alpha = 0.65f),
                             start = pivot,
-                            end = Offset(wx + (cos(rad) * tireH * 0.98f).toFloat(), axleY + (sin(rad) * tireH * 0.98f).toFloat()),
-                            strokeWidth = 2.dp.toPx(),
+                            end = Offset(wx + (cos(rad) * tireH * 0.96f).toFloat(), axleY + (sin(rad) * tireH * 0.96f).toFloat()),
+                            strokeWidth = 1.8.dp.toPx(),
                             cap = StrokeCap.Round
                         )
                     }
-                    drawCircle(color = wheelColor, radius = 4.2.dp.toPx(), center = Offset(cx, axleY))
+                    drawCircle(color = wheelColor, radius = 3.8.dp.toPx(), center = Offset(cx, axleY))
                 }
             }
 
-            // 右侧：放大运动方向盘（自适应卡片高度）
+            // 右侧：运动方向盘
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .padding(vertical = 4.dp),
+                    .clipToBounds(),
                 contentAlignment = Alignment.Center
             ) {
                 Canvas(
-                    modifier = Modifier
-                        .fillMaxHeight()
-                        .aspectRatio(1f)
-                        .widthIn(max = 140.dp)
+                    modifier = Modifier.size(wheelSz)
                 ) {
                     val center = Offset(size.width / 2f, size.height / 2f)
                     val outerR = size.minDimension * 0.46f
@@ -1586,17 +1588,17 @@ private fun SteeringWheelLiveCard(
                         color = border.copy(alpha = 0.7f),
                         radius = outerR,
                         center = center,
-                        style = Stroke(width = 1.6.dp.toPx())
+                        style = Stroke(width = 1.5.dp.toPx())
                     )
                     for (deg in 0 until 360 step 30) {
                         val rad = (deg - 90) * PI / 180.0
                         val isMajor = deg % 90 == 0
-                        val inner = outerR - (if (isMajor) 6.dp.toPx() else 3.5.dp.toPx())
+                        val inner = outerR - (if (isMajor) 5.5.dp.toPx() else 3.dp.toPx())
                         drawLine(
                             color = if (isMajor) wheelColor.copy(alpha = 0.8f) else textSecondary.copy(alpha = 0.35f),
                             start = Offset(center.x + (cos(rad) * inner).toFloat(), center.y + (sin(rad) * inner).toFloat()),
                             end = Offset(center.x + (cos(rad) * outerR).toFloat(), center.y + (sin(rad) * outerR).toFloat()),
-                            strokeWidth = if (isMajor) 2.2.dp.toPx() else 1.2.dp.toPx(),
+                            strokeWidth = if (isMajor) 2.dp.toPx() else 1.1.dp.toPx(),
                             cap = StrokeCap.Round
                         )
                     }
@@ -1608,54 +1610,54 @@ private fun SteeringWheelLiveCard(
                             color = bgPanel,
                             radius = wheelR,
                             center = center,
-                            style = Stroke(width = 9.dp.toPx())
+                            style = Stroke(width = 8.dp.toPx())
                         )
                         // 方向盘主轮圈
                         drawCircle(
                             color = textPrimary.copy(alpha = 0.88f),
                             radius = wheelR,
                             center = center,
-                            style = Stroke(width = 6.2.dp.toPx())
+                            style = Stroke(width = 5.5.dp.toPx())
                         )
                         // 三幅辐条（9点、3点、6点）
-                        val spokeW = 5.5.dp.toPx()
+                        val spokeW = 4.8.dp.toPx()
                         drawLine(
                             color = textPrimary.copy(alpha = 0.80f),
                             start = Offset(center.x - wheelR + 2.dp.toPx(), center.y + 1.dp.toPx()),
-                            end = Offset(center.x - 9.dp.toPx(), center.y + 1.dp.toPx()),
+                            end = Offset(center.x - 8.dp.toPx(), center.y + 1.dp.toPx()),
                             strokeWidth = spokeW,
                             cap = StrokeCap.Round
                         )
                         drawLine(
                             color = textPrimary.copy(alpha = 0.80f),
                             start = Offset(center.x + wheelR - 2.dp.toPx(), center.y + 1.dp.toPx()),
-                            end = Offset(center.x + 9.dp.toPx(), center.y + 1.dp.toPx()),
+                            end = Offset(center.x + 8.dp.toPx(), center.y + 1.dp.toPx()),
                             strokeWidth = spokeW,
                             cap = StrokeCap.Round
                         )
                         drawLine(
                             color = textPrimary.copy(alpha = 0.80f),
                             start = Offset(center.x, center.y + wheelR - 2.dp.toPx()),
-                            end = Offset(center.x, center.y + 9.dp.toPx()),
+                            end = Offset(center.x, center.y + 8.dp.toPx()),
                             strokeWidth = spokeW,
                             cap = StrokeCap.Round
                         )
                         // 中心气囊盖
-                        val hubR = (size.minDimension * 0.095f).coerceIn(10.5.dp.toPx(), 13.5.dp.toPx())
+                        val hubR = (size.minDimension * 0.095f).coerceIn(9.5.dp.toPx(), 12.dp.toPx())
                         drawCircle(color = bgPanel, radius = hubR, center = center)
                         drawCircle(
                             color = wheelColor,
                             radius = hubR,
                             center = center,
-                            style = Stroke(width = 2.2.dp.toPx())
+                            style = Stroke(width = 2.dp.toPx())
                         )
-                        drawCircle(color = wheelColor.copy(alpha = 0.85f), radius = 3.5.dp.toPx(), center = center)
+                        drawCircle(color = wheelColor.copy(alpha = 0.85f), radius = 3.2.dp.toPx(), center = center)
                         // 顶部 12 点回正红标线
                         drawLine(
                             color = Color(0xFFDC2626),
-                            start = Offset(center.x, center.y - wheelR - 3.5.dp.toPx()),
-                            end = Offset(center.x, center.y - wheelR + 3.5.dp.toPx()),
-                            strokeWidth = 3.8.dp.toPx(),
+                            start = Offset(center.x, center.y - wheelR - 3.dp.toPx()),
+                            end = Offset(center.x, center.y - wheelR + 3.dp.toPx()),
+                            strokeWidth = 3.4.dp.toPx(),
                             cap = StrokeCap.Round
                         )
                     }
