@@ -36,7 +36,7 @@ enum class SeatAxis(
 }
 
 data class PassengerSeatSlot(
-    val index: Int, // 0 = 迎宾, 1 = 记忆1, 2 = 记忆2
+    val index: Int, // 0 = 迎宾1, 1 = 迎宾2
     val label: String,
     val slideNetMs: Long = 0L,
     val heightNetMs: Long = 0L,
@@ -45,12 +45,10 @@ data class PassengerSeatSlot(
 )
 
 /**
- * V16.3 主/副驾座椅电动调节 + 副驾迎宾（净时间录制 + 双层防堵转归零）控制器：
- * - areaId = 1（主驾四轴：前后/高低/靠背/坐垫）
- * - areaId = 4（副驾三轴：前后/高低/靠背；2021 款星越L 副驾物理无坐垫电机）
- * - 净时间录制：基准归零 -> 开始录制 -> 按住计时/松手暂停/正反自动加减/过滤 <0.15s 误触 -> 保存到 迎宾/1/2
- * - 双层防堵转归零：传感器连续 0.6s 无变化即停 + 7.5s 硬超时兜底
- * - 最高优先级打断：点击任意按钮或急停立刻中止任务队列并下发 0
+ * V16.5 主/副驾座椅电动调节 + 副驾迎宾（长按实时线性刻度 + 归零自检同步 + 双层防堵转）：
+ * - 副驾迎宾 2 个槽位：「迎宾1」与「迎宾2」（开副驾门且 P 挡/车速为 0 自动触发「迎宾1」）
+ * - 长按实时线性推演：按住期间每 30ms 平滑推进滑轨刻度与录制净秒数，松手即停
+ * - 归零自检锚定：基准归零到达最右端后，刻度精准定格最右 1.0f，回放时同步线性跟随
  */
 object SeatMotorController {
     private const val PREFS = "xyl_seat_motor_prefs"
@@ -60,6 +58,7 @@ object SeatMotorController {
     private const val MIN_VALID_HOLD_MS = 150L
     private const val STALL_DETECT_MS = 600L
     private const val HOME_HARD_TIMEOUT_MS = 7_500L
+    private const val FULL_SLIDE_TRAVEL_MS = 6_500f
     private const val WELCOME_COOLDOWN_MS = 8_000L
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -71,6 +70,12 @@ object SeatMotorController {
     private var activeHoldStartMs: Long = 0L
     private var safetyStopRunnable: Runnable? = null
     private var autoTaskJob: Job? = null
+    private var liveHoldTickerJob: Job? = null
+
+    // 录制基准值（每次按下前的已累计净毫秒，便于按住期间实时线性累加）
+    private var baseRecSlideMs: Long = 0L
+    private var baseRecHeightMs: Long = 0L
+    private var baseRecReclineMs: Long = 0L
 
     private val _statusText = MutableStateFlow("待机（按住移动，松手即停）")
     val statusText: StateFlow<String> = _statusText.asStateFlow()
@@ -84,7 +89,7 @@ object SeatMotorController {
     private val _reversedMap = MutableStateFlow<Map<String, Boolean>>(emptyMap())
     val reversedMap: StateFlow<Map<String, Boolean>> = _reversedMap.asStateFlow()
 
-    // 副驾迎宾与 3 槽位状态
+    // 副驾迎宾总开关与 2 槽位（迎宾1 / 迎宾2）
     private val _welcomeEnabled = MutableStateFlow(false)
     val welcomeEnabled: StateFlow<Boolean> = _welcomeEnabled.asStateFlow()
 
@@ -93,14 +98,16 @@ object SeatMotorController {
 
     private val _slots = MutableStateFlow(
         listOf(
-            PassengerSeatSlot(0, "迎宾"),
-            PassengerSeatSlot(1, "1"),
-            PassengerSeatSlot(2, "2")
+            PassengerSeatSlot(0, "迎宾1"),
+            PassengerSeatSlot(1, "迎宾2")
         )
     )
     val slots: StateFlow<List<PassengerSeatSlot>> = _slots.asStateFlow()
 
-    // 录制状态与实时净时间（毫秒）
+    // 归零自检状态 & 录制状态
+    private val _passHomed = MutableStateFlow(false)
+    val passHomed: StateFlow<Boolean> = _passHomed.asStateFlow()
+
     private val _isRecording = MutableStateFlow(false)
     val isRecording: StateFlow<Boolean> = _isRecording.asStateFlow()
 
@@ -116,7 +123,7 @@ object SeatMotorController {
     private val _recReclineMs = MutableStateFlow(0L)
     val recReclineMs: StateFlow<Long> = _recReclineMs.asStateFlow()
 
-    // 滑轨极简刻度尺视觉进度（0f=最前，0.5f=居中，1f=最后）
+    // 滑轨极简刻度尺线性进度（0f=最前，0.5f=居中，1f=最后/归零原点）
     private val _driverSlideProgress = MutableStateFlow(0.5f)
     val driverSlideProgress: StateFlow<Float> = _driverSlideProgress.asStateFlow()
 
@@ -144,8 +151,12 @@ object SeatMotorController {
         }
         _reversedMap.value = map
         _welcomeEnabled.value = sp.getBoolean("pass_welcome_enabled", false)
-        _selectedSlotIndex.value = sp.getInt("pass_selected_slot", 0).coerceIn(0, 2)
-        val loadedSlots = listOf(0 to "迎宾", 1 to "1", 2 to "2").map { (idx, lbl) ->
+        _selectedSlotIndex.value = sp.getInt("pass_selected_slot", 0).coerceIn(0, 1)
+        _passHomed.value = sp.getBoolean("pass_homed", false)
+        _driverSlideProgress.value = sp.getFloat("driver_slide_prog", 0.5f).coerceIn(0f, 1f)
+        _passSlideProgress.value = sp.getFloat("pass_slide_prog", if (_passHomed.value) 1f else 0.5f).coerceIn(0f, 1f)
+
+        val loadedSlots = listOf(0 to "迎宾1", 1 to "迎宾2").map { (idx, lbl) ->
             PassengerSeatSlot(
                 index = idx,
                 label = lbl,
@@ -156,6 +167,15 @@ object SeatMotorController {
             )
         }
         _slots.value = loadedSlots
+    }
+
+    private fun saveProgress(context: Context) {
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putFloat("driver_slide_prog", _driverSlideProgress.value)
+            .putFloat("pass_slide_prog", _passSlideProgress.value)
+            .putBoolean("pass_homed", _passHomed.value)
+            .apply()
     }
 
     fun isReversed(context: Context, axis: SeatAxis, areaId: Int = AREA_PASSENGER): Boolean {
@@ -184,12 +204,12 @@ object SeatMotorController {
             .edit()
             .putBoolean("pass_welcome_enabled", enabled)
             .apply()
-        CockpitBannerBus.show(if (enabled) "副驾迎宾已开启（P挡/车速0开副驾门触发）" else "副驾迎宾已关闭")
+        CockpitBannerBus.show(if (enabled) "副驾迎宾已开启（P挡/车速0开副驾门触发迎宾1）" else "副驾迎宾已关闭")
     }
 
     fun selectSlot(context: Context, slotIdx: Int) {
         ensureLoaded(context)
-        val safeIdx = slotIdx.coerceIn(0, 2)
+        val safeIdx = slotIdx.coerceIn(0, 1)
         _selectedSlotIndex.value = safeIdx
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit()
@@ -197,19 +217,21 @@ object SeatMotorController {
             .apply()
     }
 
+    fun formatSlotSummary(slot: PassengerSeatSlot): String {
+        if (!slot.saved) return "尚未录制"
+        val parts = mutableListOf<String>()
+        parts.add(String.format(Locale.US, "前后 %+.1fs", slot.slideNetMs / 1000.0))
+        parts.add(String.format(Locale.US, "靠背 %+.1fs", slot.reclineNetMs / 1000.0))
+        if (slot.heightNetMs != 0L) parts.add(String.format(Locale.US, "高低 %+.1fs", slot.heightNetMs / 1000.0))
+        return parts.joinToString(" · ")
+    }
+
     fun formatRecordingSummary(): String {
         val parts = mutableListOf<String>()
-        val s = _recSlideMs.value
-        val r = _recReclineMs.value
-        val h = _recHeightMs.value
-        if (s != 0L || (r == 0L && h == 0L)) {
-            parts.add(String.format(Locale.US, "前后 %+.1fs", s / 1000.0))
-        }
-        if (r != 0L) {
-            parts.add(String.format(Locale.US, "靠背 %+.1fs", r / 1000.0))
-        }
-        if (h != 0L) {
-            parts.add(String.format(Locale.US, "高低 %+.1fs", h / 1000.0))
+        parts.add(String.format(Locale.US, "前后 %+.1fs", _recSlideMs.value / 1000.0))
+        parts.add(String.format(Locale.US, "靠背 %+.1fs", _recReclineMs.value / 1000.0))
+        if (_recHeightMs.value != 0L) {
+            parts.add(String.format(Locale.US, "高低 %+.1fs", _recHeightMs.value / 1000.0))
         }
         return parts.joinToString(" · ")
     }
@@ -217,6 +239,9 @@ object SeatMotorController {
     fun startRecording() {
         if (_isAutoRunning.value) return
         _isRecording.value = true
+        _recSlideMs.value = 0L
+        _recHeightMs.value = 0L
+        _recReclineMs.value = 0L
         _statusText.value = "录制中：按住微调副驾位置，调好后点保存"
         CockpitBannerBus.show("开始录制副驾位置（按住计时，松手暂停）")
     }
@@ -232,7 +257,7 @@ object SeatMotorController {
 
     fun saveRecordingToSlot(context: Context, slotIdx: Int = _selectedSlotIndex.value) {
         ensureLoaded(context)
-        val idx = slotIdx.coerceIn(0, 2)
+        val idx = slotIdx.coerceIn(0, 1)
         val s = _recSlideMs.value
         val h = _recHeightMs.value
         val r = _recReclineMs.value
@@ -248,15 +273,12 @@ object SeatMotorController {
             else slot
         }
         _isRecording.value = false
-        val name = if (idx == 0) "迎宾位" else "记忆 $idx"
+        val name = if (idx == 0) "迎宾1" else "迎宾2"
         val summary = formatRecordingSummary()
         _statusText.value = "已保存副驾$name（$summary）"
         CockpitBannerBus.show("已保存副驾$name：$summary")
     }
 
-    /**
-     * 最高优先级打断：立刻取消任何正在运行的归零/迎宾/回放协程，并下发停止指令 0
-     */
     fun interruptAutoTask(context: Context, notify: Boolean = false) {
         val wasRunning = autoTaskJob?.isActive == true || _isAutoRunning.value
         autoTaskJob?.cancel()
@@ -272,15 +294,16 @@ object SeatMotorController {
     }
 
     /**
-     * 副驾基准归零（双层防堵转保护：传感器 0.6s 无变化即停 + 7.5s 硬超时兜底）
+     * 副驾基准归零 + 自检同步（双层防堵转保护：传感器 0.6s 无变化即停 + 7.5s 硬超时兜底）
+     * 归零期间刻度尺实时线性滑向最右侧 1.0f，完成后锚定原点 0.0s
      */
     fun startBaselineZero(context: Context) {
         ensureLoaded(context)
         interruptAutoTask(context, notify = false)
         _isRecording.value = false
         _isAutoRunning.value = true
-        _statusText.value = "副驾基准归零中（双层防堵转保护）..."
-        CockpitBannerBus.show("副驾正在安全归零至原点 0.0s...")
+        _statusText.value = "副驾基准归零自检中（双层防堵转保护）..."
+        CockpitBannerBus.show("副驾正在安全归零并校准刻度基准...")
 
         autoTaskJob = autoScope.launch {
             try {
@@ -290,8 +313,10 @@ object SeatMotorController {
                 _recHeightMs.value = 0L
                 _recReclineMs.value = 0L
                 _passSlideProgress.value = 1f
-                _statusText.value = "副驾已归零至原点 0.0s，可点击「开始录制」"
-                CockpitBannerBus.show("副驾已安全归零（0.0s），可点「开始录制」")
+                _passHomed.value = true
+                saveProgress(context)
+                _statusText.value = "副驾已归零至最右基准 0.0s，可开始录制"
+                CockpitBannerBus.show("副驾已安全归零并同步刻度至最右基准（0.0s）")
             } finally {
                 stopPassengerMotorsNow(context)
                 _isAutoRunning.value = false
@@ -301,17 +326,14 @@ object SeatMotorController {
         }
     }
 
-    /**
-     * 执行副驾迎宾或恢复自定义记忆位（先安全归零 -> 再按最终净秒数一次性连续运行直达终点）
-     */
     fun recallPassengerSlot(context: Context, slotIdx: Int, fromAutoWelcome: Boolean = false) {
         ensureLoaded(context)
-        val idx = slotIdx.coerceIn(0, 2)
+        val idx = slotIdx.coerceIn(0, 1)
         val slot = _slots.value.firstOrNull { it.index == idx } ?: return
-        val name = if (idx == 0) "迎宾位" else "记忆位 $idx"
+        val name = if (idx == 0) "迎宾1" else "迎宾2"
         if (!slot.saved) {
             if (!fromAutoWelcome) {
-                CockpitBannerBus.show("副驾${name}尚未录制，请先「基准归零 → 开始录制」")
+                CockpitBannerBus.show("副驾${name}尚未录制，请点右上角「⚙ 录制」进行设置")
             }
             return
         }
@@ -320,15 +342,17 @@ object SeatMotorController {
         _isAutoRunning.value = true
         _selectedSlotIndex.value = idx
         _statusText.value = "正在执行副驾$name（先安全归零）..."
-        CockpitBannerBus.show(if (fromAutoWelcome) "检测到开副驾门，自动执行副驾迎宾..." else "正在恢复副驾$name...")
+        CockpitBannerBus.show(if (fromAutoWelcome) "检测到开副驾门，自动执行副驾迎宾1..." else "正在恢复副驾$name...")
 
         autoTaskJob = autoScope.launch {
             try {
-                // 1. 先执行双层防堵转安全归零
+                // 1. 先执行双层防堵转安全归零（刻度同步滑向最右 1.0f）
                 homePassengerAxesSafely(context)
                 if (!isActive) return@launch
+                _passSlideProgress.value = 1f
+                _passHomed.value = true
 
-                // 2. 按保存的最终净秒数一次性连续运行直达终点
+                // 2. 按保存的最终净秒数一次性连续运行直达终点，刻度同步线性跟随
                 val moves = listOf(
                     SeatAxis.SLIDE to slot.slideNetMs,
                     SeatAxis.RECLINE to slot.reclineNetMs,
@@ -341,13 +365,10 @@ object SeatMotorController {
                     val dirA = netMs > 0L
                     _statusText.value = "副驾${name}：${axis.label}移动中..."
                     runSingleAxisTimed(context, AREA_PASSENGER, axis, dirA, absMs.coerceAtMost(HOME_HARD_TIMEOUT_MS))
-                    if (axis == SeatAxis.SLIDE) {
-                        val delta = (netMs / 7500f).coerceIn(-1f, 1f)
-                        _passSlideProgress.value = (1f - delta).coerceIn(0.05f, 0.95f)
-                    }
                     delay(120L)
                 }
                 if (isActive) {
+                    saveProgress(context)
                     _statusText.value = "副驾$name 已到位"
                     CockpitBannerBus.show("副驾$name 已调整到位")
                 }
@@ -360,9 +381,6 @@ object SeatMotorController {
         }
     }
 
-    /**
-     * 实车遥测回调：监听副驾车门打开 + P挡且车速为0 自动触发副驾迎宾
-     */
     fun onVehicleTelemetry(context: Context, doorFrOpen: Boolean, gear: String, speedKmh: Int) {
         ensureLoaded(context)
         val risingEdge = doorFrOpen && !lastDoorFrOpen
@@ -377,15 +395,9 @@ object SeatMotorController {
         recallPassengerSlot(context, 0, fromAutoWelcome = true)
     }
 
-    /**
-     * 双层防堵转归零核心实现：
-     * - 第一层：轮询传感器 absPosId，连续 0.6s 数值无变化即判定已顶到机械限位，立刻下发停止 0
-     * - 第二层：无论有无传感器反馈，严格限制最大时长 7.5s，到点无条件强制下发停止 0
-     */
     private suspend fun homePassengerAxesSafely(context: Context) {
-        // 副驾仅归零前后（退至最后基准）与靠背（立至基准）
         val homeSteps = listOf(
-            SeatAxis.SLIDE to false, // 后退归零
+            SeatAxis.SLIDE to false, // 后退归零至最右基准
             SeatAxis.RECLINE to true // 立起归零
         )
         for ((axis, homeDirA) in homeSteps) {
@@ -397,12 +409,25 @@ object SeatMotorController {
             _statusText.value = "副驾${axis.label}安全归零中..."
 
             val started = writeFunctionValue(context, axis.functionId, AREA_PASSENGER, value)
+            val startMs = SystemClock.elapsedRealtime()
+            val startSlideProg = _passSlideProgress.value
+
             if (!started) {
+                // 离线/模拟演示模式：平滑演示归零到最右 1.0f（1.2秒完成）
+                if (axis == SeatAxis.SLIDE) {
+                    val simDur = 900L
+                    while (autoScope.isActive) {
+                        val el = SystemClock.elapsedRealtime() - startMs
+                        val frac = (el.toFloat() / simDur).coerceIn(0f, 1f)
+                        _passSlideProgress.value = startSlideProg + (1f - startSlideProg) * frac
+                        if (frac >= 1f) break
+                        delay(25L)
+                    }
+                }
                 writeFunctionValue(context, axis.functionId, AREA_PASSENGER, 0)
                 continue
             }
 
-            val startMs = SystemClock.elapsedRealtime()
             var lastPos: Int? = readFunctionValue(context, axis.absPosId, AREA_PASSENGER)
             var lastChangeMs = startMs
             var sensorValid = lastPos != null
@@ -410,12 +435,14 @@ object SeatMotorController {
             try {
                 while (autoScope.isActive) {
                     val now = SystemClock.elapsedRealtime()
-                    // 第二层：7.5s 硬超时兜底
-                    if (now - startMs >= HOME_HARD_TIMEOUT_MS) {
+                    val elapsed = now - startMs
+                    if (axis == SeatAxis.SLIDE) {
+                        _passSlideProgress.value = (startSlideProg + elapsed / FULL_SLIDE_TRAVEL_MS).coerceIn(0f, 1f)
+                    }
+                    if (elapsed >= HOME_HARD_TIMEOUT_MS) {
                         break
                     }
-                    delay(120L)
-                    // 第一层：传感器位置监测（连续 0.6s 无变化即判定顶到机械限位）
+                    delay(100L)
                     val curPos = withTimeoutOrNull(180L) {
                         readFunctionValue(context, axis.absPosId, AREA_PASSENGER)
                     }
@@ -428,7 +455,6 @@ object SeatMotorController {
                             lastPos = curPos
                             lastChangeMs = now
                         } else if (now - lastChangeMs >= STALL_DETECT_MS) {
-                            // 连续 0.6s 无变化 -> 顶到限位，立刻停止
                             break
                         }
                     }
@@ -436,7 +462,10 @@ object SeatMotorController {
             } finally {
                 writeFunctionValue(context, axis.functionId, AREA_PASSENGER, 0)
             }
-            delay(150L)
+            if (axis == SeatAxis.SLIDE) {
+                _passSlideProgress.value = 1f
+            }
+            delay(140L)
         }
     }
 
@@ -451,9 +480,19 @@ object SeatMotorController {
         val value = if (useDirA) axis.dirAValue else axis.dirBValue
         _movingArea.value = areaId
         _movingAxis.value = axis
+        val startMs = SystemClock.elapsedRealtime()
+        val startProg = if (areaId == AREA_DRIVER) _driverSlideProgress.value else _passSlideProgress.value
+        val dirSign = if (isDirA) -1f else 1f
         try {
-            if (writeFunctionValue(context, axis.functionId, areaId, value)) {
-                delay(durationMs)
+            writeFunctionValue(context, axis.functionId, areaId, value)
+            while (autoScope.isActive) {
+                val elapsed = SystemClock.elapsedRealtime() - startMs
+                if (axis == SeatAxis.SLIDE) {
+                    val p = (startProg + dirSign * (elapsed / FULL_SLIDE_TRAVEL_MS)).coerceIn(0.02f, 0.98f)
+                    if (areaId == AREA_DRIVER) _driverSlideProgress.value = p else _passSlideProgress.value = p
+                }
+                if (elapsed >= durationMs) break
+                delay(28L)
             }
         } finally {
             writeFunctionValue(context, axis.functionId, areaId, 0)
@@ -462,7 +501,6 @@ object SeatMotorController {
 
     fun startMove(context: Context, axis: SeatAxis, isDirA: Boolean, areaId: Int = AREA_PASSENGER): Boolean {
         ensureLoaded(context)
-        // 最高优先级打断：手动按任意座椅按钮立即终止归零/迎宾队列
         if (_isAutoRunning.value) {
             interruptAutoTask(context, notify = true)
         }
@@ -480,8 +518,35 @@ object SeatMotorController {
         activeAxis = axis
         activeIsDirA = isDirA
         activeHoldStartMs = SystemClock.elapsedRealtime()
+        baseRecSlideMs = _recSlideMs.value
+        baseRecHeightMs = _recHeightMs.value
+        baseRecReclineMs = _recReclineMs.value
         _movingArea.value = areaId
         _movingAxis.value = axis
+
+        // V16.5 长按实时线性推进协程（滑轨刻度 + 录制净秒数每 30ms 平滑线性更新）
+        liveHoldTickerJob?.cancel()
+        val startProg = if (areaId == AREA_DRIVER) _driverSlideProgress.value else _passSlideProgress.value
+        val dirSign = if (isDirA) -1f else 1f
+        liveHoldTickerJob = autoScope.launch {
+            while (isActive && activeAxis == axis && activeArea == areaId) {
+                val elapsed = (SystemClock.elapsedRealtime() - activeHoldStartMs).coerceAtLeast(0L)
+                if (axis == SeatAxis.SLIDE) {
+                    val p = (startProg + dirSign * (elapsed / FULL_SLIDE_TRAVEL_MS)).coerceIn(0f, 1f)
+                    if (areaId == AREA_DRIVER) _driverSlideProgress.value = p else _passSlideProgress.value = p
+                }
+                if (_isRecording.value && areaId == AREA_PASSENGER && elapsed >= MIN_VALID_HOLD_MS) {
+                    val signed = if (isDirA) elapsed else -elapsed
+                    when (axis) {
+                        SeatAxis.SLIDE -> _recSlideMs.value = (baseRecSlideMs + signed).coerceIn(-HOME_HARD_TIMEOUT_MS, HOME_HARD_TIMEOUT_MS)
+                        SeatAxis.HEIGHT -> _recHeightMs.value = (baseRecHeightMs + signed).coerceIn(-HOME_HARD_TIMEOUT_MS, HOME_HARD_TIMEOUT_MS)
+                        SeatAxis.RECLINE -> _recReclineMs.value = (baseRecReclineMs + signed).coerceIn(-HOME_HARD_TIMEOUT_MS, HOME_HARD_TIMEOUT_MS)
+                        SeatAxis.CUSHION -> Unit
+                    }
+                }
+                delay(30L)
+            }
+        }
 
         if (ok) {
             _statusText.value = "${sName}${axis.label}${dirLabel}中（松手即停）"
@@ -493,6 +558,8 @@ object SeatMotorController {
     }
 
     fun stopAxis(context: Context, axis: SeatAxis, areaId: Int = AREA_PASSENGER) {
+        liveHoldTickerJob?.cancel()
+        liveHoldTickerJob = null
         safetyStopRunnable?.let { mainHandler.removeCallbacks(it) }
         safetyStopRunnable = null
         writeFunctionValue(context, axis.functionId, areaId, 0)
@@ -503,25 +570,26 @@ object SeatMotorController {
         } else 0L
         val wasDirA = activeIsDirA
 
-        // 实时更新滑轨刻度尺视觉进度（按住时长映射到 0..1）
-        if (axis == SeatAxis.SLIDE && heldMs >= 50L) {
-            val delta = (heldMs / 6500f) * if (wasDirA) -1f else 1f
-            if (areaId == AREA_DRIVER) {
-                _driverSlideProgress.value = (_driverSlideProgress.value + delta).coerceIn(0.05f, 0.95f)
+        // 最终精确结算录制净时间（过滤 <0.15s 误触抖动）
+        if (_isRecording.value && areaId == AREA_PASSENGER) {
+            if (heldMs >= MIN_VALID_HOLD_MS) {
+                val signed = if (wasDirA) heldMs else -heldMs
+                when (axis) {
+                    SeatAxis.SLIDE -> _recSlideMs.value = (baseRecSlideMs + signed).coerceIn(-HOME_HARD_TIMEOUT_MS, HOME_HARD_TIMEOUT_MS)
+                    SeatAxis.HEIGHT -> _recHeightMs.value = (baseRecHeightMs + signed).coerceIn(-HOME_HARD_TIMEOUT_MS, HOME_HARD_TIMEOUT_MS)
+                    SeatAxis.RECLINE -> _recReclineMs.value = (baseRecReclineMs + signed).coerceIn(-HOME_HARD_TIMEOUT_MS, HOME_HARD_TIMEOUT_MS)
+                    SeatAxis.CUSHION -> Unit
+                }
             } else {
-                _passSlideProgress.value = (_passSlideProgress.value + delta).coerceIn(0.05f, 0.95f)
+                // 过滤抖动，恢复按下前净值
+                _recSlideMs.value = baseRecSlideMs
+                _recHeightMs.value = baseRecHeightMs
+                _recReclineMs.value = baseRecReclineMs
             }
         }
 
-        // 副驾净时间录制累计（过滤 <0.15s 误触抖动，正反方向自动加减）
-        if (_isRecording.value && areaId == AREA_PASSENGER && heldMs >= MIN_VALID_HOLD_MS) {
-            val signed = if (wasDirA) heldMs else -heldMs
-            when (axis) {
-                SeatAxis.SLIDE -> _recSlideMs.value = (_recSlideMs.value + signed).coerceIn(-HOME_HARD_TIMEOUT_MS, HOME_HARD_TIMEOUT_MS)
-                SeatAxis.HEIGHT -> _recHeightMs.value = (_recHeightMs.value + signed).coerceIn(-HOME_HARD_TIMEOUT_MS, HOME_HARD_TIMEOUT_MS)
-                SeatAxis.RECLINE -> _recReclineMs.value = (_recReclineMs.value + signed).coerceIn(-HOME_HARD_TIMEOUT_MS, HOME_HARD_TIMEOUT_MS)
-                SeatAxis.CUSHION -> Unit
-            }
+        if (axis == SeatAxis.SLIDE) {
+            saveProgress(context)
         }
 
         if (activeAxis == axis && activeArea == areaId) {
@@ -539,6 +607,8 @@ object SeatMotorController {
     }
 
     fun stopAll(context: Context) {
+        liveHoldTickerJob?.cancel()
+        liveHoldTickerJob = null
         interruptAutoTask(context, notify = false)
         safetyStopRunnable?.let { mainHandler.removeCallbacks(it) }
         safetyStopRunnable = null

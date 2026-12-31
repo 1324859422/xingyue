@@ -38,9 +38,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * V16.3 全 App 统一「顶部悬浮灵动胶囊」交互菜单模型：
- * 所有会推挤页面布局的展开条（车控加热/通风档位、座椅方向校准、音效门未关秒数、AI 播报通道）
- * 全部收口到根布局最顶层 Overlay 居中悬浮弹出，0px 位移，点击外部或静止后自动淡出。
+ * V16.5 全 App 统一「顶部悬浮灵动胶囊」交互菜单模型：
+ * 状态提示与交互悬浮菜单在 Box 中绝对独立分层定位，互不推挤，0px 位移！
  */
 sealed class FloatingCapsuleMenu {
     abstract val autoDismissMs: Long
@@ -104,9 +103,9 @@ object FloatingCapsuleBus {
 
 /**
  * 根布局最顶层统一的「顶部悬浮灵动胶囊」Overlay：
- * 1. 状态提示（Toast）单槽位平滑覆盖，禁止叠罗汉
- * 2. 交互式悬浮胶囊（档位/校准/秒数/播报通道）覆盖弹出，下方卡片 0px 位移
- * 3. 手指按住下方座椅或控制按钮时（CockpitBannerBus.interactionHeld == true）暂停自动收起倒计时
+ * - 层 1（点击外部遮罩）：仅在交互菜单展开时显示
+ * - 层 2（交互悬浮菜单）：固定锚定 top = 58.dp，绝不受上方状态提示出现/消失影响（0px 位移）
+ * - 层 3（单槽位状态提示胶囊）：固定锚定 top = 10.dp，新消息平滑覆盖，禁止叠罗汉
  */
 @Composable
 fun GlobalFloatingCapsuleOverlay(
@@ -119,7 +118,6 @@ fun GlobalFloatingCapsuleOverlay(
     val activeBanner = bannerItems.firstOrNull()
     val activeMenu = menuState.menu
 
-    // 状态提示自动淡出（手指按住控制按钮时暂停倒计时）
     LaunchedEffect(activeBanner?.id, interactionHeld) {
         val item = activeBanner ?: return@LaunchedEffect
         if (interactionHeld) return@LaunchedEffect
@@ -127,7 +125,6 @@ fun GlobalFloatingCapsuleOverlay(
         CockpitBannerBus.dismiss(item.id)
     }
 
-    // 交互胶囊自动淡出（手指按住控制按钮时暂停倒计时）
     LaunchedEffect(menuState.token, activeMenu != null, interactionHeld) {
         val m = activeMenu ?: return@LaunchedEffect
         if (interactionHeld) return@LaunchedEffect
@@ -146,88 +143,27 @@ fun GlobalFloatingCapsuleOverlay(
     val capsuleBorder = if (isDark) Color(0xFF334155) else Color(0xFFCBD5E1)
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // 交互式胶囊打开时，点击胶囊外任意区域立即收起（不阻挡状态提示）
+        // 层 1：点击外部收起交互式悬浮胶囊
         if (activeMenu != null) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = if (isDark) 0.16f else 0.08f))
+                    .background(Color.Black.copy(alpha = if (isDark) 0.18f else 0.08f))
                     .noRippleClickable { FloatingCapsuleBus.dismiss() }
             )
         }
 
-        Column(
+        // 层 2：交互式悬浮胶囊（固定锚定 top = 58.dp，绝不被上方状态胶囊往下顶！）
+        Box(
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .padding(top = 10.dp, start = 16.dp, end = 16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(top = 58.dp, start = 16.dp, end = 16.dp),
+            contentAlignment = Alignment.TopCenter
         ) {
-            // 1. 单槽位状态提示胶囊（平滑覆盖，严禁叠罗汉）
-            AnimatedVisibility(
-                visible = activeBanner != null,
-                enter = fadeIn(tween(180)) + slideInVertically(
-                    animationSpec = spring(dampingRatio = 0.82f, stiffness = 460f),
-                    initialOffsetY = { -it / 2 }
-                ) + scaleIn(initialScale = 0.92f, animationSpec = tween(180)),
-                exit = fadeOut(tween(180)) + slideOutVertically(
-                    animationSpec = tween(180),
-                    targetOffsetY = { -it / 2 }
-                ) + scaleOut(targetScale = 0.94f, animationSpec = tween(160))
-            ) {
-                AnimatedContent(
-                    targetState = activeBanner,
-                    transitionSpec = {
-                        (fadeIn(tween(160)) + scaleIn(initialScale = 0.96f, animationSpec = tween(160)))
-                            .togetherWith(fadeOut(tween(120)))
-                    },
-                    label = "single_banner_slot"
-                ) { msg ->
-                    if (msg != null) {
-                        val dotColor = when (msg.tone) {
-                            CockpitBannerTone.SUCCESS -> Color(0xFF22C55E)
-                            CockpitBannerTone.INFO -> Color(0xFFF59E0B)
-                            CockpitBannerTone.ERROR -> Color(0xFFEF4444)
-                        }
-                        Row(
-                            modifier = Modifier
-                                .shadow(if (isDark) 10.dp else 8.dp, RoundedCornerShape(999.dp))
-                                .widthIn(min = 160.dp, max = 560.dp)
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(capsuleBg)
-                                .border(1.2.dp, dotColor.copy(alpha = 0.72f), RoundedCornerShape(999.dp))
-                                .noRippleClickable { CockpitBannerBus.dismiss(msg.id) }
-                                .padding(horizontal = 16.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(dotColor)
-                            )
-                            Text(
-                                text = msg.text,
-                                color = capsuleTextPrimary,
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-            }
-
-            // 2. 顶部居中交互式悬浮胶囊（0px 位移）
             AnimatedVisibility(
                 visible = activeMenu != null,
-                enter = fadeIn(tween(180)) + slideInVertically(
-                    animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = 460f),
-                    initialOffsetY = { -it / 3 }
-                ) + scaleIn(initialScale = 0.94f, animationSpec = tween(180)),
-                exit = fadeOut(tween(150)) + scaleOut(targetScale = 0.95f, animationSpec = tween(150))
+                enter = fadeIn(tween(170)) + scaleIn(initialScale = 0.95f, animationSpec = tween(170)),
+                exit = fadeOut(tween(140)) + scaleOut(targetScale = 0.96f, animationSpec = tween(140))
             ) {
                 when (val menu = activeMenu) {
                     is FloatingCapsuleMenu.SeatLevelMenu -> {
@@ -535,6 +471,70 @@ fun GlobalFloatingCapsuleOverlay(
                     }
 
                     null -> Unit
+                }
+            }
+        }
+
+        // 层 3：单槽位状态提示胶囊（固定锚定 top = 10.dp，完全独立于下方交互悬浮弹窗，绝不推挤）
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 10.dp, start = 16.dp, end = 16.dp),
+            contentAlignment = Alignment.TopCenter
+        ) {
+            AnimatedVisibility(
+                visible = activeBanner != null,
+                enter = fadeIn(tween(160)) + slideInVertically(
+                    animationSpec = spring(dampingRatio = 0.82f, stiffness = 460f),
+                    initialOffsetY = { -it / 2 }
+                ) + scaleIn(initialScale = 0.94f, animationSpec = tween(160)),
+                exit = fadeOut(tween(160)) + slideOutVertically(
+                    animationSpec = tween(160),
+                    targetOffsetY = { -it / 2 }
+                ) + scaleOut(targetScale = 0.95f, animationSpec = tween(150))
+            ) {
+                AnimatedContent(
+                    targetState = activeBanner,
+                    transitionSpec = {
+                        (fadeIn(tween(150)) + scaleIn(initialScale = 0.96f, animationSpec = tween(150)))
+                            .togetherWith(fadeOut(tween(110)))
+                    },
+                    label = "single_banner_slot"
+                ) { msg ->
+                    if (msg != null) {
+                        val dotColor = when (msg.tone) {
+                            CockpitBannerTone.SUCCESS -> Color(0xFF22C55E)
+                            CockpitBannerTone.INFO -> Color(0xFFF59E0B)
+                            CockpitBannerTone.ERROR -> Color(0xFFEF4444)
+                        }
+                        Row(
+                            modifier = Modifier
+                                .shadow(if (isDark) 10.dp else 8.dp, RoundedCornerShape(999.dp))
+                                .widthIn(min = 160.dp, max = 560.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(capsuleBg)
+                                .border(1.2.dp, dotColor.copy(alpha = 0.72f), RoundedCornerShape(999.dp))
+                                .noRippleClickable { CockpitBannerBus.dismiss(msg.id) }
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(dotColor)
+                            )
+                            Text(
+                                text = msg.text,
+                                color = capsuleTextPrimary,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
             }
         }

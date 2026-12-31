@@ -6300,7 +6300,7 @@ private fun ControlScreen(
 
         // 10 张精简实车控制卡片，每行 2 张，全部支持长按自由拖动互换顺序
         cardOrder.chunked(2).forEachIndexed { rowIdx, pair ->
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 pair.forEachIndexed { colIdx, cardId ->
                     val globalIdx = rowIdx * 2 + colIdx
                     val isDragging = dragIdx == globalIdx
@@ -6315,6 +6315,7 @@ private fun ControlScreen(
                     Box(
                         modifier = Modifier
                             .weight(1f)
+                            .fillMaxHeight()
                             .zIndex(if (isDragging) 12f else 0f)
                             .onGloballyPositioned { coords ->
                                 val pos = coords.positionInRoot()
@@ -6416,7 +6417,7 @@ private fun ControlScreen(
                                     Triple("关闭", Color(0xFF64748B), CarProperties.TRUNK_CLOSE)
                                 ),
                                 ui = ui,
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier.fillMaxWidth().fillMaxHeight()
                             ) { label, cmd ->
                                 val runTrunk = {
                                     val ok = onBridge.setTrunkDirect(cmd)
@@ -6463,20 +6464,23 @@ private fun ControlScreen(
                                 onBridge.setToggle(CarProperties.HDC_SWITCH, 0, if (n) 1 else 0)
                                 onUpdate(snapshot.copy(hdcOn = n))
                             }
-                            "wiper" -> ControlTile(
+                            "wiper" -> ActionGroupCard(
                                 title = "雨刮维修模式",
-                                state = if (snapshot.wiperServiceOn) "已竖起" else "正常位置",
-                                active = snapshot.wiperServiceOn,
+                                subtitle = if (snapshot.wiperServiceOn) "已竖起" else "正常位置",
+                                buttons = listOf(
+                                    Triple("竖起维修", ui.accent, 1),
+                                    Triple("恢复归位", Color(0xFF64748B), 0)
+                                ),
                                 ui = ui,
-                                modifier = Modifier.fillMaxWidth().height(68.dp)
-                            ) {
-                                val n = !snapshot.wiperServiceOn
+                                modifier = Modifier.fillMaxWidth().fillMaxHeight()
+                            ) { _, cmd ->
+                                val n = cmd == 1
                                 SafetyConfirmBus.ask(
                                     title = if (n) "确认竖起雨刮维修位？" else "确认恢复雨刮归位？",
                                     message = if (n) "前雨刮将自动移动至挡风玻璃中央维修位置，请确认前挡无遮挡物。" else "请确认前雨刮臂已放回玻璃表面且周围无手部或异物。",
                                     confirmLabel = if (n) "确认竖起" else "确认归位"
                                 ) {
-                                    onBridge.setToggle(CarProperties.WIPER_SERVICE_POSITION, CarProperties.AREA_FRONT_WIPER, if (n) 1 else 0)
+                                    onBridge.setToggle(CarProperties.WIPER_SERVICE_POSITION, CarProperties.AREA_FRONT_WIPER, cmd)
                                     onUpdate(snapshot.copy(wiperServiceOn = n))
                                 }
                             }
@@ -6731,7 +6735,7 @@ private fun ActionGroupCard(
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
             buttons.forEach { (label, tint, cmd) ->
                 val isStop = label == "急停"
-                val isOpen = label == "打开"
+                val isOpen = label == "打开" || label == "竖起维修"
                 Box(
                     modifier = Modifier
                         .weight(1f)
