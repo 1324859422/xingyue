@@ -24,15 +24,15 @@
 
   var renderer;
   try {
-    renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true, alpha: true, powerPreference: 'high-performance' });
+    renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true, alpha: false, powerPreference: 'high-performance' });
   } catch (e) {
     if (window.AndroidSeat3D && window.AndroidSeat3D.onWebGLError) window.AndroidSeat3D.onWebGLError('NO_WEBGL');
     return;
   }
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-  renderer.setClearColor(0x000000, 0);
 
   var scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x0B1220);
   var camera = new THREE.PerspectiveCamera(34, 1, 0.1, 40);
 
   function updateSize() {
@@ -226,10 +226,16 @@
   var isActive = true;
   var rafId = 0;
 
+  var readyReported = false;
   function applyThemeColors() {
+    if (state.bgHex) {
+      scene.background = new THREE.Color(state.bgHex);
+    } else {
+      scene.background = new THREE.Color(state.isDark ? 0x0B1220 : 0xE9EFF8);
+    }
     if (state.isDark) {
-      leatherMat.color.setHex(0x233044);
-      bolsterMat.color.setHex(0x111827);
+      leatherMat.color.setHex(0x2A3950);
+      bolsterMat.color.setHex(0x162032);
       metalMat.color.setHex(0x94A3B8);
       shadowMat.opacity = 0.28;
     } else {
@@ -292,12 +298,16 @@
     // -X is front, +X is rear
     carriageGroup.position.x = (0.5 - curSlide) * 0.44;
     heightGroup.position.y = (curHeight - 0.4) * 0.16;
-    // Recline: positive rotation around Z tilts backrest backward (+X? Wait: +Z rot moves +Y toward -X, so negative Z rot reclines +Y toward +X!)
     backrestGroup.rotation.z = -(0.14 + curRecline * 0.44);
-    // Cushion tilt: negative Z rot raises front (-X goes +Y)
     cushionGroup.rotation.z = -curCushion * 0.14;
 
     renderer.render(scene, camera);
+    if (!readyReported) {
+      readyReported = true;
+      if (window.AndroidSeat3D && window.AndroidSeat3D.onSeat3DReady) {
+        window.AndroidSeat3D.onSeat3DReady();
+      }
+    }
   }
   tick();
 

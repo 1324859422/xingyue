@@ -212,7 +212,14 @@ fun DualSeatModelingSection(
                     }
                 }
                 var useFallback25D by remember { mutableStateOf(false) }
-                if (useFallback25D) {
+                var seat3dReady by remember { mutableStateOf(false) }
+                LaunchedEffect(useFallback25D) {
+                    if (!useFallback25D && !seat3dReady) {
+                        kotlinx.coroutines.delay(1600L)
+                        if (!seat3dReady) useFallback25D = true
+                    }
+                }
+                if (useFallback25D || !seat3dReady) {
                     AnimatedSeatDiagram(
                         heatLevel = heat,
                         ventLevel = vent,
@@ -226,9 +233,11 @@ fun DualSeatModelingSection(
                             .padding(top = 6.dp, bottom = 52.dp)
                             .size(width = if (isPortrait) 216.dp else 232.dp, height = (stageH - 54.dp).coerceAtLeast(150.dp))
                     )
-                } else {
+                }
+                if (!useFallback25D) {
                     Seat3DStage(
                         isDark = !isLightMode,
+                        bgColor = if (isLightMode) Color(0xFFE9EFF8) else Color(0xFF0B1220),
                         accent = accent,
                         slideProgress = slideProgress,
                         heightProgress = heightLevel,
@@ -238,6 +247,7 @@ fun DualSeatModelingSection(
                         ventLevel = vent,
                         activeAxis = animAxis?.name ?: "",
                         activeDir = animDir,
+                        onReady = { seat3dReady = true },
                         onFallback = { useFallback25D = true },
                         modifier = Modifier
                             .fillMaxSize()
@@ -245,41 +255,81 @@ fun DualSeatModelingSection(
                     )
                 }
 
-                // 1. 升降（▲ 升 / ▼ 降）
-                FloatingCapsulePair(
-                    topLabel = "▲ 升",
-                    bottomLabel = "▼ 降",
-                    topActive = animAxis == SeatAxis.HEIGHT && animDir > 0,
-                    bottomActive = animAxis == SeatAxis.HEIGHT && animDir < 0,
-                    surfaceColor = capsuleSurface,
-                    borderColor = capsuleBorderCol,
-                    textColor = capsuleTextCol,
-                    shadowDp = capsuleShadow,
-                    accent = accent,
-                    onTopPress = {
-                        CockpitBannerBus.setInteractionHold(true)
-                        onAnimChange(SeatAxis.HEIGHT, 1)
-                        SeatMotorController.startMove(context, SeatAxis.HEIGHT, true, areaId)
-                    },
-                    onTopRelease = {
-                        CockpitBannerBus.setInteractionHold(false)
-                        onAnimChange(null, 0)
-                        SeatMotorController.stopAxis(context, SeatAxis.HEIGHT, areaId)
-                    },
-                    onBottomPress = {
-                        CockpitBannerBus.setInteractionHold(true)
-                        onAnimChange(SeatAxis.HEIGHT, -1)
-                        SeatMotorController.startMove(context, SeatAxis.HEIGHT, false, areaId)
-                    },
-                    onBottomRelease = {
-                        CockpitBannerBus.setInteractionHold(false)
-                        onAnimChange(null, 0)
-                        SeatMotorController.stopAxis(context, SeatAxis.HEIGHT, areaId)
-                    },
+                // 左侧控制列：▲升/▼降 与 ↑抬/↓放 垂直排列，彻底杜绝重叠
+                Column(
                     modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(start = 8.dp, top = 8.dp)
-                )
+                        .align(Alignment.CenterStart)
+                        .padding(start = 8.dp, bottom = 44.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    // 1. 升降（▲ 升 / ▼ 降）
+                    FloatingCapsulePair(
+                        topLabel = "▲ 升",
+                        bottomLabel = "▼ 降",
+                        topActive = animAxis == SeatAxis.HEIGHT && animDir > 0,
+                        bottomActive = animAxis == SeatAxis.HEIGHT && animDir < 0,
+                        surfaceColor = capsuleSurface,
+                        borderColor = capsuleBorderCol,
+                        textColor = capsuleTextCol,
+                        shadowDp = capsuleShadow,
+                        accent = accent,
+                        onTopPress = {
+                            CockpitBannerBus.setInteractionHold(true)
+                            onAnimChange(SeatAxis.HEIGHT, 1)
+                            SeatMotorController.startMove(context, SeatAxis.HEIGHT, true, areaId)
+                        },
+                        onTopRelease = {
+                            CockpitBannerBus.setInteractionHold(false)
+                            onAnimChange(null, 0)
+                            SeatMotorController.stopAxis(context, SeatAxis.HEIGHT, areaId)
+                        },
+                        onBottomPress = {
+                            CockpitBannerBus.setInteractionHold(true)
+                            onAnimChange(SeatAxis.HEIGHT, -1)
+                            SeatMotorController.startMove(context, SeatAxis.HEIGHT, false, areaId)
+                        },
+                        onBottomRelease = {
+                            CockpitBannerBus.setInteractionHold(false)
+                            onAnimChange(null, 0)
+                            SeatMotorController.stopAxis(context, SeatAxis.HEIGHT, areaId)
+                        }
+                    )
+
+                    // 3. 坐垫（↑ 抬 / ↓ 放）：仅主驾保留
+                    if (showCushionControls) {
+                        FloatingCapsulePair(
+                            topLabel = "↑ 抬",
+                            bottomLabel = "↓ 放",
+                            topActive = animAxis == SeatAxis.CUSHION && animDir > 0,
+                            bottomActive = animAxis == SeatAxis.CUSHION && animDir < 0,
+                            surfaceColor = capsuleSurface,
+                            borderColor = capsuleBorderCol,
+                            textColor = capsuleTextCol,
+                            shadowDp = capsuleShadow,
+                            accent = accent,
+                            onTopPress = {
+                                CockpitBannerBus.setInteractionHold(true)
+                                onAnimChange(SeatAxis.CUSHION, 1)
+                                SeatMotorController.startMove(context, SeatAxis.CUSHION, true, areaId)
+                            },
+                            onTopRelease = {
+                                CockpitBannerBus.setInteractionHold(false)
+                                onAnimChange(null, 0)
+                                SeatMotorController.stopAxis(context, SeatAxis.CUSHION, areaId)
+                            },
+                            onBottomPress = {
+                                CockpitBannerBus.setInteractionHold(true)
+                                onAnimChange(SeatAxis.CUSHION, -1)
+                                SeatMotorController.startMove(context, SeatAxis.CUSHION, false, areaId)
+                            },
+                            onBottomRelease = {
+                                CockpitBannerBus.setInteractionHold(false)
+                                onAnimChange(null, 0)
+                                SeatMotorController.stopAxis(context, SeatAxis.CUSHION, areaId)
+                            }
+                        )
+                    }
+                }
 
                 // 2. 靠背（↖ 立 / ↘ 仰）
                 FloatingCapsulePair(
@@ -316,44 +366,6 @@ fun DualSeatModelingSection(
                         .align(Alignment.CenterEnd)
                         .padding(end = 8.dp, bottom = 36.dp)
                 )
-
-                // 3. 坐垫（↑ 抬 / ↓ 放）：仅主驾保留
-                if (showCushionControls) {
-                    FloatingCapsulePair(
-                        topLabel = "↑ 抬",
-                        bottomLabel = "↓ 放",
-                        topActive = animAxis == SeatAxis.CUSHION && animDir > 0,
-                        bottomActive = animAxis == SeatAxis.CUSHION && animDir < 0,
-                        surfaceColor = capsuleSurface,
-                        borderColor = capsuleBorderCol,
-                        textColor = capsuleTextCol,
-                        shadowDp = capsuleShadow,
-                        accent = accent,
-                        onTopPress = {
-                            CockpitBannerBus.setInteractionHold(true)
-                            onAnimChange(SeatAxis.CUSHION, 1)
-                            SeatMotorController.startMove(context, SeatAxis.CUSHION, true, areaId)
-                        },
-                        onTopRelease = {
-                            CockpitBannerBus.setInteractionHold(false)
-                            onAnimChange(null, 0)
-                            SeatMotorController.stopAxis(context, SeatAxis.CUSHION, areaId)
-                        },
-                        onBottomPress = {
-                            CockpitBannerBus.setInteractionHold(true)
-                            onAnimChange(SeatAxis.CUSHION, -1)
-                            SeatMotorController.startMove(context, SeatAxis.CUSHION, false, areaId)
-                        },
-                        onBottomRelease = {
-                            CockpitBannerBus.setInteractionHold(false)
-                            onAnimChange(null, 0)
-                            SeatMotorController.stopAxis(context, SeatAxis.CUSHION, areaId)
-                        },
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .padding(start = 8.dp, bottom = 68.dp)
-                    )
-                }
 
                 // 4. 滑轨下方：实时线性刻度尺（前 —— · —— 后）+ 横向实体长胶囊（◀ 前 | 后 ▶）
                 Column(
@@ -2065,6 +2077,7 @@ private fun MiniStepper(
 @Composable
 private fun Seat3DStage(
     isDark: Boolean,
+    bgColor: Color,
     accent: Color,
     slideProgress: Float,
     heightProgress: Float,
@@ -2074,20 +2087,24 @@ private fun Seat3DStage(
     ventLevel: Int,
     activeAxis: String,
     activeDir: Int,
+    onReady: () -> Unit,
     onFallback: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val accentHex = remember(accent) {
         String.format("#%06X", 0xFFFFFF and accent.toArgb())
     }
+    val bgHex = remember(bgColor) {
+        String.format("#%06X", 0xFFFFFF and bgColor.toArgb())
+    }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var pageLoaded by remember { mutableStateOf(false) }
 
     val stateJson = remember(
-        isDark, accentHex, slideProgress, heightProgress, reclineProgress,
+        isDark, bgHex, accentHex, slideProgress, heightProgress, reclineProgress,
         cushionProgress, heatLevel, ventLevel, activeAxis, activeDir
     ) {
-        "{\"isDark\":$isDark,\"accentHex\":\"$accentHex\",\"slide\":$slideProgress," +
+        "{\"isDark\":$isDark,\"bgHex\":\"$bgHex\",\"accentHex\":\"$accentHex\",\"slide\":$slideProgress," +
             "\"height\":$heightProgress,\"recline\":$reclineProgress,\"cushion\":$cushionProgress," +
             "\"heat\":$heatLevel,\"vent\":$ventLevel,\"activeAxis\":\"$activeAxis\",\"activeDir\":$activeDir}"
     }
@@ -2114,7 +2131,7 @@ private fun Seat3DStage(
     AndroidView(
         factory = { ctx ->
             WebView(ctx).apply {
-                setBackgroundColor(AndroidColor.TRANSPARENT)
+                setBackgroundColor(bgColor.toArgb())
                 setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = false
@@ -2124,6 +2141,11 @@ private fun Seat3DStage(
                 isVerticalScrollBarEnabled = false
                 isHorizontalScrollBarEnabled = false
                 addJavascriptInterface(object {
+                    @JavascriptInterface
+                    fun onSeat3DReady() {
+                        post { onReady() }
+                    }
+
                     @JavascriptInterface
                     fun onWebGLError(@Suppress("UNUSED_PARAMETER") code: String) {
                         post { onFallback() }

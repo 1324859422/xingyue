@@ -1320,12 +1320,57 @@ private fun CockpitApp(
             aiVoiceTriggerToken++
             CockpitBannerBus.show("已唤起 AI 语音助手")
         }
+        FloatingBallActions.onGoHome = {
+            if (adbConnected) {
+                scope.launch(kotlinx.coroutines.Dispatchers.IO) { adbClient.goHome() }
+            } else {
+                val home = Intent(Intent.ACTION_MAIN).apply {
+                    addCategory(Intent.CATEGORY_HOME)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                runCatching { context.startActivity(home) }
+            }
+        }
+        FloatingBallActions.onOpen360 = {
+            com.xingyuel.cockpit.automation.AdvancedVhalBridge.launchAvm360(context)
+        }
+        FloatingBallActions.onToggleDayNight = {
+            darkMode = !darkMode
+            prefs.edit().putBoolean("dark_mode", darkMode).apply()
+            CockpitBannerBus.show(if (darkMode) "已切换夜间深色模式" else "已切换日间浅色模式")
+        }
+        FloatingBallActions.onOpenSeatHvac = {
+            activeTab = CockpitTab.CONTROL
+        }
+        FloatingBallActions.onSetBrightness = { lvl ->
+            val clamped = lvl.coerceIn(0.12f, 1.0f)
+            brightness = clamped
+            onSetWindowBrightness(clamped)
+        }
+        FloatingBallActions.getBrightness = { brightness }
+        FloatingBallActions.getSpeedGearText = {
+            val spd = snapshot.speedKmh?.let { "$it km/h" } ?: "-- km/h"
+            "$spd · ${snapshot.gear}"
+        }
+        FloatingBallActions.trafficLightEnabled = prefs.getBoolean("floating_tl", true)
+        FloatingBallActions.ballAlpha = prefs.getFloat("smart_ball_alpha", 0.78f)
+        val savedBallActs = prefs.getString("smart_ball_actions", "") ?: ""
+        if (savedBallActs.isNotBlank()) {
+            FloatingBallActions.quickActions = savedBallActs.split(",").filter { it.isNotBlank() }
+        }
         onDispose {
             FloatingBallActions.isCasting = null
             FloatingBallActions.onToggleCast = null
             FloatingBallActions.isHvacOn = null
             FloatingBallActions.onToggleHvac = null
             FloatingBallActions.onOpenAiVoice = null
+            FloatingBallActions.onGoHome = null
+            FloatingBallActions.onOpen360 = null
+            FloatingBallActions.onToggleDayNight = null
+            FloatingBallActions.onOpenSeatHvac = null
+            FloatingBallActions.onSetBrightness = null
+            FloatingBallActions.getBrightness = null
+            FloatingBallActions.getSpeedGearText = null
         }
     }
 
@@ -1393,14 +1438,22 @@ private fun CockpitApp(
         }
     }
 
-    fun sendMediaKeySmart(keyCode: Int) {
-        // 1. 优先通过系统 MediaSessionManager 直控当前活跃音乐播放器（实车 QQ音乐/网易云/蓝牙音乐最稳）
-        val sessionOk = MediaNotificationStore.controlActiveMediaSession(context, keyCode)
-        if (sessionOk) return
+    var lastMediaKeyDispatchMs = 0L
 
-        // 2. 若已连本机 ADB，依次尝试 media_session 命令与 input keyevent 兜底
-        if (adbConnected) {
-            scope.launch {
+    fun sendMediaKeySmart(keyCode: Int) {
+        val now = System.currentTimeMillis()
+        if (now - lastMediaKeyDispatchMs < 280L) return
+        lastMediaKeyDispatchMs = now
+
+        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            // 1. 优先通过系统 MediaSessionManager 直控当前活跃音乐播放器（实车 QQ音乐/网易云/蓝牙音乐最稳）
+            val sessionOk = runCatching {
+                MediaNotificationStore.controlActiveMediaSession(context, keyCode)
+            }.getOrDefault(false)
+            if (sessionOk) return@launch
+
+            // 2. 若已连本机 ADB，依次尝试 media_session 命令与 input keyevent 兜底
+            if (adbConnected) {
                 val cmdName = when (keyCode) {
                     KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> "play-pause"
                     KeyEvent.KEYCODE_MEDIA_NEXT -> "next"
@@ -1413,10 +1466,10 @@ private fun CockpitApp(
                 val okKey = adbClient.sendKeyEvent(keyCode)
                 if (okCmd || okKey) ApiCallTracker.markCalled("adb_media_key")
                 if (!okCmd && !okKey) onSendMediaKeyFallback(keyCode)
+            } else {
+                // 3. 无 ADB 且未开通知权限时，走 AudioManager + 媒体按键广播（已在 IO 线程，不阻塞主线程）
+                onSendMediaKeyFallback(keyCode)
             }
-        } else {
-            // 3. 无 ADB 且未开通知权限时，走 AudioManager + 媒体按键广播
-            onSendMediaKeyFallback(keyCode)
         }
     }
 
@@ -2841,7 +2894,7 @@ private fun CockpitApp(
                 Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
                     AnimatedContent(
                         targetState = activeTab,
-                        transitionSpec = { fadeIn() togetherWith fadeOut() },
+                        transitionSpec = { CockpitMotion.navTabTransform() },
                         label = "tab_switch"
                     ) { tab ->
                         when (tab) {
@@ -2880,32 +2933,47 @@ private fun CockpitApp(
                                     MediaNotificationStore.preferredPackage = pkg
                                     prefs.edit().putString("music_src", name).putString("music_pkg", pkg).apply()
                                     if (pkg.isNotBlank()) {
-                                        if (adbConnected) {
-                                            scope.launch {
+                                        onToast("正在切换至 $name…")
+                                        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                            val sessionSwitched = runCatching {
+                                                MediaNotificationStore.controlMediaSessionForPackage(context, pkg, KeyEvent.KEYCODE_MEDIA_PLAY)
+                                            }.getOrDefault(false)
+                                            if (sessionSwitched) {
+                                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                                    isMusicPlaying = true
+                                                    onToast("✓ 已切换到 $name 并开始播放")
+                                                }
+                                            } else if (adbConnected) {
                                                 adbClient.launchAppInBackground(pkg, context.packageName)
-                                                onToast("已切换并在后台唤醒 $name")
-                                            }
-                                        } else if (MediaNotificationStore.controlMediaSessionForPackage(context, pkg, KeyEvent.KEYCODE_MEDIA_PLAY)) {
-                                            isMusicPlaying = true
-                                            onToast("已直接切换到 $name 播放")
-                                        } else {
-                                            val launch = context.packageManager.getLaunchIntentForPackage(pkg)
-                                            if (launch != null) {
-                                                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                                runCatching { context.startActivity(launch) }
-                                                onToast("已打开 $name（开始播放后切回即可同步）")
+                                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                                    onToast("✓ 已在后台唤醒 $name")
+                                                }
                                             } else {
-                                                onToast("已切换音源为 $name")
+                                                val launch = context.packageManager.getLaunchIntentForPackage(pkg)
+                                                if (launch != null) {
+                                                    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                    val ok = runCatching { context.startActivity(launch) }.isSuccess
+                                                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                                        onToast(if (ok) "✓ 已打开 $name（开始播放后切回即可同步）" else "! 切换 $name 失败")
+                                                    }
+                                                } else {
+                                                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                                        onToast("! 未找到 $name 安装包")
+                                                    }
+                                                }
                                             }
                                         }
                                     } else {
-                                        onToast("已切换音源为 $name")
+                                        onToast("✓ 已切换音源为 $name")
                                     }
                                 },
                                 onMediaPrev = { sendMediaKeySmart(KeyEvent.KEYCODE_MEDIA_PREVIOUS) },
                                 onMediaPlayPause = {
-                                    isMusicPlaying = !isMusicPlaying
-                                    sendMediaKeySmart(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+                                    val nowClick = System.currentTimeMillis()
+                                    if (nowClick - lastMediaKeyDispatchMs >= 280L) {
+                                        isMusicPlaying = !isMusicPlaying
+                                        sendMediaKeySmart(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+                                    }
                                 },
                                 onMediaNext = { sendMediaKeySmart(KeyEvent.KEYCODE_MEDIA_NEXT) },
                                 onVolumeStep = { deltaPct ->
@@ -4602,31 +4670,56 @@ private fun CockpitApp(
                     ThickVerticalBar("☀", "主屏亮度", brightness, Color(0xFFF59E0B)) { nextB ->
                         applyBrightness(nextB.coerceIn(0.12f, 1.0f))
                     }
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(if (autoCfgHud.dayNightEnabled) ui.accent else ui.bgCard)
-                            .border(1.dp, if (autoCfgHud.dayNightEnabled) ui.accent else ui.border, RoundedCornerShape(999.dp))
-                            .bubbleClickable {
-                                quickHudTouchTick++
-                                AutomationPrefs.update(context) { it.copy(dayNightEnabled = !it.dayNightEnabled) }
-                                AutomationEngine.syncSubServices(context)
-                            }
-                            .padding(horizontal = 14.dp, vertical = 6.dp)
-                    ) {
-                        Text(
-                            text = if (autoCfgHud.dayNightEnabled) "自动昼夜：已开" else "自动昼夜：已关",
-                            color = if (autoCfgHud.dayNightEnabled) Color.White else ui.textPrimary,
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.Bold
-                        )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(if (autoCfgHud.dayNightEnabled) ui.accent else ui.bgCard)
+                                .border(1.dp, if (autoCfgHud.dayNightEnabled) ui.accent else ui.border, RoundedCornerShape(999.dp))
+                                .bubbleClickable {
+                                    quickHudTouchTick++
+                                    AutomationPrefs.update(context) { it.copy(dayNightEnabled = !it.dayNightEnabled) }
+                                    AutomationEngine.syncSubServices(context)
+                                }
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = if (autoCfgHud.dayNightEnabled) "自动昼夜：开" else "自动昼夜：关",
+                                color = if (autoCfgHud.dayNightEnabled) Color.White else ui.textPrimary,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(if (eyeCareFilter) Color(0xFFF59E0B) else ui.bgCard)
+                                .border(1.dp, if (eyeCareFilter) Color(0xFFF59E0B) else ui.border, RoundedCornerShape(999.dp))
+                                .bubbleClickable {
+                                    quickHudTouchTick++
+                                    eyeCareFilter = !eyeCareFilter
+                                    prefs.edit().putBoolean("eye_care", eyeCareFilter).apply()
+                                }
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = if (eyeCareFilter) "护眼：开" else "夜间护眼",
+                                color = if (eyeCareFilter) Color.White else ui.textPrimary,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                 }
             }
         }
     }
 
-    if (showLinkOverlay) {
+    AnimatedVisibility(
+        visible = showLinkOverlay,
+        enter = CockpitMotion.modalEnter(),
+        exit = CockpitMotion.modalExit()
+    ) {
         CarPhoneLinkOverlay(
             bgMain = ui.bgMain,
             bgPanel = ui.bgPanel,
@@ -4645,7 +4738,11 @@ private fun CockpitApp(
         )
     }
 
-    if (showLinkFilePickerOverlay) {
+    AnimatedVisibility(
+        visible = showLinkFilePickerOverlay,
+        enter = CockpitMotion.modalEnter(),
+        exit = CockpitMotion.modalExit()
+    ) {
         InAppFilePickerOverlay(
             title = "选择要发送的文件",
             filter = com.xingyuel.cockpit.ui.PickerMediaFilter.ALL_FILES,
@@ -7774,85 +7871,113 @@ private fun ToolsScreen(
                     )
                 }
             }
-
-            // 显示、亮度与快捷控制
-            SettingsGroupCard(
-                badge = "显",
-                badgeColor = Color(0xFFFF9500),
-                title = "屏幕亮度与常用快捷",
-                subtitle = if (adbConnected) "已连车机通道，可直控系统全局亮度" else "实时调整屏幕亮度、护眼与悬浮小白点",
-                bgPanel = ui.bgPanel,
-                border = ui.border,
-                textPrimary = ui.textPrimary,
-                textSecondary = ui.textSecondary,
-                trailing = {
-                    Text("${(brightness * 100).toInt()}%", color = Color(0xFFFF9500), fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
-                }
-            ) {
-                Slider(value = brightness, onValueChange = onBrightnessChange, valueRange = 0.12f..1.0f)
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SmallToggle("日间 90%", brightness in 0.85f..0.95f, ui, Modifier.weight(1f)) { onBrightnessChange(0.90f) }
-                    SmallToggle("夜间 35%", brightness <= 0.42f, ui, Modifier.weight(1f)) { onBrightnessChange(0.35f) }
-                    SmallToggle("360 最亮", brightness >= 0.98f, ui, Modifier.weight(1f)) { onBrightnessChange(1.0f) }
-                }
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SmallToggle("悬浮小白点", floatingBallOn, ui, Modifier.weight(1f), onToggleFloatingBall)
-                    SmallToggle("夜间护眼", eyeCare, ui, Modifier.weight(1f), onToggleEyeCare)
-                    SmallToggle("回原车桌面", false, ui, Modifier.weight(1f)) { onRunAdbAction("返回车机桌面") { adbClient.goHome() } }
-                }
-            }
         }
     }
 
     val rightColumn: @Composable (Modifier) -> Unit = { mod ->
+        val prefs = remember { context.getSharedPreferences("xingyuel_cockpit", Context.MODE_PRIVATE) }
+        var ballAlphaState by remember { mutableFloatStateOf(prefs.getFloat("smart_ball_alpha", 0.78f)) }
+        val allBallOpts = remember { listOf("回桌面", "360全景", "静音", "日夜", "座椅/空调", "回Binz", "AI语音", "播放/暂停") }
+        var selectedBallActs by remember {
+            val saved = prefs.getString("smart_ball_actions", "") ?: ""
+            val initList = if (saved.isNotBlank()) saved.split(",").filter { it.isNotBlank() }
+            else listOf("回桌面", "360全景", "静音", "日夜", "座椅/空调", "回Binz")
+            mutableStateOf(initList)
+        }
+
         Column(modifier = mod, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            // 常用车控与方控入口
+            // 智能悬浮球（红绿灯读秒二合一）
             SettingsGroupCard(
-                badge = "车",
-                badgeColor = Color(0xFF5E5CE6),
-                title = "常用驾驶体验",
-                subtitle = "高德日夜同步、红绿灯读秒与方向盘方控入口",
+                badge = "球",
+                badgeColor = Color(0xFF0EA5E9),
+                title = "智能悬浮球（红绿灯读秒二合一）",
+                subtitle = "平时半透明贴边，遇红绿灯自动变形读秒，点击展开快捷控车与音量亮度",
                 bgPanel = ui.bgPanel,
                 border = ui.border,
                 textPrimary = ui.textPrimary,
                 textSecondary = ui.textSecondary
             ) {
                 SettingsSwitchRow(
-                    title = "高德自动切换日夜模式",
-                    subtitle = "同步助手深浅主题到高德地图",
-                    checked = amapAutoDayNight,
-                    accent = Color(0xFF5E5CE6),
+                    title = "开启智能悬浮球",
+                    subtitle = "约 46dp 贴边圆球，支持拖动吸附左右两侧",
+                    checked = floatingBallOn,
+                    accent = Color(0xFF0EA5E9),
                     bgCard = ui.bgCard,
                     border = ui.border,
                     textPrimary = ui.textPrimary,
                     textSecondary = ui.textSecondary,
-                    onToggle = onToggleAmapAutoDayNight
+                    onToggle = onToggleFloatingBall
                 )
                 SettingsSwitchRow(
-                    title = "悬浮红绿灯读秒",
-                    subtitle = "高德导航开启后配合显示前方路口倒计时",
+                    title = "遇红绿灯自动变形读秒",
+                    subtitle = "导航路口有倒计时时自动展开红/黄/绿竖胶囊",
                     checked = floatingTrafficLight,
-                    accent = Color(0xFF5E5CE6),
+                    accent = Color(0xFF10B981),
                     bgCard = ui.bgCard,
                     border = ui.border,
                     textPrimary = ui.textPrimary,
-                    textSecondary = ui.textSecondary,
-                    onToggle = onToggleFloatingTrafficLight
-                )
-                SettingsSwitchRow(
-                    title = "副驾座椅迎宾",
-                    subtitle = "开启后开门/落座自动调节副驾迎宾位置",
-                    checked = passSeatWelcome,
-                    accent = Color(0xFFFF9500),
-                    bgCard = ui.bgCard,
-                    border = ui.border,
-                    textPrimary = ui.textPrimary,
-                    textSecondary = ui.textSecondary,
-                    onToggle = onTogglePassSeatWelcome
-                )
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SmallToggle(if (simDriving) "停止试驾模拟" else "开启试驾模拟", simDriving, ui, Modifier.weight(1f), onToggleSimDriving)
-                    SmallToggle("配置方控按键 ↗", false, ui, Modifier.weight(1f)) { toolsSubTab = 2 }
+                    textSecondary = ui.textSecondary
+                ) {
+                    FloatingBallActions.trafficLightEnabled = !floatingTrafficLight
+                    onToggleFloatingTrafficLight()
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(ui.bgCard)
+                        .border(1.dp, ui.border, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("平时收起透明度", color = ui.textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                        Text("${(ballAlphaState * 100).toInt()}%", color = Color(0xFF0EA5E9), fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                    }
+                    Slider(
+                        value = ballAlphaState,
+                        onValueChange = { v ->
+                            val clamped = v.coerceIn(0.35f, 1.0f)
+                            ballAlphaState = clamped
+                            FloatingBallActions.ballAlpha = clamped
+                            prefs.edit().putFloat("smart_ball_alpha", clamped).apply()
+                        },
+                        valueRange = 0.35f..1.0f
+                    )
+                }
+                Text("自定义展开快捷项（建议选 6 项）：", color = ui.textSecondary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                allBallOpts.chunked(4).forEach { rowOpts ->
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        rowOpts.forEach { opt ->
+                            val isSel = opt in selectedBallActs
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(if (isSel) Color(0xFF0EA5E9) else ui.bgCard)
+                                    .border(1.dp, if (isSel) Color(0xFF0EA5E9) else ui.border, RoundedCornerShape(999.dp))
+                                    .bubbleClickable {
+                                        val next = if (isSel && selectedBallActs.size > 1) {
+                                            selectedBallActs - opt
+                                        } else if (!isSel) {
+                                            selectedBallActs + opt
+                                        } else selectedBallActs
+                                        selectedBallActs = next
+                                        FloatingBallActions.quickActions = next
+                                        prefs.edit().putString("smart_ball_actions", next.joinToString(",")).apply()
+                                    }
+                                    .padding(vertical = 5.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    opt,
+                                    color = if (isSel) Color.White else ui.textPrimary,
+                                    fontSize = 10.sp,
+                                    fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -7955,6 +8080,9 @@ private fun ToolsScreen(
                         SmallToggle("修 WiFi 叹号", false, ui, Modifier.weight(1f)) { onRunAdbAction("修复 WiFi 联网检测") { adbClient.fixWifiCaptivePortal(true) } }
                         SmallToggle("关系统更新", false, ui, Modifier.weight(1f)) { onRunAdbAction("禁用系统 OTA 更新") { adbClient.setOtaEnabled(false) } }
                         SmallToggle("开系统更新", false, ui, Modifier.weight(1f)) { onRunAdbAction("恢复系统 OTA 更新") { adbClient.setOtaEnabled(true) } }
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SmallToggle(if (simDriving) "停止试驾模拟" else "开启试驾模拟", simDriving, ui, Modifier.weight(1f), onToggleSimDriving)
                     }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         SmallToggle("吉利工程模式", false, ui, Modifier.weight(1f)) {

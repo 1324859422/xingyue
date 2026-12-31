@@ -11,7 +11,9 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -932,6 +934,30 @@ object CockpitMotion {
     fun tabTransform(): ContentTransform =
         (fadeIn(tween(180)) + slideInHorizontally(tween(200)) { it / 16 })
             .togetherWith(fadeOut(tween(130)) + slideOutHorizontally(tween(150)) { -it / 18 })
+
+    fun navTabTransform(): ContentTransform =
+        (fadeIn(tween(200)) + slideInVertically(tween(220)) { it / 28 })
+            .togetherWith(fadeOut(tween(140)) + slideOutVertically(tween(160)) { -it / 32 })
+
+    fun modalEnter() =
+        fadeIn(tween(200)) + scaleIn(
+            initialScale = 0.92f,
+            animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium)
+        )
+
+    fun modalExit() =
+        fadeOut(tween(150)) + scaleOut(
+            targetScale = 0.95f,
+            animationSpec = tween(150)
+        )
+
+    fun sheetEnter() =
+        fadeIn(tween(200)) + slideInVertically(
+            animationSpec = spring(dampingRatio = 0.80f, stiffness = Spring.StiffnessMediumLow)
+        ) { it / 10 }
+
+    fun sheetExit() =
+        fadeOut(tween(150)) + slideOutVertically(tween(150)) { it / 12 }
 }
 
 enum class AsyncBtnState { IDLE, LOADING, SUCCESS, ERROR }

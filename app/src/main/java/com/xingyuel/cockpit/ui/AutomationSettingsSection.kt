@@ -1,19 +1,30 @@
 package com.xingyuel.cockpit.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -21,7 +32,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -604,6 +618,7 @@ private fun <T> ModePillRow(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun WheelKeySettingsSection(
     bgPanel: Color,
@@ -617,193 +632,623 @@ fun WheelKeySettingsSection(
     val ctx = LocalContext.current
     val cfg by AutomationPrefs.config.collectAsState()
     val oneOsLastEvent by OneOsWheelKeyController.lastEventText.collectAsState()
-    val oneOsCaptureMode by OneOsWheelKeyController.captureMode.collectAsState()
-    val oneOsRecentKeys by OneOsWheelKeyController.recentCapturedKeys.collectAsState()
     val oneOsCustomBindings by OneOsWheelKeyController.customBindings.collectAsState()
     val oneOsCapturedCodes by OneOsWheelKeyController.recentCapturedCodes.collectAsState()
     LaunchedEffect(ctx) { OneOsWheelKeyController.ensureBindingsLoaded(ctx) }
 
-    var selectedKeyId by remember { mutableStateOf("MODE") }
-    val actionOpts = remember { ModeKeyAction.values().map { it to it.label } }
+    val prefs = remember { ctx.getSharedPreferences("xingyuel_cockpit", android.content.Context.MODE_PRIVATE) }
+    var modeSingleOn by remember { mutableStateOf(prefs.getBoolean("mode_single_on", true)) }
+    var modeDoubleOn by remember { mutableStateOf(prefs.getBoolean("mode_double_on", true)) }
+    var modeTripleOn by remember { mutableStateOf(prefs.getBoolean("mode_triple_on", true)) }
+    var modeLongOn by remember { mutableStateOf(prefs.getBoolean("mode_long_on", true)) }
+
+    var showCaptureModal by remember { mutableStateOf(false) }
+    var editingKeyTarget by remember { mutableStateOf<String?>(null) } // "MODE" or keyCode.toString()
 
     fun updateCfg(transform: (AutomationConfig) -> AutomationConfig) {
         AutomationPrefs.update(ctx, transform)
         AutomationEngine.syncSubServices(ctx)
     }
 
-    val leftPane: @Composable (Modifier) -> Unit = { mod ->
-        Column(modifier = mod, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            SettingsGroupCard(
-                badge = "抓",
-                badgeColor = Color(0xFFFF375F),
-                title = "方向盘四通道抓码器",
-                subtitle = "最近按键：$oneOsLastEvent",
-                bgPanel = bgPanel,
-                border = border,
-                textPrimary = textPrimary,
-                textSecondary = textSecondary
+    // 统一渲染任意按键卡片（MODE 键与自定义抓码按键完全平级）
+    @Composable
+    fun KeyCardItem(
+        title: String,
+        codeText: String,
+        masterEnabled: Boolean,
+        gestures: List<Triple<String, ModeKeyAction, Boolean>>,
+        onToggleMaster: () -> Unit,
+        onToggleGesture: (Int) -> Unit,
+        onOpenEditor: () -> Unit,
+        modifier: Modifier = Modifier
+    ) {
+        val visibleGestures = gestures.mapIndexedNotNull { idx, g ->
+            if (g.second != ModeKeyAction.NONE) idx to g else null
+        }
+        Column(
+            modifier = modifier
+                .clip(RoundedCornerShape(16.dp))
+                .background(if (masterEnabled) bgPanel else bgPanel.copy(alpha = 0.65f))
+                .border(1.dp, if (masterEnabled) accent.copy(alpha = 0.42f) else border, RoundedCornerShape(16.dp))
+                .bubbleClickable { onOpenEditor() }
+                .padding(13.dp),
+            verticalArrangement = Arrangement.spacedBy(9.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                SettingsSwitchRow(
-                    title = "启用方向盘多通道监听（兼容 2021 银河OS）",
-                    subtitle = "物理按键直捕 + 媒体会话 + 车控广播",
-                    checked = cfg.oneOsWheelEnabled,
-                    accent = accent, bgCard = bgCard, border = border,
-                    textPrimary = textPrimary, textSecondary = textSecondary
-                ) { updateCfg { it.copy(oneOsWheelEnabled = !it.oneOsWheelEnabled) } }
-
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(36.dp)
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(if (oneOsCaptureMode) Color(0xFFFF375F) else accent.copy(alpha = 0.16f))
-                            .border(1.dp, if (oneOsCaptureMode) Color(0xFFFF375F) else accent.copy(alpha = 0.55f), RoundedCornerShape(999.dp))
-                            .bubbleClickable { OneOsWheelKeyController.setCaptureMode(!oneOsCaptureMode) },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = if (oneOsCaptureMode) "● 抓码中（请按方向盘）· 停止" else "开始实时抓取方向盘按键码",
-                            color = if (oneOsCaptureMode) Color.White else accent,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .height(36.dp)
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(bgCard)
-                            .border(1.dp, border, RoundedCornerShape(999.dp))
-                            .bubbleClickable { OneOsWheelKeyController.clearCapturedKeys() }
-                            .padding(horizontal = 12.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text("清空", color = textSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                    }
+                    Text(
+                        title,
+                        color = if (masterEnabled) textPrimary else textSecondary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        "($codeText)",
+                        color = textSecondary,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Medium
+                    )
                 }
-
-                // 固定高度抓码日志框，避免抓码或清空时页面跳动
-                Column(
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .height(108.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(bgCard)
-                        .border(1.dp, border, RoundedCornerShape(12.dp))
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(if (masterEnabled) Color(0x2210B981) else bgCard)
+                        .border(1.dp, if (masterEnabled) Color(0xFF10B981) else border, RoundedCornerShape(999.dp))
+                        .bubbleClickable { onToggleMaster() }
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
                 ) {
-                    if (oneOsRecentKeys.isEmpty()) {
-                        Text("开启抓码后按下方向盘按键，按键码将在此固定区域显示…", color = textSecondary, fontSize = 11.sp)
-                    } else {
-                        oneOsRecentKeys.forEach { line ->
-                            Text(line, color = textPrimary, fontSize = 11.sp)
+                    Text(
+                        text = if (masterEnabled) "已启用 ●" else "已停用",
+                        color = if (masterEnabled) Color(0xFF10B981) else textSecondary,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+
+            if (visibleGestures.isEmpty()) {
+                Text(
+                    "暂无手势动作 · 点击卡片配置单击/双击/三击/长按",
+                    color = textSecondary,
+                    fontSize = 10.5.sp
+                )
+            } else {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    visibleGestures.forEach { (origIdx, g) ->
+                        val (gLabel, gAction, gEnabled) = g
+                        val active = masterEnabled && gEnabled
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(if (active) accent.copy(alpha = 0.16f) else bgCard)
+                                .border(1.dp, if (active) accent.copy(alpha = 0.65f) else border, RoundedCornerShape(999.dp))
+                                .bubbleClickable { onToggleGesture(origIdx) }
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = "$gLabel:${gAction.label}" + if (!gEnabled) "(停)" else "",
+                                color = if (active) accent else textSecondary,
+                                fontSize = 10.5.sp,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1
+                            )
                         }
                     }
                 }
             }
+        }
+    }
 
-            SettingsGroupCard(
-                badge = "键",
-                badgeColor = accent,
-                title = "选择或新增要配置的按键",
-                subtitle = "点击下方按键卡片，在右侧配置动作映射",
-                bgPanel = bgPanel,
-                border = border,
-                textPrimary = textPrimary,
-                textSecondary = textSecondary
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // 顶部监听总控栏 + 抓取新按键入口
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(bgPanel)
+                    .border(1.dp, border, RoundedCornerShape(16.dp))
+                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                // MODE 键固定选项
-                val modeSelected = selectedKeyId == "MODE"
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(if (modeSelected) accent.copy(alpha = 0.16f) else bgCard)
-                        .border(1.dp, if (modeSelected) accent else border, RoundedCornerShape(12.dp))
-                        .bubbleClickable { selectedKeyId = "MODE" }
-                        .padding(horizontal = 12.dp, vertical = 9.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("MODE 键 (200110)", color = if (modeSelected) accent else textPrimary, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                Column(modifier = Modifier.weight(1f).padding(end = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("⌘ 方向盘按键监听", color = textPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.ExtraBold)
+                    Text(
+                        "开启后按方向盘按键自动生效 · 最近：$oneOsLastEvent",
+                        color = textSecondary,
+                        fontSize = 10.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(if (cfg.oneOsWheelEnabled) Color(0x2210B981) else bgCard)
+                            .border(1.dp, if (cfg.oneOsWheelEnabled) Color(0xFF10B981) else border, RoundedCornerShape(999.dp))
+                            .bubbleClickable { updateCfg { it.copy(oneOsWheelEnabled = !it.oneOsWheelEnabled) } }
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                    ) {
                         Text(
-                            if (cfg.modeKeyCustomEnabled) "已启用 · 支持单/双/三/长按" else "未启用自定义",
-                            color = textSecondary,
-                            fontSize = 10.sp
+                            if (cfg.oneOsWheelEnabled) "● 监听中" else "已暂停",
+                            color = if (cfg.oneOsWheelEnabled) Color(0xFF10B981) else textSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
                         )
                     }
-                    Text(if (modeSelected) "配置中 ▶" else "选择", color = if (modeSelected) accent else textSecondary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
-                }
-
-                // 已绑定的自定义按键
-                oneOsCustomBindings.forEach { binding ->
-                    val keyId = binding.keyCode.toString()
-                    val isSel = selectedKeyId == keyId
-                    Row(
+                    Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (isSel) accent.copy(alpha = 0.16f) else bgCard)
-                            .border(1.dp, if (isSel) accent else border, RoundedCornerShape(12.dp))
-                            .bubbleClickable { selectedKeyId = keyId }
-                            .padding(horizontal = 12.dp, vertical = 9.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(accent)
+                            .bubbleClickable { showCaptureModal = true }
+                            .padding(horizontal = 14.dp, vertical = 7.dp)
                     ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(binding.label, color = if (isSel) accent else textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                            Text("单击:${binding.singleAction.label} · 长按:${binding.longAction.label}", color = textSecondary, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        Text(if (isSel) "配置中 ▶" else "选择", color = if (isSel) accent else textSecondary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                        Text("＋ 抓取新按键", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
                     }
                 }
+            }
 
-                // 一键添加抓到的按键码
-                if (oneOsCapturedCodes.isNotEmpty()) {
-                    Text("已抓到的新按键（点击 + 绑定）：", color = textSecondary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+            // 已保存按键列表标题
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "已保存按键列表（点卡片编辑 · 点小胶囊单控 · 点右侧总开关）",
+                    color = textSecondary,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    "共 ${1 + oneOsCustomBindings.size} 个",
+                    color = accent,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.ExtraBold
+                )
+            }
+
+            val allCardRenderers: List<@Composable (Modifier) -> Unit> = buildList {
+                add { mod ->
+                    KeyCardItem(
+                        title = "MODE 键",
+                        codeText = "200110",
+                        masterEnabled = cfg.modeKeyCustomEnabled,
+                        gestures = listOf(
+                            Triple("单击", cfg.modeSingleAction, modeSingleOn),
+                            Triple("双击", cfg.modeDoubleAction, modeDoubleOn),
+                            Triple("三击", cfg.modeTripleAction, modeTripleOn),
+                            Triple("长按", cfg.modeLongAction, modeLongOn)
+                        ),
+                        onToggleMaster = {
+                            updateCfg { it.copy(modeKeyCustomEnabled = !it.modeKeyCustomEnabled) }
+                        },
+                        onToggleGesture = { gIdx ->
+                            when (gIdx) {
+                                0 -> { modeSingleOn = !modeSingleOn; prefs.edit().putBoolean("mode_single_on", modeSingleOn).apply() }
+                                1 -> { modeDoubleOn = !modeDoubleOn; prefs.edit().putBoolean("mode_double_on", modeDoubleOn).apply() }
+                                2 -> { modeTripleOn = !modeTripleOn; prefs.edit().putBoolean("mode_triple_on", modeTripleOn).apply() }
+                                3 -> { modeLongOn = !modeLongOn; prefs.edit().putBoolean("mode_long_on", modeLongOn).apply() }
+                            }
+                        },
+                        onOpenEditor = { editingKeyTarget = "MODE" },
+                        modifier = mod
+                    )
+                }
+                oneOsCustomBindings.forEach { binding ->
+                    add { mod ->
+                        KeyCardItem(
+                            title = binding.label,
+                            codeText = binding.keyCode.toString(),
+                            masterEnabled = binding.enabled,
+                            gestures = listOf(
+                                Triple("单击", binding.singleAction, binding.singleEnabled),
+                                Triple("双击", binding.doubleAction, binding.doubleEnabled),
+                                Triple("三击", binding.tripleAction, binding.tripleEnabled),
+                                Triple("长按", binding.longAction, binding.longEnabled)
+                            ),
+                            onToggleMaster = {
+                                OneOsWheelKeyController.addOrUpdateBinding(ctx, binding.copy(enabled = !binding.enabled))
+                            },
+                            onToggleGesture = { gIdx ->
+                                val updated = when (gIdx) {
+                                    0 -> binding.copy(singleEnabled = !binding.singleEnabled)
+                                    1 -> binding.copy(doubleEnabled = !binding.doubleEnabled)
+                                    2 -> binding.copy(tripleEnabled = !binding.tripleEnabled)
+                                    else -> binding.copy(longEnabled = !binding.longEnabled)
+                                }
+                                OneOsWheelKeyController.addOrUpdateBinding(ctx, updated)
+                            },
+                            onOpenEditor = { editingKeyTarget = binding.keyCode.toString() },
+                            modifier = mod
+                        )
+                    }
+                }
+            }
+
+            if (isCompact) {
+                allCardRenderers.forEach { renderItem ->
+                    renderItem(Modifier.fillMaxWidth())
+                }
+            } else {
+                allCardRenderers.chunked(2).forEach { pair ->
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        pair[0](Modifier.weight(1f))
+                        if (pair.size > 1) {
+                            pair[1](Modifier.weight(1f))
+                        } else {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        }
+
+        // 弹窗 1：＋ 抓取新按键
+        AnimatedVisibility(
+            visible = showCaptureModal,
+            enter = CockpitMotion.modalEnter(),
+            exit = CockpitMotion.modalExit()
+        ) {
+            var baseCount by remember { mutableIntStateOf(oneOsCapturedCodes.size) }
+            var capturedPair by remember { mutableStateOf<Pair<Int, String>?>(null) }
+            var aliasDraft by remember { mutableStateOf("") }
+
+            DisposableEffect(Unit) {
+                OneOsWheelKeyController.clearCapturedKeys()
+                baseCount = 0
+                OneOsWheelKeyController.setCaptureMode(true)
+                onDispose {
+                    OneOsWheelKeyController.setCaptureMode(false)
+                }
+            }
+
+            LaunchedEffect(oneOsCapturedCodes) {
+                val latest = oneOsCapturedCodes.firstOrNull()
+                if (latest != null && oneOsCapturedCodes.size > baseCount) {
+                    capturedPair = latest
+                    if (aliasDraft.isBlank()) aliasDraft = latest.second
+                }
+            }
+
+            val pulseInf = rememberInfiniteTransition(label = "wheel_cap_pulse")
+            val pulseScale by pulseInf.animateFloat(
+                initialValue = 0.92f,
+                targetValue = 1.12f,
+                animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
+                label = "pulse_scale"
+            )
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.62f))
+                    .noRippleClickable { showCaptureModal = false },
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    modifier = Modifier
+                        .widthIn(min = 300.dp, max = 420.dp)
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(bgPanel)
+                        .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(22.dp))
+                        .clickable(enabled = false) {}
+                        .padding(18.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text("抓取方向盘按键", color = textPrimary, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
+                    Box(
+                        modifier = Modifier
+                            .size(64.dp)
+                            .graphicsLayer { scaleX = pulseScale; scaleY = pulseScale }
+                            .clip(CircleShape)
+                            .background(accent.copy(alpha = 0.16f))
+                            .border(2.dp, accent, CircleShape),
+                        contentAlignment = Alignment.Center
                     ) {
-                        oneOsCapturedCodes.forEach { (code, lbl) ->
-                            val alreadyBound = oneOsCustomBindings.any { it.keyCode == code }
+                        Text(if (capturedPair == null) "⌘" else "✓", color = accent, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
+                    }
+                    if (capturedPair == null) {
+                        Text("请按下方向盘上的任意物理按键…", color = textSecondary, fontSize = 12.sp)
+                    } else {
+                        val (capCode, capName) = capturedPair!!
+                        Text("✓ 已抓到：$capName (code=$capCode)", color = Color(0xFF10B981), fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(bgCard)
+                                .border(1.dp, border, RoundedCornerShape(12.dp))
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text("备注:", color = textSecondary, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                            BasicTextField(
+                                value = aliasDraft,
+                                onValueChange = { aliasDraft = it },
+                                singleLine = true,
+                                textStyle = TextStyle(color = textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold),
+                                cursorBrush = SolidColor(accent),
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(38.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(bgCard)
+                                .border(1.dp, border, RoundedCornerShape(999.dp))
+                                .bubbleClickable {
+                                    if (capturedPair == null) {
+                                        showCaptureModal = false
+                                    } else {
+                                        capturedPair = null
+                                        aliasDraft = ""
+                                        OneOsWheelKeyController.clearCapturedKeys()
+                                    }
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(if (capturedPair == null) "取消" else "重抓", color = textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                        }
+                        if (capturedPair != null) {
                             Box(
                                 modifier = Modifier
+                                    .weight(1f)
+                                    .height(38.dp)
                                     .clip(RoundedCornerShape(999.dp))
-                                    .background(if (alreadyBound) accent.copy(alpha = 0.14f) else bgCard)
-                                    .border(1.dp, if (alreadyBound) accent else border, RoundedCornerShape(999.dp))
+                                    .background(accent)
                                     .bubbleClickable {
-                                        if (!alreadyBound) {
-                                            OneOsWheelKeyController.addOrUpdateBinding(
-                                                ctx,
-                                                CustomWheelKeyBinding(
-                                                    keyCode = code,
-                                                    label = lbl,
-                                                    singleAction = ModeKeyAction.OPEN_360
-                                                )
+                                        val (capCode, capName) = capturedPair!!
+                                        val finalLabel = aliasDraft.trim().ifBlank { capName }
+                                        OneOsWheelKeyController.addOrUpdateBinding(
+                                            ctx,
+                                            CustomWheelKeyBinding(
+                                                keyCode = capCode,
+                                                label = finalLabel,
+                                                enabled = true,
+                                                singleAction = ModeKeyAction.OPEN_360
                                             )
-                                            CockpitBannerBus.show("已添加自定义按键：$lbl")
-                                        }
-                                        selectedKeyId = code.toString()
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                                        )
+                                        showCaptureModal = false
+                                        editingKeyTarget = capCode.toString()
+                                    },
+                                contentAlignment = Alignment.Center
                             ) {
-                                Text(
-                                    if (alreadyBound) "✓ $lbl" else "+ 绑定 $lbl",
-                                    color = if (alreadyBound) accent else textPrimary,
-                                    fontSize = 10.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1
-                                )
+                                Text("确认添加", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 弹窗 2：所有按键共用的动作设置面板
+        val targetId = editingKeyTarget
+        AnimatedVisibility(
+            visible = targetId != null,
+            enter = CockpitMotion.modalEnter(),
+            exit = CockpitMotion.modalExit()
+        ) {
+            val isMode = targetId == "MODE"
+            val customBinding = if (!isMode) oneOsCustomBindings.firstOrNull { it.keyCode.toString() == targetId } else null
+            if (isMode || customBinding != null) {
+                var gestureTab by remember(targetId) { mutableIntStateOf(0) } // 0单击 1双击 2三击 3长按
+                var draftSingle by remember(targetId) { mutableStateOf(if (isMode) cfg.modeSingleAction else customBinding!!.singleAction) }
+                var draftDouble by remember(targetId) { mutableStateOf(if (isMode) cfg.modeDoubleAction else customBinding!!.doubleAction) }
+                var draftTriple by remember(targetId) { mutableStateOf(if (isMode) cfg.modeTripleAction else customBinding!!.tripleAction) }
+                var draftLong by remember(targetId) { mutableStateOf(if (isMode) cfg.modeLongAction else customBinding!!.longAction) }
+
+                val curSelectedAction = when (gestureTab) {
+                    0 -> draftSingle
+                    1 -> draftDouble
+                    2 -> draftTriple
+                    else -> draftLong
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.62f))
+                        .noRippleClickable { editingKeyTarget = null },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .widthIn(min = 320.dp, max = 520.dp)
+                            .clip(RoundedCornerShape(22.dp))
+                            .background(bgPanel)
+                            .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(22.dp))
+                            .clickable(enabled = false) {}
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (isMode) "MODE 键 (200110)" else "${customBinding!!.label} (${customBinding.keyCode})",
+                                color = textPrimary,
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .background(bgCard)
+                                    .border(1.dp, border, CircleShape)
+                                    .bubbleClickable { editingKeyTarget = null },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("✕", color = textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+
+                        // 手势 Tab：单击 | 双击 | 三击 | 长按
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("单击", "双击", "三击", "长按").forEachIndexed { idx, lbl ->
+                                val active = gestureTab == idx
+                                val boundAct = when (idx) {
+                                    0 -> draftSingle
+                                    1 -> draftDouble
+                                    2 -> draftTriple
+                                    else -> draftLong
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(if (active) accent else bgCard)
+                                        .border(1.dp, if (active) accent else border, RoundedCornerShape(999.dp))
+                                        .bubbleClickable { gestureTab = idx }
+                                        .padding(vertical = 7.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = if (boundAct != ModeKeyAction.NONE) "$lbl·●" else lbl,
+                                        color = if (active) Color.White else textPrimary,
+                                        fontSize = 11.sp,
+                                        fontWeight = if (active) FontWeight.ExtraBold else FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+
+                        // 3 列完整动作网格
+                        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                            ModeKeyAction.values().toList().chunked(3).forEach { rowActs ->
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                    rowActs.forEach { act ->
+                                        val isSel = curSelectedAction == act
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(RoundedCornerShape(11.dp))
+                                                .background(if (isSel) accent.copy(alpha = 0.20f) else bgCard)
+                                                .border(1.dp, if (isSel) accent else border, RoundedCornerShape(11.dp))
+                                                .bubbleClickable {
+                                                    when (gestureTab) {
+                                                        0 -> draftSingle = act
+                                                        1 -> draftDouble = act
+                                                        2 -> draftTriple = act
+                                                        else -> draftLong = act
+                                                    }
+                                                }
+                                                .padding(vertical = 9.dp, horizontal = 6.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                act.label,
+                                                color = if (isSel) accent else textPrimary,
+                                                fontSize = 11.sp,
+                                                fontWeight = if (isSel) FontWeight.ExtraBold else FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                    repeat(3 - rowActs.size) {
+                                        Spacer(modifier = Modifier.weight(1f))
+                                    }
+                                }
+                            }
+                        }
+
+                        // 底部操作栏：删除此按键 + 取消 + 保存
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (!isMode && customBinding != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(Color(0x1EEF4444))
+                                        .border(1.dp, Color(0xFFEF4444).copy(alpha = 0.55f), RoundedCornerShape(999.dp))
+                                        .bubbleClickable {
+                                            OneOsWheelKeyController.removeBinding(ctx, customBinding.keyCode)
+                                            editingKeyTarget = null
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 7.dp)
+                                ) {
+                                    Text("删除此按键", color = Color(0xFFEF4444), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
+                            } else {
+                                Spacer(modifier = Modifier.width(8.dp))
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(bgCard)
+                                        .border(1.dp, border, RoundedCornerShape(999.dp))
+                                        .bubbleClickable { editingKeyTarget = null }
+                                        .padding(horizontal = 14.dp, vertical = 7.dp)
+                                ) {
+                                    Text("取消", color = textSecondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(accent)
+                                        .bubbleClickable {
+                                            if (isMode) {
+                                                updateCfg {
+                                                    it.copy(
+                                                        modeSingleAction = draftSingle,
+                                                        modeDoubleAction = draftDouble,
+                                                        modeTripleAction = draftTriple,
+                                                        modeLongAction = draftLong
+                                                    )
+                                                }
+                                            } else if (customBinding != null) {
+                                                OneOsWheelKeyController.addOrUpdateBinding(
+                                                    ctx,
+                                                    customBinding.copy(
+                                                        singleAction = draftSingle,
+                                                        doubleAction = draftDouble,
+                                                        tripleAction = draftTriple,
+                                                        longAction = draftLong
+                                                    )
+                                                )
+                                            }
+                                            editingKeyTarget = null
+                                            CockpitBannerBus.show("已保存按键动作配置")
+                                        }
+                                        .padding(horizontal = 16.dp, vertical = 7.dp)
+                                ) {
+                                    Text("保存", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                                }
                             }
                         }
                     }
@@ -811,110 +1256,6 @@ fun WheelKeySettingsSection(
             }
         }
     }
-
-    val rightPane: @Composable (Modifier) -> Unit = { mod ->
-        Column(modifier = mod, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            val activeCustom = oneOsCustomBindings.firstOrNull { it.keyCode.toString() == selectedKeyId }
-            if (selectedKeyId == "MODE" || activeCustom == null) {
-                SettingsGroupCard(
-                    badge = "M",
-                    badgeColor = Color(0xFF5E5CE6),
-                    title = "MODE 键 (200110) 动作映射",
-                    subtitle = "支持单击 / 双击 / 三击 / 长按四种手势",
-                    bgPanel = bgPanel,
-                    border = border,
-                    textPrimary = textPrimary,
-                    textSecondary = textSecondary
-                ) {
-                    SettingsSwitchRow(
-                        title = "启用自定义 MODE 键（单/双/三/长按）",
-                        subtitle = "一键切歌、开 360、切换仪表投射或昼夜模式",
-                        checked = cfg.modeKeyCustomEnabled,
-                        accent = accent, bgCard = bgCard, border = border,
-                        textPrimary = textPrimary, textSecondary = textSecondary
-                    ) { updateCfg { it.copy(modeKeyCustomEnabled = !it.modeKeyCustomEnabled) } }
-
-                    ModePillRow("单击 MODE", actionOpts, cfg.modeSingleAction, accent, bgCard, border, textPrimary) { a ->
-                        updateCfg { it.copy(modeSingleAction = a) }
-                    }
-                    ModePillRow("双击 MODE", actionOpts, cfg.modeDoubleAction, accent, bgCard, border, textPrimary) { a ->
-                        updateCfg { it.copy(modeDoubleAction = a) }
-                    }
-                    ModePillRow("三击 MODE", actionOpts, cfg.modeTripleAction, accent, bgCard, border, textPrimary) { a ->
-                        updateCfg { it.copy(modeTripleAction = a) }
-                    }
-                    ModePillRow("长按 MODE", actionOpts, cfg.modeLongAction, accent, bgCard, border, textPrimary) { a ->
-                        updateCfg { it.copy(modeLongAction = a) }
-                    }
-                }
-            } else {
-                SettingsGroupCard(
-                    badge = "自",
-                    badgeColor = accent,
-                    title = "${activeCustom.label} 动作映射",
-                    subtitle = "keyCode = ${activeCustom.keyCode} · 独立配置单击 / 双击 / 长按",
-                    bgPanel = bgPanel,
-                    border = border,
-                    textPrimary = textPrimary,
-                    textSecondary = textSecondary
-                ) {
-                    ModePillRow("单击", actionOpts, activeCustom.singleAction, accent, bgCard, border, textPrimary) { a ->
-                        OneOsWheelKeyController.addOrUpdateBinding(ctx, activeCustom.copy(singleAction = a))
-                    }
-                    ModePillRow("双击", actionOpts, activeCustom.doubleAction, accent, bgCard, border, textPrimary) { a ->
-                        OneOsWheelKeyController.addOrUpdateBinding(ctx, activeCustom.copy(doubleAction = a))
-                    }
-                    ModePillRow("长按", actionOpts, activeCustom.longAction, accent, bgCard, border, textPrimary) { a ->
-                        OneOsWheelKeyController.addOrUpdateBinding(ctx, activeCustom.copy(longAction = a))
-                    }
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(36.dp)
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(Color(0x1EEF4444))
-                            .border(1.dp, Color(0xFFEF4444).copy(alpha = 0.55f), RoundedCornerShape(999.dp))
-                            .bubbleClickable {
-                                OneOsWheelKeyController.removeBinding(ctx, activeCustom.keyCode)
-                                selectedKeyId = "MODE"
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text("删除该自定义绑定", color = Color(0xFFEF4444), fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
-        }
-    }
-
-    if (isCompact) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            leftPane(Modifier.fillMaxWidth())
-            rightPane(Modifier.fillMaxWidth())
-        }
-    } else {
-        Row(
-            modifier = Modifier.fillMaxSize(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            leftPane(
-                Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .verticalScroll(rememberScrollState())
-            )
-            rightPane(
-                Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .verticalScroll(rememberScrollState())
-            )
-        }
-    }
 }
+
 

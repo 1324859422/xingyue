@@ -30,9 +30,15 @@ import kotlinx.coroutines.launch
 data class CustomWheelKeyBinding(
     val keyCode: Int,
     val label: String,
+    val enabled: Boolean = true,
     val singleAction: ModeKeyAction = ModeKeyAction.NONE,
     val doubleAction: ModeKeyAction = ModeKeyAction.NONE,
-    val longAction: ModeKeyAction = ModeKeyAction.NONE
+    val tripleAction: ModeKeyAction = ModeKeyAction.NONE,
+    val longAction: ModeKeyAction = ModeKeyAction.NONE,
+    val singleEnabled: Boolean = true,
+    val doubleEnabled: Boolean = true,
+    val tripleEnabled: Boolean = true,
+    val longEnabled: Boolean = true
 )
 
 object OneOsWheelKeyController {
@@ -153,9 +159,15 @@ object OneOsWheelKeyController {
                     CustomWheelKeyBinding(
                         keyCode = o.optInt("keyCode", 0),
                         label = o.optString("label", "按键 ${o.optInt("keyCode", 0)}"),
+                        enabled = o.optBoolean("enabled", true),
                         singleAction = runCatching { ModeKeyAction.valueOf(o.optString("single", "NONE")) }.getOrDefault(ModeKeyAction.NONE),
                         doubleAction = runCatching { ModeKeyAction.valueOf(o.optString("double", "NONE")) }.getOrDefault(ModeKeyAction.NONE),
-                        longAction = runCatching { ModeKeyAction.valueOf(o.optString("long", "NONE")) }.getOrDefault(ModeKeyAction.NONE)
+                        tripleAction = runCatching { ModeKeyAction.valueOf(o.optString("triple", "NONE")) }.getOrDefault(ModeKeyAction.NONE),
+                        longAction = runCatching { ModeKeyAction.valueOf(o.optString("long", "NONE")) }.getOrDefault(ModeKeyAction.NONE),
+                        singleEnabled = o.optBoolean("singleOn", true),
+                        doubleEnabled = o.optBoolean("doubleOn", true),
+                        tripleEnabled = o.optBoolean("tripleOn", true),
+                        longEnabled = o.optBoolean("longOn", true)
                     )
                 )
             }
@@ -177,9 +189,15 @@ object OneOsWheelKeyController {
                     org.json.JSONObject()
                         .put("keyCode", b.keyCode)
                         .put("label", b.label)
+                        .put("enabled", b.enabled)
                         .put("single", b.singleAction.name)
                         .put("double", b.doubleAction.name)
+                        .put("triple", b.tripleAction.name)
                         .put("long", b.longAction.name)
+                        .put("singleOn", b.singleEnabled)
+                        .put("doubleOn", b.doubleEnabled)
+                        .put("tripleOn", b.tripleEnabled)
+                        .put("longOn", b.longEnabled)
                 )
             }
             appCtx.getSharedPreferences(PREF_CUSTOM, Context.MODE_PRIVATE)
@@ -289,7 +307,7 @@ object OneOsWheelKeyController {
     private var customClickKeyCode: Int = -1
     private val customLongRunnable = Runnable {
         val binding = _customBindings.value.firstOrNull { it.keyCode == customDownKeyCode } ?: return@Runnable
-        if (binding.longAction != ModeKeyAction.NONE) {
+        if (binding.enabled && binding.longEnabled && binding.longAction != ModeKeyAction.NONE) {
             customLongFired = true
             customClickCount = 0
             _lastEventText.value = "${binding.label} 长按 → ${binding.longAction.label}"
@@ -302,22 +320,26 @@ object OneOsWheelKeyController {
         customClickCount = 0
         customClickKeyCode = -1
         val binding = _customBindings.value.firstOrNull { it.keyCode == kc } ?: return@Runnable
-        val act = if (count >= 2 && binding.doubleAction != ModeKeyAction.NONE) {
-            binding.doubleAction
-        } else {
-            binding.singleAction
+        if (!binding.enabled) return@Runnable
+        val (gestureName, act) = when {
+            count >= 3 && binding.tripleEnabled && binding.tripleAction != ModeKeyAction.NONE -> "三击" to binding.tripleAction
+            count == 2 && binding.doubleEnabled && binding.doubleAction != ModeKeyAction.NONE -> "双击" to binding.doubleAction
+            count == 1 && binding.singleEnabled && binding.singleAction != ModeKeyAction.NONE -> "单击" to binding.singleAction
+            else -> "" to ModeKeyAction.NONE
         }
         if (act != ModeKeyAction.NONE) {
-            _lastEventText.value = "${binding.label} ${if (count >= 2) "双击" else "单击"} → ${act.label}"
+            _lastEventText.value = "${binding.label} $gestureName → ${act.label}"
             actionCallback?.invoke(act)
         }
     }
 
     private fun handleCustomBindingEvent(keyCode: Int, action: Int): Boolean {
         val binding = _customBindings.value.firstOrNull { it.keyCode == keyCode } ?: return false
-        val hasAny = binding.singleAction != ModeKeyAction.NONE ||
-            binding.doubleAction != ModeKeyAction.NONE ||
-            binding.longAction != ModeKeyAction.NONE
+        if (!binding.enabled) return false
+        val hasAny = (binding.singleEnabled && binding.singleAction != ModeKeyAction.NONE) ||
+            (binding.doubleEnabled && binding.doubleAction != ModeKeyAction.NONE) ||
+            (binding.tripleEnabled && binding.tripleAction != ModeKeyAction.NONE) ||
+            (binding.longEnabled && binding.longAction != ModeKeyAction.NONE)
         if (!hasAny) return false
         when (action) {
             KeyEvent.ACTION_DOWN -> {
@@ -325,7 +347,9 @@ object OneOsWheelKeyController {
                     customDownKeyCode = keyCode
                     customLongFired = false
                     mainHandler.removeCallbacks(customLongRunnable)
-                    mainHandler.postDelayed(customLongRunnable, longPressThresholdMs)
+                    if (binding.longEnabled && binding.longAction != ModeKeyAction.NONE) {
+                        mainHandler.postDelayed(customLongRunnable, longPressThresholdMs)
+                    }
                 }
             }
             KeyEvent.ACTION_UP -> {
@@ -338,7 +362,9 @@ object OneOsWheelKeyController {
                     }
                     customClickCount++
                     mainHandler.removeCallbacks(customFlushRunnable)
-                    if (binding.doubleAction == ModeKeyAction.NONE) {
+                    val needMultiWait = (binding.doubleEnabled && binding.doubleAction != ModeKeyAction.NONE) ||
+                        (binding.tripleEnabled && binding.tripleAction != ModeKeyAction.NONE)
+                    if (!needMultiWait) {
                         customFlushRunnable.run()
                     } else {
                         mainHandler.postDelayed(customFlushRunnable, multiClickWindowMs)
