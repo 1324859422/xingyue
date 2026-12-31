@@ -704,8 +704,7 @@ object CarPhoneLinkManager {
             if (st.btConnected && sock != null && sock.isConnected) {
                 val sent = runCatching {
                     synchronized(sock) {
-                        sock.outputStream.write("PULL_REQ:$reqJson
-".toByteArray(Charsets.UTF_8))
+                        sock.outputStream.write("PULL_REQ:$reqJson\n".toByteArray(Charsets.UTF_8))
                         sock.outputStream.flush()
                     }
                     true
@@ -738,8 +737,7 @@ object CarPhoneLinkManager {
                         if (s.isConnected) {
                             runCatching {
                                 synchronized(s) {
-                                    s.outputStream.write("PULL_REPLY:$replyJson
-".toByteArray(Charsets.UTF_8))
+                                    s.outputStream.write("PULL_REPLY:$replyJson\n".toByteArray(Charsets.UTF_8))
                                     s.outputStream.flush()
                                 }
                             }
