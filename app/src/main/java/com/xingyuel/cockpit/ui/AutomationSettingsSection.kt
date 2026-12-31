@@ -257,75 +257,12 @@ fun AutomationSettingsSection(
                 ) { m -> updateCfg { it.copy(passengerScreenMode = m) } }
             }
 
-            // 5. 上车自启与音乐续播
-            SettingsGroupCard(
-                badge = "音",
-                badgeColor = Color(0xFF30D158),
-                title = "上车自启、音乐续播与工具",
-                subtitle = "通电点火后自动执行，熄火自动停止",
-                bgPanel = bgPanel,
-                border = border,
-                textPrimary = textPrimary,
-                textSecondary = textSecondary
-            ) {
-                SettingsSwitchRow(
-                    title = "点火后自动运行自启队列",
-                    subtitle = "按设定顺序拉起常用软件",
-                    checked = cfg.autoLaunchOnIgnEnabled,
-                    accent = accent, bgCard = bgCard, border = border,
-                    textPrimary = textPrimary, textSecondary = textSecondary
-                ) { updateCfg { it.copy(autoLaunchOnIgnEnabled = !it.autoLaunchOnIgnEnabled) } }
-
-                if (cfg.autoLaunchOnIgnEnabled) {
-                    SettingsSwitchRow(
-                        title = "自启完成后返回桌面",
-                        subtitle = "避免停留在第三方软件界面",
-                        checked = cfg.autoLaunchReturnHome,
-                        accent = accent, bgCard = bgCard, border = border,
-                        textPrimary = textPrimary, textSecondary = textSecondary
-                    ) { updateCfg { it.copy(autoLaunchReturnHome = !it.autoLaunchReturnHome) } }
-                }
-
-                SettingsSwitchRow(
-                    title = "上车自动续播音乐",
-                    subtitle = "自动恢复上次播放的音乐软件",
-                    checked = cfg.autoPlayMusicEnabled,
-                    accent = accent, bgCard = bgCard, border = border,
-                    textPrimary = textPrimary, textSecondary = textSecondary
-                ) { updateCfg { it.copy(autoPlayMusicEnabled = !it.autoPlayMusicEnabled) } }
-
-                if (cfg.autoPlayMusicEnabled) {
-                    ModePillRow(
-                        label = "优先续播播放器",
-                        options = MusicAutoPlayTarget.values().map { it to it.label },
-                        selected = cfg.autoPlayMusicTarget,
-                        accent = accent, bgCard = bgCard, border = border, textPrimary = textPrimary
-                    ) { t -> updateCfg { it.copy(autoPlayMusicTarget = t) } }
-                }
-
-                SettingsSwitchRow(
-                    title = "上车自动打开蓝牙",
-                    subtitle = "便于自动回连手机蓝牙或音频",
-                    checked = cfg.autoEnableBluetooth,
-                    accent = accent, bgCard = bgCard, border = border,
-                    textPrimary = textPrimary, textSecondary = textSecondary
-                ) { updateCfg { it.copy(autoEnableBluetooth = !it.autoEnableBluetooth) } }
-
-                SettingsSwitchRow(
-                    title = "沉浸式隐藏顶部状态栏",
-                    subtitle = "需开启本机无线调试（ADB）生效",
-                    checked = cfg.immersiveHideStatusBar,
-                    accent = accent, bgCard = bgCard, border = border,
-                    textPrimary = textPrimary, textSecondary = textSecondary
-                ) { updateCfg { it.copy(immersiveHideStatusBar = !it.immersiveHideStatusBar) } }
-            }
-
-            // 7. 原车高德导航与车况补强
+            // 5. 原车高德导航与车况补强
             SettingsGroupCard(
                 badge = "导",
                 badgeColor = Color(0xFF64D2FF),
                 title = "高德导航与高阶车况补强",
-                subtitle = "读取物理挡位 D1~D8、手刹、机油温度与原车导航信息",
+                subtitle = "读取精准挡位、手刹、机油温度与原车导航红绿灯",
                 bgPanel = bgPanel,
                 border = border,
                 textPrimary = textPrimary,
@@ -333,7 +270,7 @@ fun AutomationSettingsSection(
             ) {
                 SettingsSwitchRow(
                     title = "启用高阶实车传感器读取",
-                    subtitle = "补全物理挡位、电子手刹、自动驻车与机油温度",
+                    subtitle = "补全精准挡位、电子手刹、自动驻车与机油温度",
                     checked = cfg.advancedVhalEnabled,
                     accent = accent, bgCard = bgCard, border = border,
                     textPrimary = textPrimary, textSecondary = textSecondary
@@ -625,6 +562,7 @@ private fun AutoMiniStat(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun <T> ModePillRow(
     label: String,
@@ -638,11 +576,10 @@ private fun <T> ModePillRow(
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
         Text(label, color = textPrimary.copy(alpha = 0.82f), fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             options.forEach { (value, title) ->
                 val isSel = value == selected

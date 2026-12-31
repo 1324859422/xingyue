@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+<title>Xingyue L 3D Seat</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; user-select: none; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: transparent; touch-action: none; }
+  #seatCanvas { width: 100%; height: 100%; display: block; }
+</style>
+</head>
+<body>
+<canvas id="seatCanvas"></canvas>
+<script src="three_bundle.min.js"></script>
+<script>
+(function () {
+  if (!window.THREE) {
+    if (window.AndroidSeat3D && window.AndroidSeat3D.onWebGLError) window.AndroidSeat3D.onWebGLError('NO_THREE');
+    return;
+  }
+  var THREE = window.THREE;
+  var canvas = document.getElementById('seatCanvas');
+
+  var renderer;
+  try {
+    renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true, alpha: true, powerPreference: 'high-performance' });
+  } catch (e) {
+    if (window.AndroidSeat3D && window.AndroidSeat3D.onWebGLError) window.AndroidSeat3D.onWebGLError('NO_WEBGL');
+    return;
+  }
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setClearColor(0x000000, 0);
+
+  var scene = new THREE.Scene();
+  var camera = new THREE.PerspectiveCamera(34, 1, 0.1, 40);
+
+  function updateSize() {
+    var w = Math.max(1, window.innerWidth || canvas.clientWidth || 300);
+    var h = Math.max(1, window.innerHeight || canvas.clientHeight || 220);
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+  }
+  updateSize();
+  window.addEventListener('resize', updateSize);
+
+  // ===== Studio Lights =====
+  var hemi = new THREE.HemisphereLight(0xF8FAFC, 0x1E293B, 1.05);
+  scene.add(hemi);
+  var keyLight = new THREE.DirectionalLight(0xFFFFFF, 1.35);
+  keyLight.position.set(-2.5, 4.2, 3.6);
+  scene.add(keyLight);
+  var rimLight = new THREE.DirectionalLight(0x60A5FA, 0.85);
+  rimLight.position.set(3.2, 2.0, -2.5);
+  scene.add(rimLight);
+  var glowLight = new THREE.PointLight(0x38BDF8, 0.0, 4.5);
+  glowLight.position.set(-0.2, 0.4, 0.5);
+  scene.add(glowLight);
+
+  // ===== Materials =====
+  var leatherMat = new THREE.MeshStandardMaterial({ color: 0x1E293B, roughness: 0.48, metalness: 0.08 });
+  var bolsterMat = new THREE.MeshStandardMaterial({ color: 0x0F172A, roughness: 0.42, metalness: 0.12 });
+  var metalMat = new THREE.MeshStandardMaterial({ color: 0x94A3B8, roughness: 0.28, metalness: 0.82 });
+  var accentMat = new THREE.MeshStandardMaterial({ color: 0x38BDF8, roughness: 0.35, metalness: 0.3, emissive: 0x000000 });
+  var thermalMat = new THREE.MeshStandardMaterial({ color: 0x38BDF8, roughness: 0.4, metalness: 0.1, transparent: true, opacity: 0.0 });
+
+  // ===== Fixed Local Space Hierarchy (-X = Front/Car Nose, +Y = Up) =====
+  var worldRoot = new THREE.Group();
+  scene.add(worldRoot);
+
+  // Floor rails (fixed)
+  var railGeo = new THREE.BoxGeometry(1.45, 0.055, 0.07);
+  var railL = new THREE.Mesh(railGeo, metalMat);
+  railL.position.set(0, -0.52, 0.26);
+  var railR = new THREE.Mesh(railGeo, metalMat);
+  railR.position.set(0, -0.52, -0.26);
+  worldRoot.add(railL, railR);
+
+  // Floor shadow disc
+  var shadowGeo = new THREE.CircleGeometry(0.92, 32);
+  shadowGeo.rotateX(-Math.PI / 2);
+  var shadowMat = new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.22 });
+  var shadowDisc = new THREE.Mesh(shadowGeo, shadowMat);
+  shadowDisc.position.set(0, -0.545, 0);
+  worldRoot.add(shadowDisc);
+
+  // Carriage (slides along local X)
+  var carriageGroup = new THREE.Group();
+  worldRoot.add(carriageGroup);
+
+  // Height lift (moves along local Y)
+  var heightGroup = new THREE.Group();
+  carriageGroup.add(heightGroup);
+
+  // Scissor lift struts (visual detail)
+  var strutGeo = new THREE.BoxGeometry(0.55, 0.045, 0.46);
+  var strutBase = new THREE.Mesh(strutGeo, metalMat);
+  strutBase.position.set(0.05, -0.40, 0);
+  heightGroup.add(strutBase);
+
+  // Cushion group (tilts around Z at rear pivot)
+  var cushionGroup = new THREE.Group();
+  cushionGroup.position.set(0.18, -0.28, 0);
+  heightGroup.add(cushionGroup);
+
+  // Main cushion
+  var cushionCore = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.14, 0.56), leatherMat);
+  cushionCore.position.set(-0.34, 0, 0);
+  cushionGroup.add(cushionCore);
+
+  // Front thigh extension (rounded feel)
+  var thighPad = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.075, 0.56, 16), leatherMat);
+  thighPad.rotation.x = Math.PI / 2;
+  thighPad.position.set(-0.76, -0.005, 0);
+  cushionGroup.add(thighPad);
+
+  // Side bolsters on cushion
+  var cBolsterGeo = new THREE.BoxGeometry(0.76, 0.17, 0.11);
+  var cBolsterL = new THREE.Mesh(cBolsterGeo, bolsterMat);
+  cBolsterL.position.set(-0.34, 0.03, 0.28);
+  var cBolsterR = new THREE.Mesh(cBolsterGeo, bolsterMat);
+  cBolsterR.position.set(-0.34, 0.03, -0.28);
+  cushionGroup.add(cBolsterL, cBolsterR);
+
+  // Thermal pad on cushion
+  var cThermal = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.015, 0.40), thermalMat);
+  cThermal.position.set(-0.34, 0.075, 0);
+  cushionGroup.add(cThermal);
+
+  // Backrest group (pivots around hip joint at (0.20, -0.22, 0))
+  var backrestGroup = new THREE.Group();
+  backrestGroup.position.set(0.20, -0.22, 0);
+  heightGroup.add(backrestGroup);
+
+  // Backrest main spine
+  var backMain = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.92, 0.54), leatherMat);
+  backMain.position.set(0.04, 0.46, 0);
+  backrestGroup.add(backMain);
+
+  // Lumbar support
+  var lumbar = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.46, 16), leatherMat);
+  lumbar.rotation.x = Math.PI / 2;
+  lumbar.position.set(-0.02, 0.24, 0);
+  backrestGroup.add(lumbar);
+
+  // Backrest side bolsters
+  var bBolsterGeo = new THREE.BoxGeometry(0.20, 0.84, 0.105);
+  var bBolsterL = new THREE.Mesh(bBolsterGeo, bolsterMat);
+  bBolsterL.position.set(-0.02, 0.44, 0.27);
+  var bBolsterR = new THREE.Mesh(bBolsterGeo, bolsterMat);
+  bBolsterR.position.set(-0.02, 0.44, -0.27);
+  backrestGroup.add(bBolsterL, bBolsterR);
+
+  // Accent piping strip
+  var trimGeo = new THREE.BoxGeometry(0.18, 0.72, 0.025);
+  var trimL = new THREE.Mesh(trimGeo, accentMat);
+  trimL.position.set(-0.01, 0.46, 0.225);
+  var trimR = new THREE.Mesh(trimGeo, accentMat);
+  trimR.position.set(-0.01, 0.46, -0.225);
+  backrestGroup.add(trimL, trimR);
+
+  // Thermal pad on backrest
+  var bThermal = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.58, 0.36), thermalMat);
+  bThermal.position.set(-0.045, 0.44, 0);
+  backrestGroup.add(bThermal);
+
+  // Headrest posts & sculpted headrest
+  var postGeo = new THREE.CylinderGeometry(0.018, 0.018, 0.18, 10);
+  var postL = new THREE.Mesh(postGeo, metalMat);
+  postL.position.set(0.04, 0.96, 0.11);
+  var postR = new THREE.Mesh(postGeo, metalMat);
+  postR.position.set(0.04, 0.96, -0.11);
+  var headPad = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.24, 0.34), bolsterMat);
+  headPad.position.set(0.01, 1.10, 0);
+  var headFront = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 0.32, 16), leatherMat);
+  headFront.rotation.x = Math.PI / 2;
+  headFront.position.set(-0.03, 1.10, 0);
+  backrestGroup.add(postL, postR, headPad, headFront);
+
+  // ===== Camera Orbit (Side Left Default: camera on +Z looking at origin) =====
+  var targetYaw = 0.0;
+  var targetPitch = 0.22;
+  var curYaw = 0.0;
+  var curPitch = 0.22;
+  var isDragging = false;
+  var lastX = 0, lastY = 0;
+
+  canvas.addEventListener('pointerdown', function (e) {
+    isDragging = true;
+    lastX = e.clientX;
+    lastY = e.clientY;
+    if (canvas.setPointerCapture) canvas.setPointerCapture(e.pointerId);
+  });
+  canvas.addEventListener('pointermove', function (e) {
+    if (!isDragging) return;
+    var dx = e.clientX - lastX;
+    var dy = e.clientY - lastY;
+    lastX = e.clientX;
+    lastY = e.clientY;
+    targetYaw = Math.max(-1.15, Math.min(1.15, targetYaw - dx * 0.011));
+    targetPitch = Math.max(0.04, Math.min(0.65, targetPitch + dy * 0.008));
+  });
+  function endDrag() { isDragging = false; }
+  canvas.addEventListener('pointerup', endDrag);
+  canvas.addEventListener('pointercancel', endDrag);
+  canvas.addEventListener('dblclick', function () {
+    targetYaw = 0.0;
+    targetPitch = 0.22;
+  });
+
+  // ===== State & Animation Targets =====
+  var state = {
+    isDark: true,
+    accentHex: '#38BDF8',
+    slide: 0.5,
+    height: 0.4,
+    recline: 0.35,
+    cushion: 0.3,
+    heat: 0,
+    vent: 0,
+    activeAxis: '',
+    activeDir: 0
+  };
+  var curSlide = 0.5, curHeight = 0.4, curRecline = 0.35, curCushion = 0.3;
+  var isActive = true;
+  var rafId = 0;
+
+  function applyThemeColors() {
+    if (state.isDark) {
+      leatherMat.color.setHex(0x233044);
+      bolsterMat.color.setHex(0x111827);
+      metalMat.color.setHex(0x94A3B8);
+      shadowMat.opacity = 0.28;
+    } else {
+      leatherMat.color.setHex(0x475569);
+      bolsterMat.color.setHex(0x334155);
+      metalMat.color.setHex(0x64748B);
+      shadowMat.opacity = 0.16;
+    }
+    accentMat.color.set(state.accentHex || '#38BDF8');
+    if (state.heat > 0) {
+      thermalMat.color.setHex(state.heat >= 3 ? 0xEF4444 : 0xF97316);
+      thermalMat.opacity = 0.22 + state.heat * 0.14;
+      glowLight.color.setHex(0xF97316);
+      glowLight.intensity = 0.45 + state.heat * 0.25;
+    } else if (state.vent > 0) {
+      thermalMat.color.setHex(0x06B6D4);
+      thermalMat.opacity = 0.20 + state.vent * 0.13;
+      glowLight.color.setHex(0x06B6D4);
+      glowLight.intensity = 0.40 + state.vent * 0.22;
+    } else {
+      thermalMat.opacity = 0.0;
+      glowLight.intensity = state.activeAxis ? 0.45 : 0.0;
+      glowLight.color.set(state.accentHex || '#38BDF8');
+    }
+    if (state.activeAxis) {
+      accentMat.emissive.set(state.accentHex || '#38BDF8');
+      accentMat.emissiveIntensity = 0.55;
+    } else {
+      accentMat.emissiveIntensity = 0.0;
+    }
+  }
+  applyThemeColors();
+
+  function tick() {
+    if (!isActive) {
+      rafId = 0;
+      return;
+    }
+    rafId = requestAnimationFrame(tick);
+
+    // Smooth camera return when idle
+    if (!isDragging) {
+      targetYaw += (0.0 - targetYaw) * 0.015;
+    }
+    curYaw += (targetYaw - curYaw) * 0.14;
+    curPitch += (targetPitch - curPitch) * 0.14;
+
+    var radius = 2.75;
+    camera.position.x = Math.sin(curYaw) * Math.cos(curPitch) * radius - 0.12;
+    camera.position.y = Math.sin(curPitch) * radius + 0.34;
+    camera.position.z = Math.cos(curYaw) * Math.cos(curPitch) * radius;
+    camera.lookAt(-0.10, 0.22, 0);
+
+    // Smooth seat kinematics in fixed local space
+    curSlide += (state.slide - curSlide) * 0.18;
+    curHeight += (state.height - curHeight) * 0.18;
+    curRecline += (state.recline - curRecline) * 0.18;
+    curCushion += (state.cushion - curCushion) * 0.18;
+
+    // -X is front, +X is rear
+    carriageGroup.position.x = (0.5 - curSlide) * 0.44;
+    heightGroup.position.y = (curHeight - 0.4) * 0.16;
+    // Recline: positive rotation around Z tilts backrest backward (+X? Wait: +Z rot moves +Y toward -X, so negative Z rot reclines +Y toward +X!)
+    backrestGroup.rotation.z = -(0.14 + curRecline * 0.44);
+    // Cushion tilt: negative Z rot raises front (-X goes +Y)
+    cushionGroup.rotation.z = -curCushion * 0.14;
+
+    renderer.render(scene, camera);
+  }
+  tick();
+
+  window.Seat3D = {
+    setState: function (jsonStr) {
+      try {
+        var next = typeof jsonStr === 'string' ? JSON.parse(jsonStr) : jsonStr;
+        if (next) {
+          for (var k in next) {
+            if (Object.prototype.hasOwnProperty.call(next, k)) state[k] = next[k];
+          }
+          applyThemeColors();
+        }
+      } catch (e) {}
+    },
+    setActive: function (active) {
+      var nextActive = !!active;
+      if (nextActive && !isActive) {
+        isActive = true;
+        updateSize();
+        if (!rafId) tick();
+      } else if (!nextActive) {
+        isActive = false;
+        if (rafId) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+      }
+    }
+  };
+})();
+</script>
+</body>
+</html>

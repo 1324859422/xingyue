@@ -1,15 +1,43 @@
 package com.xingyuel.cockpit.ui
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -35,16 +63,16 @@ fun Modifier.bubbleClickable(
     val pressed by interactionSource.collectIsPressedAsState()
     val haptic = LocalHapticFeedback.current
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.90f else 1f,
+        targetValue = if (pressed) 0.94f else 1f,
         animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessHigh
+            dampingRatio = 0.65f,
+            stiffness = Spring.StiffnessMediumLow
         ),
         label = "bubble_scale"
     )
     val pressAlpha by animateFloatAsState(
-        targetValue = if (pressed) 0.78f else 1f,
-        animationSpec = spring(stiffness = Spring.StiffnessHigh),
+        targetValue = if (pressed) 0.82f else 1f,
+        animationSpec = spring(stiffness = Spring.StiffnessMedium),
         label = "bubble_alpha"
     )
     this
@@ -877,3 +905,119 @@ fun resolveCockpitPalette(style: CockpitUiStyle, dark: Boolean): CockpitPalette 
         }
     }
 }
+
+/**
+ * 全局 iOS 级丝滑物理动效规范（仅驱动 graphicsLayer，绝不在动画帧内触发重型布局重算）
+ */
+object CockpitMotion {
+    fun <T> expandSpec() = spring<T>(
+        dampingRatio = 0.8f,
+        stiffness = Spring.StiffnessLow
+    )
+
+    fun popoverEnter(origin: TransformOrigin = TransformOrigin(0.5f, 0f)) =
+        fadeIn(tween(180)) + scaleIn(
+            initialScale = 0.90f,
+            transformOrigin = origin,
+            animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium)
+        )
+
+    fun popoverExit(origin: TransformOrigin = TransformOrigin(0.5f, 0f)) =
+        fadeOut(tween(140)) + scaleOut(
+            targetScale = 0.94f,
+            transformOrigin = origin,
+            animationSpec = tween(140)
+        )
+
+    fun tabTransform(): ContentTransform =
+        (fadeIn(tween(180)) + slideInHorizontally(tween(200)) { it / 16 })
+            .togetherWith(fadeOut(tween(130)) + slideOutHorizontally(tween(150)) { -it / 18 })
+}
+
+enum class AsyncBtnState { IDLE, LOADING, SUCCESS, ERROR }
+
+/**
+ * 全局统一异步操作三态加载按钮：
+ * - 点击瞬间 Q 弹缩放反馈
+ * - LOADING 态平滑淡入转圈 + 文案切换并自动禁用防连点
+ * - SUCCESS / ERROR 态丝滑切换语义色与前缀符号
+ */
+@Composable
+fun StatusPillButton(
+    text: String,
+    state: AsyncBtnState = AsyncBtnState.IDLE,
+    loadingText: String = "处理中…",
+    successText: String? = null,
+    errorText: String? = null,
+    accent: Color,
+    bgCard: Color,
+    border: Color,
+    textPrimary: Color,
+    modifier: Modifier = Modifier,
+    filled: Boolean = false,
+    onClick: () -> Unit
+) {
+    val isLoading = state == AsyncBtnState.LOADING
+    val tint = when (state) {
+        AsyncBtnState.IDLE, AsyncBtnState.LOADING -> accent
+        AsyncBtnState.SUCCESS -> Color(0xFF10B981)
+        AsyncBtnState.ERROR -> Color(0xFFEF4444)
+    }
+    val bgColor = when {
+        filled && state != AsyncBtnState.LOADING -> tint
+        filled && state == AsyncBtnState.LOADING -> tint.copy(alpha = 0.75f)
+        state == AsyncBtnState.SUCCESS -> Color(0x1E10B981)
+        state == AsyncBtnState.ERROR -> Color(0x1EEF4444)
+        else -> bgCard
+    }
+    val contentColor = if (filled) Color.White else when (state) {
+        AsyncBtnState.IDLE -> textPrimary
+        AsyncBtnState.LOADING -> tint
+        AsyncBtnState.SUCCESS -> Color(0xFF10B981)
+        AsyncBtnState.ERROR -> Color(0xFFEF4444)
+    }
+    val label = when (state) {
+        AsyncBtnState.IDLE -> text
+        AsyncBtnState.LOADING -> loadingText
+        AsyncBtnState.SUCCESS -> successText ?: "✓ $text"
+        AsyncBtnState.ERROR -> errorText ?: "! $text"
+    }
+
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(bgColor)
+            .border(1.dp, if (filled) tint else tint.copy(alpha = 0.48f), RoundedCornerShape(999.dp))
+            .bubbleClickable(enabled = !isLoading) { onClick() }
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        AnimatedContent(
+            targetState = state to label,
+            transitionSpec = { fadeIn(tween(150)).togetherWith(fadeOut(tween(120))) },
+            label = "status_pill_btn"
+        ) { (st, lbl) ->
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (st == AsyncBtnState.LOADING) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(13.dp),
+                        color = contentColor,
+                        strokeWidth = 2.dp
+                    )
+                }
+                Text(
+                    text = lbl,
+                    color = contentColor,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+

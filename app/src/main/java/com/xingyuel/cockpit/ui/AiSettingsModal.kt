@@ -1,5 +1,7 @@
 package com.xingyuel.cockpit.ui
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -224,45 +226,50 @@ fun AiSettingsModal(
                     .weight(1f)
                     .verticalScroll(rememberScrollState())
             ) {
-                when (tabIndex) {
-                    0 -> ModelSettingsTabContent(
-                        isPortrait = isPortrait,
-                        config = config,
-                        onConfigChange = onConfigChange,
-                        savedProfiles = savedProfiles,
-                        activeProfileId = activeProfileId,
-                        onApplyProfile = onApplyProfile,
-                        onSaveProfile = onSaveProfile,
-                        onUpdateProfile = onUpdateProfile,
-                        onDeleteProfile = onDeleteProfile,
-                        bgCard = bgCard,
-                        bgPanel = bgPanel,
-                        border = border,
-                        textPrimary = textPrimary,
-                        textSecondary = textSecondary,
-                        accent = accent,
-                        accentSoft = accentSoft,
-                        onAccentText = onAccentText,
-                        onOpenSignupGuide = onOpenSignupGuide
-                    )
-                    1 -> VoiceAndCallTabContent(
-                        isPortrait = isPortrait,
-                        config = config,
-                        onConfigChange = onConfigChange,
-                        asrConfig = asrConfig,
-                        onAsrConfigChange = onAsrConfigChange,
-                        rtConfig = rtConfig,
-                        onRtConfigChange = onRtConfigChange,
-                        bgCard = bgCard,
-                        bgPanel = bgPanel,
-                        border = border,
-                        textPrimary = textPrimary,
-                        textSecondary = textSecondary,
-                        accent = accent,
-                        accentSoft = accentSoft,
-                        onOpenSignupGuide = onOpenSignupGuide
-                    )
-                    else -> UsageAndKeepAliveTabContent(
+                AnimatedContent(
+                    targetState = tabIndex,
+                    transitionSpec = { CockpitMotion.tabTransform() },
+                    label = "ai_modal_tab"
+                ) { activeTabIdx ->
+                    when (activeTabIdx) {
+                        0 -> ModelSettingsTabContent(
+                            isPortrait = isPortrait,
+                            config = config,
+                            onConfigChange = onConfigChange,
+                            savedProfiles = savedProfiles,
+                            activeProfileId = activeProfileId,
+                            onApplyProfile = onApplyProfile,
+                            onSaveProfile = onSaveProfile,
+                            onUpdateProfile = onUpdateProfile,
+                            onDeleteProfile = onDeleteProfile,
+                            bgCard = bgCard,
+                            bgPanel = bgPanel,
+                            border = border,
+                            textPrimary = textPrimary,
+                            textSecondary = textSecondary,
+                            accent = accent,
+                            accentSoft = accentSoft,
+                            onAccentText = onAccentText,
+                            onOpenSignupGuide = onOpenSignupGuide
+                        )
+                        1 -> VoiceAndCallTabContent(
+                            isPortrait = isPortrait,
+                            config = config,
+                            onConfigChange = onConfigChange,
+                            asrConfig = asrConfig,
+                            onAsrConfigChange = onAsrConfigChange,
+                            rtConfig = rtConfig,
+                            onRtConfigChange = onRtConfigChange,
+                            bgCard = bgCard,
+                            bgPanel = bgPanel,
+                            border = border,
+                            textPrimary = textPrimary,
+                            textSecondary = textSecondary,
+                            accent = accent,
+                            accentSoft = accentSoft,
+                            onOpenSignupGuide = onOpenSignupGuide
+                        )
+                        else -> UsageAndKeepAliveTabContent(
                         isPortrait = isPortrait,
                         config = config,
                         onConfigChange = onConfigChange,
@@ -277,6 +284,7 @@ fun AiSettingsModal(
                         textSecondary = textSecondary,
                         accent = accent
                     )
+                    }
                 }
             }
         }
@@ -435,63 +443,69 @@ private fun ModelSettingsTabContent(
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // 顶部模式标识栏：与当前主题 accent 统一，不再使用突兀硬编码蓝色
-            if (isEditing) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(accentSoft)
-                        .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+            // 顶部模式标识栏：新增 ↔ 编辑平滑过渡
+            AnimatedContent(
+                targetState = isEditing to (editingProfile?.name.orEmpty()),
+                transitionSpec = { CockpitMotion.tabTransform() },
+                label = "ai_form_mode_header"
+            ) { (editingNow, editName) ->
+                if (editingNow) {
                     Row(
-                        modifier = Modifier.weight(1f),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(accentSoft)
+                            .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (isPortrait) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(bgPanel)
-                                    .border(1.dp, border, RoundedCornerShape(999.dp))
-                                    .bubbleClickable { resetToCleanCreate(returnToList = true) }
-                                    .padding(horizontal = 9.dp, vertical = 3.dp)
-                            ) {
-                                Text("← 返回", color = textPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (isPortrait) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(bgPanel)
+                                        .border(1.dp, border, RoundedCornerShape(999.dp))
+                                        .bubbleClickable { resetToCleanCreate(returnToList = true) }
+                                        .padding(horizontal = 9.dp, vertical = 3.dp)
+                                ) {
+                                    Text("← 返回", color = textPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                }
                             }
+                            Text(
+                                "正在编辑：$editName",
+                                color = accent,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
-                        Text(
-                            "正在编辑：${editingProfile?.name.orEmpty()}",
-                            color = accent,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(bgPanel.copy(alpha = 0.85f))
+                                .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+                                .bubbleClickable { resetToCleanCreate(returnToList = true) }
+                                .padding(horizontal = 10.dp, vertical = 3.dp)
+                        ) {
+                            Text("取消编辑", color = accent, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                        }
                     }
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(bgPanel.copy(alpha = 0.85f))
-                            .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
-                            .bubbleClickable { resetToCleanCreate(returnToList = true) }
-                            .padding(horizontal = 10.dp, vertical = 3.dp)
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("取消编辑", color = accent, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                        Text("+ 新增配置", color = accent, fontSize = 12.5.sp, fontWeight = FontWeight.ExtraBold)
+                        Text("独立新建，不影响已存配置", color = textSecondary, fontSize = 10.sp)
                     }
-                }
-            } else {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("+ 新增配置", color = accent, fontSize = 12.5.sp, fontWeight = FontWeight.ExtraBold)
-                    Text("独立新建，不影响已存配置", color = textSecondary, fontSize = 10.sp)
                 }
             }
 
@@ -593,48 +607,85 @@ private fun ModelSettingsTabContent(
                 )
             }
 
-            // ③ 两列完整热门模型网格
-            Text("③ 选择热门预置模型", color = textSecondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            // ③ 紧凑模型选择器（默认收起大网格，保持一屏清爽）
             val presets = AiModelPresets.builtInFor(formProvider)
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                presets.chunked(2).forEach { rowItems ->
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        rowItems.forEach { preset ->
-                            val selected = formModel.trim() == preset.modelId
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(if (selected) accentSoft else bgPanel)
-                                    .border(1.dp, if (selected) accent else border, RoundedCornerShape(12.dp))
-                                    .bubbleClickable {
-                                        val autoEp = if (formProvider == AiProvider.CUSTOM) {
-                                            AiModelPresets.recommendedEndpointForCustomModel(preset.modelId)
-                                        } else null
-                                        formModel = preset.modelId
-                                        if (autoEp != null) formEndpoint = autoEp
+            var showPresetGrid by remember(formProviderId) { mutableStateOf(false) }
+            val currentPresetLabel = presets.firstOrNull { it.modelId == formModel.trim() }?.label
+                ?: formModel.ifBlank { "未选择模型" }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(bgPanel)
+                    .border(1.dp, border, RoundedCornerShape(12.dp))
+                    .animateContentSize(animationSpec = CockpitMotion.expandSpec())
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .bubbleClickable { showPresetGrid = !showPresetGrid },
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        Text("③ 选择模型", color = textSecondary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                        Text(currentPresetLabel, color = textPrimary, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(accentSoft)
+                            .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Text(if (showPresetGrid) "收起 ▴" else "切换模型 ▾", color = accent, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+                if (showPresetGrid) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        presets.chunked(2).forEach { rowItems ->
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                rowItems.forEach { preset ->
+                                    val selected = formModel.trim() == preset.modelId
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(if (selected) accentSoft else bgCard)
+                                            .border(1.dp, if (selected) accent else border, RoundedCornerShape(12.dp))
+                                            .bubbleClickable {
+                                                val autoEp = if (formProvider == AiProvider.CUSTOM) {
+                                                    AiModelPresets.recommendedEndpointForCustomModel(preset.modelId)
+                                                } else null
+                                                formModel = preset.modelId
+                                                if (autoEp != null) formEndpoint = autoEp
+                                                showPresetGrid = false
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 7.dp)
+                                    ) {
+                                        Text(
+                                            preset.label,
+                                            color = if (selected) accent else textPrimary,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            preset.modelId,
+                                            color = textSecondary,
+                                            fontSize = 9.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     }
-                                    .padding(horizontal = 10.dp, vertical = 8.dp)
-                            ) {
-                                Text(
-                                    preset.label,
-                                    color = if (selected) accent else textPrimary,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    preset.modelId,
-                                    color = textSecondary,
-                                    fontSize = 9.5.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                }
+                                if (rowItems.size == 1) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
                             }
-                        }
-                        if (rowItems.size == 1) {
-                            Spacer(modifier = Modifier.weight(1f))
                         }
                     }
                 }

@@ -1250,23 +1250,35 @@ fun AiAssistantScreen(
                     .padding(horizontal = 12.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Text(
-                    when {
-                        rtCallState == RealtimeCallState.CONNECTING -> "连接中..."
-                        rtCallState == RealtimeCallState.ACTIVE -> "☎ 挂断"
-                        !rtConfig.isConfigured -> "📞 开通通话"
-                        else -> "📞 通话"
-                    },
-                    color = when {
-                        rtActiveBottom -> Color.White
-                        !rtConfig.isConfigured -> Color(0xFFD97706)
-                        else -> Color(0xFF22C55E)
-                    },
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    maxLines = 1,
-                    softWrap = false
-                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (rtCallState == RealtimeCallState.CONNECTING) {
+                        androidx.compose.material3.CircularProgressIndicator(
+                            modifier = Modifier.size(12.dp),
+                            color = Color.White,
+                            strokeWidth = 2.dp
+                        )
+                    }
+                    Text(
+                        when {
+                            rtCallState == RealtimeCallState.CONNECTING -> "连接中…"
+                            rtCallState == RealtimeCallState.ACTIVE -> "☎ 挂断"
+                            !rtConfig.isConfigured -> "📞 开通通话"
+                            else -> "📞 通话"
+                        },
+                        color = when {
+                            rtActiveBottom -> Color.White
+                            !rtConfig.isConfigured -> Color(0xFFD97706)
+                            else -> Color(0xFF22C55E)
+                        },
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
             }
         }
 

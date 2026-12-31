@@ -38,6 +38,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import android.annotation.SuppressLint
+import android.graphics.Color as AndroidColor
+import android.webkit.JavascriptInterface
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.viewinterop.AndroidView
 import com.xingyuel.cockpit.automation.*
 import java.util.Locale
 
@@ -172,11 +179,13 @@ fun DualSeatModelingSection(
                 headerRight()
             }
 
-            // 视觉中心舞台：左右完全等高对称
+            // 视觉中心舞台：自适应车机超宽屏与手机横竖屏高度，默认渲染轻量 3D 座椅并支持矢量兜底
+            val screenH = LocalConfiguration.current.screenHeightDp
+            val stageH = if (isPortrait) 260.dp else (screenH * 0.41f).coerceIn(208f, 286f).dp
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(if (isPortrait) 264.dp else 258.dp)
+                    .height(stageH)
                     .clip(RoundedCornerShape(16.dp))
                     .background(
                         Brush.radialGradient(
@@ -188,20 +197,53 @@ fun DualSeatModelingSection(
                         )
                     )
             ) {
-                // 中央放大的座椅侧影（与刻度尺线性同步）
-                AnimatedSeatDiagram(
-                    heatLevel = heat,
-                    ventLevel = vent,
-                    activeAxis = animAxis,
-                    activeDir = animDir,
-                    slideProgress = slideProgress,
-                    accent = accent,
-                    isLightMode = isLightMode,
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .padding(top = 6.dp, bottom = 52.dp)
-                        .size(width = if (isPortrait) 216.dp else 232.dp, height = 204.dp)
-                )
+                var heightLevel by remember { mutableFloatStateOf(0.42f) }
+                var reclineLevel by remember { mutableFloatStateOf(0.35f) }
+                var cushionLevel by remember { mutableFloatStateOf(0.30f) }
+                LaunchedEffect(animAxis, animDir) {
+                    while (animAxis != null && animDir != 0) {
+                        when (animAxis) {
+                            SeatAxis.HEIGHT -> heightLevel = (heightLevel + animDir * 0.04f).coerceIn(0f, 1f)
+                            SeatAxis.RECLINE -> reclineLevel = (reclineLevel - animDir * 0.04f).coerceIn(0f, 1f)
+                            SeatAxis.CUSHION -> cushionLevel = (cushionLevel + animDir * 0.04f).coerceIn(0f, 1f)
+                            else -> {}
+                        }
+                        kotlinx.coroutines.delay(50L)
+                    }
+                }
+                var useFallback25D by remember { mutableStateOf(false) }
+                if (useFallback25D) {
+                    AnimatedSeatDiagram(
+                        heatLevel = heat,
+                        ventLevel = vent,
+                        activeAxis = animAxis,
+                        activeDir = animDir,
+                        slideProgress = slideProgress,
+                        accent = accent,
+                        isLightMode = isLightMode,
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .padding(top = 6.dp, bottom = 52.dp)
+                            .size(width = if (isPortrait) 216.dp else 232.dp, height = (stageH - 54.dp).coerceAtLeast(150.dp))
+                    )
+                } else {
+                    Seat3DStage(
+                        isDark = !isLightMode,
+                        accent = accent,
+                        slideProgress = slideProgress,
+                        heightProgress = heightLevel,
+                        reclineProgress = reclineLevel,
+                        cushionProgress = cushionLevel,
+                        heatLevel = heat,
+                        ventLevel = vent,
+                        activeAxis = animAxis?.name ?: "",
+                        activeDir = animDir,
+                        onFallback = { useFallback25D = true },
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(bottom = 44.dp)
+                    )
+                }
 
                 // 1. 升降（▲ 升 / ▼ 降）
                 FloatingCapsulePair(
@@ -2018,3 +2060,86 @@ private fun MiniStepper(
         }
     }
 }
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun Seat3DStage(
+    isDark: Boolean,
+    accent: Color,
+    slideProgress: Float,
+    heightProgress: Float,
+    reclineProgress: Float,
+    cushionProgress: Float,
+    heatLevel: Int,
+    ventLevel: Int,
+    activeAxis: String,
+    activeDir: Int,
+    onFallback: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val accentHex = remember(accent) {
+        String.format("#%06X", 0xFFFFFF and accent.toArgb())
+    }
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var pageLoaded by remember { mutableStateOf(false) }
+
+    val stateJson = remember(
+        isDark, accentHex, slideProgress, heightProgress, reclineProgress,
+        cushionProgress, heatLevel, ventLevel, activeAxis, activeDir
+    ) {
+        "{\"isDark\":$isDark,\"accentHex\":\"$accentHex\",\"slide\":$slideProgress," +
+            "\"height\":$heightProgress,\"recline\":$reclineProgress,\"cushion\":$cushionProgress," +
+            "\"heat\":$heatLevel,\"vent\":$ventLevel,\"activeAxis\":\"$activeAxis\",\"activeDir\":$activeDir}"
+    }
+
+    LaunchedEffect(pageLoaded, stateJson) {
+        if (pageLoaded) {
+            webViewRef?.evaluateJavascript("window.Seat3D && window.Seat3D.setState($stateJson);", null)
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            webViewRef?.let { wv ->
+                runCatching {
+                    wv.evaluateJavascript("window.Seat3D && window.Seat3D.setActive(false);", null)
+                    wv.onPause()
+                    wv.destroy()
+                }
+            }
+            webViewRef = null
+        }
+    }
+
+    AndroidView(
+        factory = { ctx ->
+            WebView(ctx).apply {
+                setBackgroundColor(AndroidColor.TRANSPARENT)
+                setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
+                settings.javaScriptEnabled = true
+                settings.domStorageEnabled = false
+                settings.allowFileAccess = true
+                settings.useWideViewPort = true
+                settings.loadWithOverviewMode = true
+                isVerticalScrollBarEnabled = false
+                isHorizontalScrollBarEnabled = false
+                addJavascriptInterface(object {
+                    @JavascriptInterface
+                    fun onWebGLError(@Suppress("UNUSED_PARAMETER") code: String) {
+                        post { onFallback() }
+                    }
+                }, "AndroidSeat3D")
+                webViewClient = object : WebViewClient() {
+                    override fun onPageFinished(view: WebView?, url: String?) {
+                        pageLoaded = true
+                        view?.evaluateJavascript("window.Seat3D && window.Seat3D.setState($stateJson);", null)
+                    }
+                }
+                loadUrl("file:///android_asset/seat3d.html")
+                webViewRef = this
+            }
+        },
+        modifier = modifier
+    )
+}
+
