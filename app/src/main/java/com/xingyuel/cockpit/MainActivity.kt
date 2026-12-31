@@ -2905,7 +2905,7 @@ private fun CockpitApp(
                                     } else Modifier
                                 )
                                 .bubbleClickable { activeTab = tab }
-                                .padding(horizontal = if (navCollapsed) 4.dp else 9.dp, vertical = 7.dp),
+                                .padding(horizontal = if (navCollapsed) 4.dp else 9.dp, vertical = 6.dp),
                             contentAlignment = if (navCollapsed) Alignment.Center else Alignment.CenterStart
                         ) {
                             if (navCollapsed) {
@@ -2927,13 +2927,18 @@ private fun CockpitApp(
                                             .clip(RoundedCornerShape(50))
                                             .background(if (selected) v8Palette.navActiveText else Color.Transparent)
                                     )
-                                    Text(
-                                        text = tab.icon,
-                                        color = if (selected) v8Palette.navActiveText else ui.accent,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1
-                                    )
+                                    Box(
+                                        modifier = Modifier.width(18.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = tab.icon,
+                                            color = if (selected) v8Palette.navActiveText else ui.accent,
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1
+                                        )
+                                    }
                                     Text(
                                         text = tab.title,
                                         color = if (selected) v8Palette.navActiveText else ui.textPrimary,
@@ -2947,7 +2952,12 @@ private fun CockpitApp(
                         }
                     }
                     if (!navCollapsed) {
-                        Text(if (layoutDragLocked) "布局已锁定（顶部可解锁）" else "长按菜单可拖动排序", color = ui.textSecondary.copy(alpha = 0.7f), fontSize = 9.sp, modifier = Modifier.padding(top = 2.dp, start = 6.dp))
+                        Text(
+                            if (layoutDragLocked) "布局已锁定（顶部可解锁）" else "长按菜单可拖动排序",
+                            color = ui.textSecondary.copy(alpha = 0.7f),
+                            fontSize = 9.sp,
+                            modifier = Modifier.padding(top = 2.dp, bottom = 3.dp, start = 6.dp)
+                        )
                     }
                     val verStr = remember { runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrDefault("12.7.0") }
                     Column(
@@ -4804,11 +4814,45 @@ private fun CockpitApp(
                         }
                     }
                 } else {
-                    Text("屏幕亮度与昼夜", color = ui.textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
+                    var passScreenOn by remember {
+                        mutableStateOf(
+                            autoCfgHud.passengerScreenMode !=
+                                com.xingyuel.cockpit.automation.PassengerScreenMode.ALWAYS_OFF
+                        )
+                    }
+                    Text("屏幕亮度与副驾屏", color = ui.textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
                     ThickVerticalBar("☀", "主屏亮度", brightness, Color(0xFFF59E0B)) { nextB ->
                         applyBrightness(nextB.coerceIn(0.12f, 1.0f))
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(if (passScreenOn) ui.accent else ui.bgCard)
+                                .border(1.dp, if (passScreenOn) ui.accent else ui.border, RoundedCornerShape(999.dp))
+                                .bubbleClickable {
+                                    quickHudTouchTick++
+                                    val nextOn = !passScreenOn
+                                    passScreenOn = nextOn
+                                    scope.launch(Dispatchers.IO) {
+                                        val ok = com.xingyuel.cockpit.automation.AdvancedVhalBridge.setPassengerScreen(context, nextOn)
+                                        kotlinx.coroutines.withContext(Dispatchers.Main) {
+                                            onToast(
+                                                if (ok) (if (nextOn) "副驾屏已亮屏" else "副驾屏已息屏")
+                                                else "已切换副驾屏状态（原车仅开放开关）"
+                                            )
+                                        }
+                                    }
+                                }
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Text(
+                                text = if (passScreenOn) "副驾屏：开" else "副驾屏：关",
+                                color = if (passScreenOn) Color.White else ui.textPrimary,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(999.dp))
@@ -4848,6 +4892,11 @@ private fun CockpitApp(
                             )
                         }
                     }
+                    Text(
+                        text = "注：21款星越L VHAL 仅开放主屏亮度与副驾屏开关",
+                        color = ui.textSecondary.copy(alpha = 0.72f),
+                        fontSize = 9.sp
+                    )
                 }
             }
         }

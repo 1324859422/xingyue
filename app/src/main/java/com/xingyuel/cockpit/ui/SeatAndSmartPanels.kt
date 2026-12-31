@@ -946,7 +946,7 @@ private fun PassengerWelcomeRecorderDialog(
                                 .padding(horizontal = 8.dp, vertical = 3.dp)
                         ) {
                             Text(
-                                if (passHomed) "刻度已归零自检" else "建议先归零自检",
+                                if (passHomed) "已设0点(最后+最低)" else "开门自动归零设0点",
                                 color = if (passHomed) Color(0xFF22C55E) else Color(0xFFF59E0B),
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold
@@ -965,7 +965,7 @@ private fun PassengerWelcomeRecorderDialog(
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                if (welcomeEnabled) "开门迎宾：开" else "开门迎宾：关",
+                                if (welcomeEnabled) "迎宾：开" else "迎宾：关",
                                 color = if (welcomeEnabled) Color.White else capsuleTextCol,
                                 fontSize = 10.5.sp,
                                 fontWeight = FontWeight.ExtraBold
@@ -986,14 +986,14 @@ private fun PassengerWelcomeRecorderDialog(
                     }
                 }
 
-                // 槽位预览切换栏：迎宾1 / 迎宾2（录制时无需提前选，保存时弹窗选择）
+                // 槽位预览切换栏：迎宾1 / 迎宾2（录制关门后执行的舒适位）
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     slots.forEach { slot ->
                         val selected = !isRecording && selectedSlotIdx == slot.index
-                        val subtitle = if (slot.index == 0) "开副驾门自动执行" else "手动一键切换位置"
+                        val subtitle = if (slot.index == 0) "关副驾门自动执行（从0点移至舒适位）" else "手动一键切换舒适位"
                         Row(
                             modifier = Modifier
                                 .weight(1f)
@@ -1096,9 +1096,9 @@ private fun PassengerWelcomeRecorderDialog(
                             .padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text("步骤：先基准归零自检 → 点开始录制 → 按住下方微调 → 保存选迎宾1或2", color = textSecondary, fontSize = 10.5.sp)
+                        Text("步骤：① 点归零设0点（滑轨最后+最低）→ ② 开始录制并微调关门后舒适位 → ③ 保存选迎宾1", color = textSecondary, fontSize = 10.5.sp)
 
-                        // 第一行：基准归零 + 开始/保存录制
+                        // 第一行：归零设0点 + 开始/保存录制
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Box(
                                 modifier = Modifier
@@ -1110,7 +1110,7 @@ private fun PassengerWelcomeRecorderDialog(
                                     .clickable { SeatMotorController.startBaselineZero(context) },
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text("① 基准归零自检", color = capsuleTextCol, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+                                Text("① 归零设0点", color = capsuleTextCol, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
                             }
                             if (!isRecording) {
                                 Box(
@@ -1329,7 +1329,7 @@ private fun PassengerWelcomeRecorderDialog(
                         )
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             slots.forEach { slot ->
-                                val subtitle = if (slot.index == 0) "开副驾门自动执行" else "手动一键切换位置"
+                                val subtitle = if (slot.index == 0) "关副驾门自动执行（从0点移至舒适位）" else "手动一键切换舒适位"
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()

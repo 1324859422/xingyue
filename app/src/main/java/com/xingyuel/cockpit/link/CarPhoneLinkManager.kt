@@ -551,7 +551,9 @@ object CarPhoneLinkManager {
                 }
                 val sock = device.createInsecureRfcommSocketToServiceRecord(SPP_UUID)
                 sock.connect()
-                btSocket = sock
+                synchronized(btIoLock) {
+                    btSocket = sock
+                }
                 lastBtOkMs = System.currentTimeMillis()
                 _state.update { it.copy(
                     btConnecting = false,
@@ -789,6 +791,7 @@ object CarPhoneLinkManager {
             var lastPingMs = 0L
             var lastBeaconMs = 0L
             while (running.get()) {
+                try {
                 val now = System.currentTimeMillis()
                 val st = _state.value
 
@@ -821,10 +824,11 @@ object CarPhoneLinkManager {
                     }
                 }
 
-                try {
-                    Thread.sleep(300L)
+                Thread.sleep(300L)
                 } catch (_: InterruptedException) {
                     break
+                } catch (_: Throwable) {
+                    runCatching { Thread.sleep(300L) }
                 }
             }
         }, "BinzLink-Heartbeat").start()
@@ -838,62 +842,69 @@ object CarPhoneLinkManager {
             var lastLowFreqMs = 0L
             var lastUiTickMs = 0L
             while (running.get()) {
-                val st = _state.value
-                val canPushWifi = st.wifiConnected && st.targetIp.isNotBlank()
-                val tcpAllowed = canPushWifi && System.currentTimeMillis() >= tcpBackoffUntilMs
-                val idleInterval = if (tcpAllowed) FAST_PUSH_WIFI_IDLE_MS else FAST_PUSH_BT_IDLE_MS
-                val nowWait = System.currentTimeMillis()
-                val elapsed = nowWait - lastPushMs
-                val minWait = if (fastPushDirty && tcpAllowed) FAST_PUSH_MIN_INTERVAL_MS else idleInterval
-                val remain = (minWait - elapsed).coerceAtLeast(0L)
-                if (remain > 0L) {
-                    synchronized(fastPushLock) {
-                        runCatching { fastPushLock.wait(remain.coerceAtMost(idleInterval)) }
-                    }
-                    continue
-                }
-                if (!running.get()) break
-
-                if (st.role == LinkRole.CAR_SENDER && (canPushWifi || st.btConnected)) {
-                    val snap = latestSnapshotRef
-                    if (snap != null) {
-                        val now = System.currentTimeMillis()
-                        val includeLow = (now - lastLowFreqMs) >= LOW_FREQ_INTERVAL_MS
-                        lastPushMs = now
-                        fastPushDirty = false
-                        if (includeLow) lastLowFreqMs = now
-
-                        val json = buildTelemetryJson(snap, st.syncFields, includeLowFreq = includeLow).toString()
-                        if (now - lastWebJsonUpdateMs >= 350L) {
-                            lastWebJsonUpdateMs = now
-                            updateMergedWebJson(json)
+                try {
+                    val st = _state.value
+                    val canPushWifi = st.wifiConnected && st.targetIp.isNotBlank()
+                    val tcpAllowed = canPushWifi && System.currentTimeMillis() >= tcpBackoffUntilMs
+                    val idleInterval = if (tcpAllowed) FAST_PUSH_WIFI_IDLE_MS else FAST_PUSH_BT_IDLE_MS
+                    val nowWait = System.currentTimeMillis()
+                    val elapsed = nowWait - lastPushMs
+                    val minWait = if (fastPushDirty && tcpAllowed) FAST_PUSH_MIN_INTERVAL_MS else idleInterval
+                    val remain = (minWait - elapsed).coerceAtLeast(0L)
+                    if (remain > 0L) {
+                        synchronized(fastPushLock) {
+                            runCatching { fastPushLock.wait(remain.coerceAtMost(idleInterval)) }
                         }
+                        continue
+                    }
+                    if (!running.get()) break
 
-                        var sentAny = false
-                        if (canPushWifi) {
-                            val sentTcp = if (now >= tcpBackoffUntilMs) pushTelemetryTcp(st.targetIp, json) else false
-                            if (sentTcp) {
-                                lastWifiOkMs = System.currentTimeMillis()
-                                sentAny = true
-                            } else if (pushTelemetryWifi(st.targetIp, json)) {
-                                lastWifiOkMs = System.currentTimeMillis()
-                                sentAny = true
+                    if (st.role == LinkRole.CAR_SENDER && (canPushWifi || st.btConnected)) {
+                        val snap = latestSnapshotRef
+                        if (snap != null) {
+                            val now = System.currentTimeMillis()
+                            val includeLow = (now - lastLowFreqMs) >= LOW_FREQ_INTERVAL_MS
+                            lastPushMs = now
+                            fastPushDirty = false
+                            if (includeLow) lastLowFreqMs = now
+
+                            val json = buildTelemetryJson(snap, st.syncFields, includeLowFreq = includeLow).toString()
+                            if (now - lastWebJsonUpdateMs >= 350L) {
+                                lastWebJsonUpdateMs = now
+                                updateMergedWebJson(json)
+                            }
+
+                            var sentAny = false
+                            if (canPushWifi) {
+                                val sentTcp = if (now >= tcpBackoffUntilMs) pushTelemetryTcp(st.targetIp, json) else false
+                                if (sentTcp) {
+                                    lastWifiOkMs = System.currentTimeMillis()
+                                    sentAny = true
+                                } else if (pushTelemetryWifi(st.targetIp, json)) {
+                                    lastWifiOkMs = System.currentTimeMillis()
+                                    sentAny = true
+                                }
+                            }
+                            if (!sentAny && st.btConnected) {
+                                sentAny = writeBtLine("DATA:$json\n")
+                            }
+                            // 发送端大幅降频刷新 lastSyncTimeMs（每 2s 一次），避免根 Composable 频繁全量重组卡顿
+                            if (sentAny && now - lastUiTickMs >= 2000L) {
+                                lastUiTickMs = now
+                                _state.update { it.copy(lastSyncTimeMs = now) }
                             }
                         }
-                        if (!sentAny && st.btConnected) {
-                            sentAny = writeBtLine("DATA:$json\n")
-                        }
-                        // 发送端大幅降频刷新 lastSyncTimeMs（每 2s 一次），避免根 Composable 频繁全量重组卡顿
-                        if (sentAny && now - lastUiTickMs >= 2000L) {
-                            lastUiTickMs = now
-                            _state.update { it.copy(lastSyncTimeMs = now) }
+                    } else {
+                        lastPushMs = System.currentTimeMillis()
+                        synchronized(fastPushLock) {
+                            runCatching { fastPushLock.wait(350L) }
                         }
                     }
-                } else {
-                    lastPushMs = System.currentTimeMillis()
-                    synchronized(fastPushLock) {
-                        runCatching { fastPushLock.wait(350L) }
-                    }
+                } catch (_: InterruptedException) {
+                    break
+                } catch (_: Throwable) {
+                    // 兜底捕获任何传感器 NaN / JSON / 网络异常，绝不允许推送线程闪退整App
+                    runCatching { Thread.sleep(250L) }
                 }
             }
         }, "BinzLink-FastPush").start()
@@ -1125,7 +1136,9 @@ object CarPhoneLinkManager {
             while (running.get()) {
                 val incoming = ss.accept() ?: break
                 closeBtSocket()
-                btSocket = incoming
+                synchronized(btIoLock) {
+                    btSocket = incoming
+                }
                 lastBtOkMs = System.currentTimeMillis()
                 val devName = runCatching { incoming.remoteDevice?.name }.getOrNull() ?: "蓝牙设备"
                 _state.update { it.copy(
@@ -1455,7 +1468,7 @@ object CarPhoneLinkManager {
 
     private fun sendFileBt(sock: BluetoothSocket, file: File): Boolean = runCatching {
         val safe = sanitizeFileName(file.name)
-        synchronized(sock) {
+        synchronized(btIoLock) {
             val out = BufferedOutputStream(sock.outputStream)
             out.write("FILE:$safe:${file.length()}\n".toByteArray(Charsets.UTF_8))
             FileInputStream(file).use { fis -> fis.copyTo(out) }

@@ -89,8 +89,11 @@ fun CarPhoneLinkOverlay(
     }
 
     LaunchedEffect(Unit) {
-        CarPhoneLinkManager.refreshDevices(context)
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            CarPhoneLinkManager.refreshDevices(context)
+        }
         if (st.enabled) {
+            kotlinx.coroutines.delay(100L)
             CarPhoneLinkManager.scanWifiPeers(context)
         }
     }

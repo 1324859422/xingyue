@@ -448,8 +448,9 @@ class FloatingBallService : Service() {
         activeColor: Int,
         onChange: (Int) -> Unit
     ): View {
-        val barH = (36 * density).toInt()
-        val radius = 14f * density
+        val isCarLandscape = resources.displayMetrics.widthPixels > resources.displayMetrics.heightPixels
+        val barH = ((if (isCarLandscape) 44 else 38) * density).toInt()
+        val radius = (if (isCarLandscape) 16f else 14f) * density
         var curPct = initPct.coerceIn(0, 100)
 
         val root = FrameLayout(this).apply {
@@ -457,7 +458,7 @@ class FloatingBallService : Service() {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = radius
                 setColor(Color.argb(145, 42, 48, 62))
-                setStroke((1f * density).toInt().coerceAtLeast(1), Color.argb(55, 255, 255, 255))
+                setStroke((1f * density).toInt().coerceAtLeast(1), Color.argb(60, 255, 255, 255))
             }
             clipToOutline = true
         }
@@ -475,17 +476,17 @@ class FloatingBallService : Service() {
         val overlayRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            val hPad = (12 * density).toInt()
+            val hPad = ((if (isCarLandscape) 15 else 12) * density).toInt()
             setPadding(hPad, 0, hPad, 0)
         }
         val iconTv = TextView(this).apply {
             text = icon
-            textSize = 14f
+            textSize = if (isCarLandscape) 16f else 14f
             setTextColor(Color.WHITE)
         }
         val pctTv = TextView(this).apply {
             text = "${curPct}%"
-            textSize = 12f
+            textSize = if (isCarLandscape) 14f else 12f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.WHITE)
         }
@@ -530,22 +531,24 @@ class FloatingBallService : Service() {
         val screenW = resources.displayMetrics.widthPixels
         val screenH = resources.displayMetrics.heightPixels
 
-        val panelWidthPx = (284 * density).toInt()
-        val panelGapPx = (10 * density).toInt()
-        val panelHeightEstPx = (260 * density).toInt()
+        val isCarLandscape = screenW > screenH
+        val panelWidthPx = (((if (isCarLandscape) 392 else 308) * density).toInt())
+            .coerceAtMost((screenW - (24 * density).toInt()).coerceAtLeast((240 * density).toInt()))
+        val panelGapPx = (12 * density).toInt()
+        val panelHeightEstPx = ((if (isCarLandscape) 320 else 280) * density).toInt()
         val safeMarginPx = (12 * density).toInt()
 
         val cardBg = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = 22f * density
-            setColor(Color.argb(242, 20, 24, 34))
-            setStroke((1.1f * density).toInt().coerceAtLeast(1), Color.argb(115, 255, 255, 255))
+            cornerRadius = (if (isCarLandscape) 24f else 22f) * density
+            setColor(Color.argb(244, 20, 24, 34))
+            setStroke((1.2f * density).toInt().coerceAtLeast(1), Color.argb(120, 255, 255, 255))
         }
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = cardBg
-            val pad = (12 * density).toInt()
+            val pad = ((if (isCarLandscape) 16 else 12) * density).toInt()
             setPadding(pad, pad, pad, pad)
             alpha = 0f
             scaleX = 0.90f
@@ -792,8 +795,8 @@ class FloatingBallService : Service() {
                     orientation = LinearLayout.VERTICAL
                     gravity = Gravity.CENTER
                     background = btnBg
-                    val vPad = (8 * density).toInt()
-                    setPadding((4 * density).toInt(), vPad, (4 * density).toInt(), vPad)
+                    val vPad = ((if (isCarLandscape) 12 else 9) * density).toInt()
+                    setPadding((6 * density).toInt(), vPad, (6 * density).toInt(), vPad)
                     isClickable = true
                     isFocusable = true
                     setOnClickListener {
@@ -803,17 +806,17 @@ class FloatingBallService : Service() {
                 }
                 val iconTv = TextView(this).apply {
                     text = icon
-                    textSize = 14f
+                    textSize = if (isCarLandscape) 18f else 15f
                     gravity = Gravity.CENTER
                     setTextColor(Color.WHITE)
                 }
                 val labelTv = TextView(this).apply {
                     text = label
-                    textSize = 10f
+                    textSize = if (isCarLandscape) 12.5f else 10.5f
                     typeface = Typeface.DEFAULT_BOLD
                     gravity = Gravity.CENTER
                     maxLines = 1
-                    setTextColor(Color.argb(240, 244, 248, 255))
+                    setTextColor(Color.argb(245, 244, 248, 255))
                 }
                 cell.addView(iconTv)
                 cell.addView(labelTv)

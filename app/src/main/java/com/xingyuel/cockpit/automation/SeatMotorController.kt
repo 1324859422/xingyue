@@ -204,7 +204,7 @@ object SeatMotorController {
             .edit()
             .putBoolean("pass_welcome_enabled", enabled)
             .apply()
-        CockpitBannerBus.show(if (enabled) "副驾迎宾已开启（P挡/车速0开副驾门触发迎宾1）" else "副驾迎宾已关闭")
+        CockpitBannerBus.show(if (enabled) "副驾迎宾已开启（开门归零0点，关门恢复迎宾1舒适位）" else "副驾迎宾已关闭")
     }
 
     fun selectSlot(context: Context, slotIdx: Int) {
@@ -242,8 +242,8 @@ object SeatMotorController {
         _recSlideMs.value = 0L
         _recHeightMs.value = 0L
         _recReclineMs.value = 0L
-        _statusText.value = "录制中：按住微调副驾位置，调好后点保存"
-        CockpitBannerBus.show("开始录制副驾位置（按住计时，松手暂停）")
+        _statusText.value = "录制中：从0点出发调到关门后舒适位，调好点保存"
+        CockpitBannerBus.show("开始录制关门后舒适位（按住计时，松手暂停）")
     }
 
     fun cancelRecording() {
@@ -294,16 +294,15 @@ object SeatMotorController {
     }
 
     /**
-     * 副驾基准归零 + 自检同步（双层防堵转保护：传感器 0.6s 无变化即停 + 7.5s 硬超时兜底）
-     * 归零期间刻度尺实时线性滑向最右侧 1.0f，完成后锚定原点 0.0s
+     * 副驾基准归零 + 自检同步（滑轨退到最后 + 高度降到最低，作为绝对 0 点）
      */
-    fun startBaselineZero(context: Context) {
+    fun startBaselineZero(context: Context, fromAutoDoorOpen: Boolean = false) {
         ensureLoaded(context)
         interruptAutoTask(context, notify = false)
         _isRecording.value = false
         _isAutoRunning.value = true
-        _statusText.value = "副驾基准归零自检中（双层防堵转保护）..."
-        CockpitBannerBus.show("副驾正在安全归零并校准刻度基准...")
+        _statusText.value = if (fromAutoDoorOpen) "检测到开副驾门，自动归零退让中..." else "副驾归零0点中（滑轨最后 + 最低）..."
+        CockpitBannerBus.show(if (fromAutoDoorOpen) "检测到开副驾门，副驾自动退后并降至最低（0点）" else "副驾正在归零至0点基准（滑轨最后+最低）...")
 
         autoTaskJob = autoScope.launch {
             try {
@@ -315,8 +314,10 @@ object SeatMotorController {
                 _passSlideProgress.value = 1f
                 _passHomed.value = true
                 saveProgress(context)
-                _statusText.value = "副驾已归零至最右基准 0.0s，可开始录制"
-                CockpitBannerBus.show("副驾已安全归零并同步刻度至最右基准（0.0s）")
+                _statusText.value = if (fromAutoDoorOpen) "副驾已归零至0点，关门后将恢复舒适位" else "副驾已归零至0点（最后+最低），可开始录制关门舒适位"
+                if (!fromAutoDoorOpen) {
+                    CockpitBannerBus.show("副驾已安全归零至0点，请开始录制关门后舒适位")
+                }
             } finally {
                 stopPassengerMotorsNow(context)
                 _isAutoRunning.value = false
@@ -341,18 +342,18 @@ object SeatMotorController {
         _isRecording.value = false
         _isAutoRunning.value = true
         _selectedSlotIndex.value = idx
-        _statusText.value = "正在执行副驾$name（先安全归零）..."
-        CockpitBannerBus.show(if (fromAutoWelcome) "检测到开副驾门，自动执行副驾迎宾1..." else "正在恢复副驾$name...")
+        _statusText.value = if (fromAutoWelcome) "检测到关副驾门，正在从0点移至舒适位..." else "正在执行副驾$name（先归零0点）..."
+        CockpitBannerBus.show(if (fromAutoWelcome) "检测到关副驾门，副驾自动移至迎宾1舒适位..." else "正在恢复副驾$name...")
 
         autoTaskJob = autoScope.launch {
             try {
-                // 1. 先执行双层防堵转安全归零（刻度同步滑向最右 1.0f）
+                // 1. 先确保从绝对0点出发（若开门已归零可快速确认）
                 homePassengerAxesSafely(context)
                 if (!isActive) return@launch
                 _passSlideProgress.value = 1f
                 _passHomed.value = true
 
-                // 2. 按保存的最终净秒数一次性连续运行直达终点，刻度同步线性跟随
+                // 2. 按保存的最终净秒数一次性连续运行直达关门舒适位
                 val moves = listOf(
                     SeatAxis.SLIDE to slot.slideNetMs,
                     SeatAxis.RECLINE to slot.reclineNetMs,
@@ -384,21 +385,29 @@ object SeatMotorController {
     fun onVehicleTelemetry(context: Context, doorFrOpen: Boolean, gear: String, speedKmh: Int) {
         ensureLoaded(context)
         val risingEdge = doorFrOpen && !lastDoorFrOpen
+        val fallingEdge = !doorFrOpen && lastDoorFrOpen
         lastDoorFrOpen = doorFrOpen
-        if (!risingEdge) return
+        if (!risingEdge && !fallingEdge) return
         if (!_welcomeEnabled.value) return
         val isParked = gear.equals("P", ignoreCase = true) && speedKmh == 0
         if (!isParked) return
         val now = SystemClock.elapsedRealtime()
         if (now - lastWelcomeTriggerMs < WELCOME_COOLDOWN_MS) return
         lastWelcomeTriggerMs = now
-        recallPassengerSlot(context, 0, fromAutoWelcome = true)
+        if (risingEdge) {
+            // 开副驾门：自动归零到0点（滑轨最后 + 最低），方便上下车
+            startBaselineZero(context, fromAutoDoorOpen = true)
+        } else {
+            // 关副驾门：自动执行「迎宾1」（从0点移到录制好的舒适乘坐位置）
+            recallPassengerSlot(context, 0, fromAutoWelcome = true)
+        }
     }
 
     private suspend fun homePassengerAxesSafely(context: Context) {
         val homeSteps = listOf(
-            SeatAxis.SLIDE to false, // 后退归零至最右基准
-            SeatAxis.RECLINE to true // 立起归零
+            SeatAxis.SLIDE to false,  // 滑轨退到最后（0点）
+            SeatAxis.HEIGHT to false, // 高度降到最低（0点）
+            SeatAxis.RECLINE to true  // 靠背立起基准
         )
         for ((axis, homeDirA) in homeSteps) {
             if (!autoScope.isActive) break
