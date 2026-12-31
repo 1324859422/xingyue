@@ -52,6 +52,20 @@ object TrafficLightVoiceNotifier {
             .apply()
     }
 
+    /** 仅执行 6 秒冷却 / 同灯态 20 秒防重复判断，供 SoundEvent 统一红绿灯播报卡片调用 */
+    fun shouldTrigger(status: Int): Boolean {
+        if (status == 0) {
+            lastSpokenStatus = 0
+            return false
+        }
+        val now = System.currentTimeMillis()
+        if (status == lastSpokenStatus && now - lastSpeakTimeMs < 20_000L) return false
+        if (now - lastSpeakTimeMs < COOLDOWN_MS) return false
+        lastSpokenStatus = status
+        lastSpeakTimeMs = now
+        return true
+    }
+
     /**
      * @param status 2=红灯, 5=绿灯, 8=黄灯, 0=未知/无信号
      */

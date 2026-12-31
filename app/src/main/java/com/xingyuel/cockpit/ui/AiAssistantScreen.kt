@@ -156,7 +156,7 @@ fun AiAssistantScreen(
     // 折叠面板控制：有 API Key 时默认收起保持全屏聊天清爽；未填 Key 时默认展开方便首次配置
     var settingsExpanded by remember { mutableStateOf(config.apiKey.isBlank()) }
     var signupGuideTarget by remember { mutableStateOf<AiSignupTarget?>(null) }
-    var settingsTab by remember { mutableIntStateOf(0) } // 0=密钥与模型, 1=Token额度, 2=功能与按键
+    var settingsTab by remember { mutableIntStateOf(0) } // 0=对话模型, 1=语音与通话, 2=用量与保活
 
     var inputText by remember { mutableStateOf("") }
     var isSending by remember { mutableStateOf(false) }
@@ -288,7 +288,7 @@ fun AiAssistantScreen(
             AiVoiceSessionManager.appendMessage(context, AiChatMessage(id = System.currentTimeMillis(), isUser = true, content = text))
             inputText = ""
             if (!rtConfig.isConfigured) {
-                settingsTab = 3
+                settingsTab = 1
                 settingsExpanded = true
                 AiVoiceSessionManager.appendMessage(
                     context,
@@ -1025,12 +1025,12 @@ fun AiAssistantScreen(
                     else -> "语音识别待填Key"
                 },
                 ok = voiceReady,
-                onClick = { settingsTab = 2; settingsExpanded = true }
+                onClick = { settingsTab = 1; settingsExpanded = true }
             )
             AiStatusPill(
                 label = if (rtConfig.isConfigured) "实时通话已配置" else "实时通话待填Key",
                 ok = rtConfig.isConfigured,
-                onClick = { settingsTab = 3; settingsExpanded = true }
+                onClick = { settingsTab = 1; settingsExpanded = true }
             )
             AiStatusPill(
                 label = if (micGranted) "麦克风已授权" else "点此授权麦克风",
@@ -1460,18 +1460,9 @@ fun AiAssistantScreen(
         // 3. 设置弹窗（应用内居中浮层，不往下挤占聊天空间）
         if (settingsExpanded) {
             AiSettingsModal(
-                selectedTab = when (settingsTab) {
-                    0 -> 0
-                    1 -> 2
-                    2, 3 -> 1
-                    else -> settingsTab.coerceIn(0, 2)
-                },
+                selectedTab = settingsTab.coerceIn(0, 2),
                 onSelectTab = { newTab ->
-                    settingsTab = when (newTab) {
-                        0 -> 0
-                        1 -> 2
-                        else -> 1
-                    }
+                    settingsTab = newTab.coerceIn(0, 2)
                 },
                 config = config,
                 onConfigChange = { next ->

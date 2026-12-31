@@ -1,6 +1,8 @@
 package com.xingyuel.cockpit.sound
 
 import android.content.Context
+import android.content.Intent
+import android.provider.Settings
 import android.media.AudioAttributes
 import android.media.AudioManager
 import android.media.MediaPlayer
@@ -103,6 +105,11 @@ enum class SoundEvent(
     HAZARD_ON("hazard_on", "双闪开启", "hazard_on", "转向灯与双闪", "闪", ToneGenerator.TONE_PROP_BEEP2, "双闪已开启，请注意安全", true),
     HAZARD_OFF("hazard_off", "双闪关闭", "hazard_off", "转向灯与双闪", "关", ToneGenerator.TONE_PROP_ACK, "双闪已关闭", false),
 
+    // 红绿灯播报 (3) — 与高德/吉利原车导航红绿灯联动，支持独立开关、试听与自定义文案/MP3
+    TRAFFIC_RED("traffic_red", "红灯提醒", "traffic_red", "红绿灯播报", "红", ToneGenerator.TONE_PROP_BEEP2, "前方红灯，请注意停车", false),
+    TRAFFIC_GREEN("traffic_green", "绿灯通行", "traffic_green", "红绿灯播报", "绿", ToneGenerator.TONE_PROP_ACK, "前方绿灯，可以通行", false),
+    TRAFFIC_YELLOW("traffic_yellow", "黄灯警示", "traffic_yellow", "红绿灯播报", "黄", ToneGenerator.TONE_PROP_BEEP, "前方黄灯，注意减速", false),
+
     // 胎压安全 (2)
     TPMS_LOW("tpms_low", "胎压偏低预警", "tpms_low", "胎压安全", "低", ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, "请注意，轮胎胎压偏低", true),
     TPMS_HIGH("tpms_high", "胎压偏高预警", "tpms_high", "胎压安全", "高", ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, "请注意，轮胎胎压偏高", true),
@@ -112,7 +119,7 @@ enum class SoundEvent(
     INSPECTION_DUE("inspection_due", "年检到期提醒", "inspection_due", "到期提醒", "检", ToneGenerator.TONE_CDMA_ALERT_CALL_GUARD, "温馨提示，您的爱车年检即将到期，请及时办理", true);
 
     companion object {
-        val CATEGORIES = listOf("换挡启动", "车门开启", "车门关闭", "未关提醒", "转向灯与双闪", "胎压安全", "到期提醒")
+        val CATEGORIES = listOf("换挡启动", "车门开启", "车门关闭", "未关提醒", "转向灯与双闪", "红绿灯播报", "胎压安全", "到期提醒")
     }
 }
 
@@ -146,58 +153,181 @@ class CustomSoundManager(context: Context) {
         pmAuto || isGeelyHw || hasEcarxClass
     }
 
-    private val _ttsStatusLabel = MutableStateFlow(if (isCarHeadUnit) "车机语音初始化中..." else "手机系统 TTS 初始化中...")
+    private val _ttsStatusLabel = MutableStateFlow(if (isCarHeadUnit) "车机语音检测中..." else "系统 TTS 检测中...")
     val ttsStatusLabel: StateFlow<String> = _ttsStatusLabel.asStateFlow()
+
+    @Volatile
+    private var ttsInitGen = 0
 
     init {
         initCarTts()
     }
 
+    /** 扫描系统已安装的所有 TTS 引擎（包名 -> 简称），优先排列常见中文引擎 */
+    fun discoverInstalledTtsEngines(): List<Pair<String, String>> {
+        val pm = appCtx.packageManager
+        val intent = Intent(TextToSpeech.Engine.INTENT_ACTION_TTS_SERVICE)
+        val services = runCatching { pm.queryIntentServices(intent, 0) }.getOrDefault(emptyList())
+        val seen = LinkedHashSet<String>()
+        val raw = mutableListOf<Pair<String, String>>()
+        for (ri in services) {
+            val pkg = ri.serviceInfo?.packageName ?: continue
+            if (!seen.add(pkg)) continue
+            val label = runCatching {
+                ri.loadLabel(pm)?.toString()?.trim().orEmpty()
+            }.getOrDefault("")
+            val shortName = simplifyTtsEngineName(pkg, label)
+            raw.add(pkg to shortName)
+        }
+        val priorityKeys = listOf("iflytek", "baidu", "xiaomi", "miui", "huawei", "multitts", "google", "svox", "pico")
+        return raw.sortedBy { (pkg, _) ->
+            val low = pkg.lowercase(Locale.US)
+            val idx = priorityKeys.indexOfFirst { low.contains(it) }
+            if (idx >= 0) idx else 99
+        }
+    }
+
+    private fun simplifyTtsEngineName(pkg: String, rawLabel: String): String {
+        val low = pkg.lowercase(Locale.US)
+        return when {
+            low.contains("iflytek") -> "讯飞语音"
+            low.contains("baidu") -> "百度语音"
+            low.contains("xiaomi") || low.contains("miui") -> "小爱/小米TTS"
+            low.contains("multitts") -> "MultiTTS"
+            low.contains("google") -> "Google TTS"
+            low.contains("svox") || low.contains("pico") -> "Pico TTS"
+            rawLabel.isNotBlank() -> rawLabel.take(10)
+            else -> pkg.substringAfterLast('.').take(10)
+        }
+    }
+
     private fun initCarTts() {
-        runCatching {
-            tts = TextToSpeech(appCtx) { status ->
-                if (status == TextToSpeech.SUCCESS) {
-                    val langRes = runCatching {
-                        val r1 = tts?.setLanguage(Locale.CHINA) ?: TextToSpeech.LANG_NOT_SUPPORTED
-                        if (r1 == TextToSpeech.LANG_MISSING_DATA || r1 == TextToSpeech.LANG_NOT_SUPPORTED) {
-                            tts?.setLanguage(Locale.SIMPLIFIED_CHINESE) ?: r1
-                        } else r1
-                    }.getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
-                    val ok = langRes != TextToSpeech.LANG_MISSING_DATA && langRes != TextToSpeech.LANG_NOT_SUPPORTED
-                    tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                        override fun onStart(utteranceId: String?) = Unit
-                        override fun onDone(utteranceId: String?) {
-                            if (utteranceId != null) {
-                                ttsCallbacks.remove(utteranceId)?.let { cb -> mainHandler.post(cb) }
-                            }
+        val gen = ++ttsInitGen
+        runCatching { tts?.stop(); tts?.shutdown() }
+        tts = null
+        val engines = discoverInstalledTtsEngines()
+        val labelMap = engines.toMap()
+        if (engines.isEmpty()) {
+            // 仍尝试一次系统默认绑定（部分定制车机不公开标准 INTENT_ACTION_TTS_SERVICE）
+            tryBindTtsCandidates(listOf(null), 0, gen, labelMap, discoveredCount = 0)
+        } else {
+            val candidates = listOf<String?>(null) + engines.map { it.first }
+            tryBindTtsCandidates(candidates, 0, gen, labelMap, discoveredCount = engines.size)
+        }
+    }
+
+    private fun tryBindTtsCandidates(
+        candidates: List<String?>,
+        index: Int,
+        gen: Int,
+        labelMap: Map<String, String>,
+        discoveredCount: Int
+    ) {
+        if (gen != ttsInitGen) return
+        val pkg = candidates.getOrNull(index)
+        var instance: TextToSpeech? = null
+        val listener = TextToSpeech.OnInitListener { status ->
+            if (gen != ttsInitGen) {
+                runCatching { instance?.shutdown() }
+                return@OnInitListener
+            }
+            if (status == TextToSpeech.SUCCESS && instance != null) {
+                tts = instance
+                val langRes = runCatching {
+                    val r1 = instance?.setLanguage(Locale.CHINA) ?: TextToSpeech.LANG_NOT_SUPPORTED
+                    if (r1 == TextToSpeech.LANG_MISSING_DATA || r1 == TextToSpeech.LANG_NOT_SUPPORTED) {
+                        instance?.setLanguage(Locale.SIMPLIFIED_CHINESE) ?: r1
+                    } else r1
+                }.getOrDefault(TextToSpeech.LANG_NOT_SUPPORTED)
+                val ok = langRes != TextToSpeech.LANG_MISSING_DATA && langRes != TextToSpeech.LANG_NOT_SUPPORTED
+                instance?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) = Unit
+                    override fun onDone(utteranceId: String?) {
+                        if (utteranceId != null) {
+                            ttsCallbacks.remove(utteranceId)?.let { cb -> mainHandler.post(cb) }
                         }
-                        @Deprecated("Deprecated in Java")
-                        override fun onError(utteranceId: String?) {
-                            if (utteranceId != null) {
-                                ttsCallbacks.remove(utteranceId)?.let { cb -> mainHandler.post(cb) }
-                            }
-                        }
-                        override fun onError(utteranceId: String?, errorCode: Int) {
-                            if (utteranceId != null) {
-                                ttsCallbacks.remove(utteranceId)?.let { cb -> mainHandler.post(cb) }
-                            }
-                        }
-                    })
-                    _ttsReady.value = true
-                    _ttsStatusLabel.value = if (isCarHeadUnit) {
-                        if (ok) "车机中文语音已就绪" else "车机语音已就绪（默认音色）"
-                    } else {
-                        if (ok) "手机系统中文 TTS 已就绪（媒体通道）" else "手机系统 TTS 已就绪（默认音色）"
                     }
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(utteranceId: String?) {
+                        if (utteranceId != null) {
+                            ttsCallbacks.remove(utteranceId)?.let { cb -> mainHandler.post(cb) }
+                        }
+                    }
+                    override fun onError(utteranceId: String?, errorCode: Int) {
+                        if (utteranceId != null) {
+                            ttsCallbacks.remove(utteranceId)?.let { cb -> mainHandler.post(cb) }
+                        }
+                    }
+                })
+                val resolvedPkg = pkg ?: runCatching { instance?.defaultEngine }.getOrNull()
+                val engineName = resolvedPkg?.let { labelMap[it] ?: simplifyTtsEngineName(it, "") }.orEmpty()
+                _ttsReady.value = true
+                _ttsStatusLabel.value = when {
+                    engineName.isNotBlank() && ok -> "TTS 已就绪 · $engineName"
+                    engineName.isNotBlank() -> "TTS 已就绪 · $engineName(默认)"
+                    isCarHeadUnit -> if (ok) "车机中文语音已就绪" else "车机语音已就绪"
+                    else -> if (ok) "系统中文 TTS 已就绪" else "系统 TTS 已就绪"
+                }
+            } else {
+                runCatching { instance?.shutdown() }
+                if (index + 1 < candidates.size) {
+                    tryBindTtsCandidates(candidates, index + 1, gen, labelMap, discoveredCount)
                 } else {
                     _ttsReady.value = false
-                    _ttsStatusLabel.value = if (isCarHeadUnit) "车机无 TTS，请使用自定义音频或提示音" else "手机未启用系统 TTS 引擎"
+                    _ttsStatusLabel.value = when {
+                        discoveredCount == 0 -> "未安装系统 TTS 引擎 · 点此设置"
+                        else -> "发现 $discoveredCount 个引擎未启用 · 点此重试"
+                    }
                 }
             }
-        }.onFailure {
-            _ttsReady.value = false
-            _ttsStatusLabel.value = "可使用自定义音频或系统提示音"
         }
+        runCatching {
+            instance = if (pkg == null) TextToSpeech(appCtx, listener) else TextToSpeech(appCtx, listener, pkg)
+        }.onFailure {
+            if (index + 1 < candidates.size) {
+                tryBindTtsCandidates(candidates, index + 1, gen, labelMap, discoveredCount)
+            } else {
+                _ttsReady.value = false
+                _ttsStatusLabel.value = if (discoveredCount == 0) "未安装系统 TTS 引擎 · 点此设置" else "TTS 初始化失败 · 点此重试"
+            }
+        }
+    }
+
+    /** 手动触发重新扫描 TTS 引擎；若系统 0 引擎且允许跳转，则直接打开系统 TTS 设置页 */
+    fun recheckTts(openSettingsIfEmpty: Boolean = true): String {
+        val engines = discoverInstalledTtsEngines()
+        _ttsStatusLabel.value = "正在扫描系统 TTS 引擎..."
+        initCarTts()
+        if (engines.isEmpty() && openSettingsIfEmpty) {
+            val opened = openSystemTtsSettings()
+            return if (opened) {
+                "系统未安装 TTS 引擎，已打开系统设置（虚拟机可安装讯飞/MultiTTS）"
+            } else {
+                "当前系统未安装 TTS 引擎（精简版 ROM 可安装讯飞/MultiTTS 后点此重试）"
+            }
+        }
+        return if (engines.isNotEmpty()) {
+            "已扫描到 ${engines.size} 个 TTS 引擎（${engines.joinToString("/") { it.second }}），正在绑定..."
+        } else {
+            "正在重新检测系统 TTS 引擎..."
+        }
+    }
+
+    fun openSystemTtsSettings(): Boolean {
+        val intents = listOf(
+            Intent("com.android.settings.TTS_SETTINGS"),
+            Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS),
+            Intent(Settings.ACTION_SETTINGS)
+        )
+        for (it in intents) {
+            val ok = runCatching {
+                it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                appCtx.startActivity(it)
+                true
+            }.getOrDefault(false)
+            if (ok) return true
+        }
+        return false
     }
 
     fun hasBuiltinRaw(@Suppress("UNUSED_PARAMETER") event: SoundEvent): Boolean = false

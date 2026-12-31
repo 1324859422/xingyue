@@ -73,7 +73,9 @@ fun WallpaperCenterScreen(
     textPrimary: Color,
     textSecondary: Color,
     onToast: (String) -> Unit,
-    onShowScreensaver: (String) -> Unit
+    onShowScreensaver: (String) -> Unit,
+    onOpenDualWallpaperTransfer: (() -> Unit)? = null,
+    externalRefreshTick: Int = 0
 ) {
     val context = LocalContext.current
     val isCompact = LocalCompactLayout.current
@@ -112,7 +114,7 @@ fun WallpaperCenterScreen(
             }
     }
 
-    val libraryFiles = remember(tick) { WallpaperStore.listLibraryMedia(context) }
+    val libraryFiles = remember(tick, externalRefreshTick) { WallpaperStore.listLibraryMedia(context) }
 
     // 读取当前各槽位路径，用于缩略图角标
     val clusterDay = remember(tick) { WallpaperStore.getSlotPath(context, WallpaperStore.SLOT_CLUSTER_DAY) }
@@ -222,6 +224,18 @@ fun WallpaperCenterScreen(
                             .padding(horizontal = 12.dp, vertical = 6.dp)
                     ) {
                         Text("+ 一键导入", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                    }
+                    if (onOpenDualWallpaperTransfer != null) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(bgCard)
+                                .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(999.dp))
+                                .bubbleClickable { onOpenDualWallpaperTransfer() }
+                                .padding(horizontal = 11.dp, vertical = 6.dp)
+                        ) {
+                            Text("双机传壁纸", color = accent, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                        }
                     }
                     Box(
                         modifier = Modifier

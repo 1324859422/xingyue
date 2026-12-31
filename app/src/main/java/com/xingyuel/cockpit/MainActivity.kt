@@ -1009,12 +1009,19 @@ private fun CockpitApp(
     val knobOverlayState by KnobModeController.overlayState.collectAsState()
     val geelyNaviSnap by GeelyNaviBridge.snapshot.collectAsState()
     LaunchedEffect(geelyNaviSnap.trafficLightStatus, geelyNaviSnap.trafficLightCountdown) {
-        if (geelyNaviSnap.trafficLightStatus != 0) {
-            TrafficLightVoiceNotifier.onTrafficLightUpdate(
-                context = context,
-                status = geelyNaviSnap.trafficLightStatus,
-                countdownSec = geelyNaviSnap.trafficLightCountdown
-            ) { msg -> soundManager.speakTextWithCallback(msg, false) {} }
+        val tlStatus = geelyNaviSnap.trafficLightStatus
+        if (tlStatus == 0) {
+            TrafficLightVoiceNotifier.shouldTrigger(0)
+        } else {
+            val tlEvent = when (tlStatus) {
+                2 -> SoundEvent.TRAFFIC_RED
+                5 -> SoundEvent.TRAFFIC_GREEN
+                8 -> SoundEvent.TRAFFIC_YELLOW
+                else -> null
+            }
+            if (tlEvent != null && soundManager.isEventEnabled(tlEvent) && TrafficLightVoiceNotifier.shouldTrigger(tlStatus)) {
+                soundManager.play(tlEvent)
+            }
         }
     }
     DisposableEffect(context) {
@@ -1103,6 +1110,9 @@ private fun CockpitApp(
     }
     var previewSkin by remember { mutableStateOf<ClusterSkin?>(null) }
     var showSkinPickerOverlay by remember { mutableStateOf(false) }
+    var dualTransferModalCategory by remember { mutableStateOf<com.xingyuel.cockpit.link.LinkTransferCategory?>(null) }
+    var pendingLinkSendCategory by remember { mutableStateOf(com.xingyuel.cockpit.link.LinkTransferCategory.GENERAL) }
+    var wallpaperAutoRefreshTick by remember { mutableStateOf(0) }
     var pendingImportUri by remember { mutableStateOf<Uri?>(null) }
     var showThemeImagePickerOverlay by remember { mutableStateOf(false) }
 
@@ -1151,21 +1161,36 @@ private fun CockpitApp(
         }
     }
 
-    fun sendPickedUriToLink(uri: Uri) {
+    fun validateCategoryBeforeSend(fileName: String, cat: com.xingyuel.cockpit.link.LinkTransferCategory): String? {
+        val ext = fileName.substringAfterLast('.', "").lowercase()
+        return when (cat) {
+            com.xingyuel.cockpit.link.LinkTransferCategory.WALLPAPER -> {
+                val nonMp4 = setOf("mkv", "avi", "mov", "wmv", "flv", "webm", "m4v", "3gp", "ts")
+                if (ext in nonMp4) "视频屏保仅支持 MP4 格式，暂不支持 .$ext 视频" else null
+            }
+            else -> null
+        }
+    }
+
+    fun sendPickedUriToLink(uri: Uri, category: com.xingyuel.cockpit.link.LinkTransferCategory = pendingLinkSendCategory) {
         if (uri.scheme == "file") {
             val path = uri.path
             if (!path.isNullOrBlank()) {
                 val f = java.io.File(path)
                 if (f.exists()) {
-                    CarPhoneLinkManager.sendFile(context, f)
-                    CockpitBannerBus.show("正在请求发送：${f.name}")
+                    validateCategoryBeforeSend(f.name, category)?.let { err ->
+                        CockpitBannerBus.show(err, CockpitBannerTone.ERROR)
+                        return
+                    }
+                    CarPhoneLinkManager.sendFile(context, f, category.id)
+                    CockpitBannerBus.show("已发起${category.shortLabel}发送申请：${f.name}")
                     return
                 }
             }
             CockpitBannerBus.show("无法读取该文件路径", CockpitBannerTone.ERROR)
             return
         }
-        CockpitBannerBus.show("正在准备发送文件...")
+        CockpitBannerBus.show("正在准备发送${category.shortLabel}...")
         Thread {
             val copied = runCatching {
                 var displayName = "shared_file_${System.currentTimeMillis()}"
@@ -1193,8 +1218,12 @@ private fun CockpitApp(
                 outFile
             }.getOrNull()
             if (copied != null && copied.exists()) {
-                CarPhoneLinkManager.sendFile(context, copied)
-                CockpitBannerBus.show("正在请求发送：${copied.name}")
+                validateCategoryBeforeSend(copied.name, category)?.let { err ->
+                    CockpitBannerBus.show(err, CockpitBannerTone.ERROR)
+                    return@Thread
+                }
+                CarPhoneLinkManager.sendFile(context, copied, category.id)
+                CockpitBannerBus.show("已发起${category.shortLabel}发送申请：${copied.name}")
             } else {
                 CockpitBannerBus.show("读取选中文件失败，请重试", CockpitBannerTone.ERROR)
             }
@@ -1203,6 +1232,24 @@ private fun CockpitApp(
 
     LaunchedEffect(Unit) {
         com.xingyuel.cockpit.storage.BinzStorage.ensureAllDirs(context)
+    }
+    LaunchedEffect(linkState.lastCompletedFile) {
+        val done = linkState.lastCompletedFile ?: return@LaunchedEffect
+        if (done.direction == "接收") {
+            when (done.category) {
+                com.xingyuel.cockpit.link.LinkTransferCategory.AUDIO.id -> soundVersion++
+                com.xingyuel.cockpit.link.LinkTransferCategory.WALLPAPER.id -> wallpaperAutoRefreshTick++
+                com.xingyuel.cockpit.link.LinkTransferCategory.CLUSTER.id -> {
+                    skins = ClusterSkinCatalog.loadAllSkins(context)
+                }
+            }
+            val tip = if (done.autoImportNote.isNotBlank()) {
+                "✓ 收到 ${done.fileName} · ${done.autoImportNote}"
+            } else {
+                "✓ 已接收文件：${done.fileName}"
+            }
+            CockpitBannerBus.show(tip)
+        }
     }
 
     val linkSystemFilePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -1772,10 +1819,10 @@ private fun CockpitApp(
         }
     }
 
-    // 首次启动系统自检动画（放慢节奏每项 550ms；全部通过后进入 10 秒倒计时自动关闭，有未通过项则停留等待手动点确认）
+    // V16.86 极速顶部灵动胶囊自检（每项 110ms，约 0.66 秒扫完，全过 1.8s 自动收起，有未过项 4.5s 自动收起，点击胶囊随时展开）
     LaunchedEffect(Unit) {
         for (step in 1..6) {
-            delay(480)
+            delay(110)
             startupCheckStep = step
         }
     }
@@ -3395,6 +3442,9 @@ private fun CockpitApp(
                                 accent = ui.accent,
                                 insuranceDaysLeft = carProfile.insuranceDaysLeft,
                                 inspectionDaysLeft = carProfile.inspectionDaysLeft,
+                                onOpenDualAudioTransfer = {
+                                    dualTransferModalCategory = com.xingyuel.cockpit.link.LinkTransferCategory.AUDIO
+                                },
                                 onToast = onToast
                             )
                             CockpitTab.ADB -> com.xingyuel.cockpit.ui.AdbTerminalScreen(
@@ -3423,7 +3473,11 @@ private fun CockpitApp(
                                 textPrimary = ui.textPrimary,
                                 textSecondary = ui.textSecondary,
                                 onToast = onToast,
-                                onShowScreensaver = { path -> activeScreensaverPath = path }
+                                onShowScreensaver = { path -> activeScreensaverPath = path },
+                                onOpenDualWallpaperTransfer = {
+                                    dualTransferModalCategory = com.xingyuel.cockpit.link.LinkTransferCategory.WALLPAPER
+                                },
+                                externalRefreshTick = wallpaperAutoRefreshTick
                             )
                             CockpitTab.AI_ASSISTANT -> AiAssistantScreen(
                                 snapshot = snapshot,
@@ -4594,15 +4648,32 @@ private fun CockpitApp(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(ui.bgCard)
-                            .border(1.dp, ui.border, RoundedCornerShape(999.dp))
-                            .bubbleClickable { showSkinPickerOverlay = false }
-                            .padding(horizontal = 12.dp, vertical = 5.dp)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("关闭", color = ui.textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(ui.accentSoft)
+                                .border(1.dp, ui.accent.copy(alpha = 0.55f), RoundedCornerShape(999.dp))
+                                .bubbleClickable {
+                                    dualTransferModalCategory = com.xingyuel.cockpit.link.LinkTransferCategory.CLUSTER
+                                }
+                                .padding(horizontal = 12.dp, vertical = 5.dp)
+                        ) {
+                            Text("双机传表盘", color = ui.accent, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(ui.bgCard)
+                                .border(1.dp, ui.border, RoundedCornerShape(999.dp))
+                                .bubbleClickable { showSkinPickerOverlay = false }
+                                .padding(horizontal = 12.dp, vertical = 5.dp)
+                        ) {
+                            Text("关闭", color = ui.textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
                 Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
@@ -5047,7 +5118,7 @@ private fun CockpitApp(
             greenSoft = v8Palette.greenSoft,
             orange = v8Palette.orange,
             danger = ui.danger,
-            onPickFileToSend = { showLinkFilePickerOverlay = true },
+            onPickFileToSend = { pendingLinkSendCategory = com.xingyuel.cockpit.link.LinkTransferCategory.GENERAL; showLinkFilePickerOverlay = true },
             onDismiss = { showLinkOverlay = false }
         )
     }
@@ -5058,8 +5129,11 @@ private fun CockpitApp(
         exit = CockpitMotion.modalExit()
     ) {
         InAppFilePickerOverlay(
-            title = "选择要发送的文件",
-            filter = com.xingyuel.cockpit.ui.PickerMediaFilter.ALL_FILES,
+            title = "选择要发送的${pendingLinkSendCategory.label}",
+            filter = when (pendingLinkSendCategory) {
+                com.xingyuel.cockpit.link.LinkTransferCategory.WALLPAPER -> com.xingyuel.cockpit.ui.PickerMediaFilter.IMAGE_AND_VIDEO
+                else -> com.xingyuel.cockpit.ui.PickerMediaFilter.ALL_FILES
+            },
             bgPanel = ui.bgPanel,
             bgCard = ui.bgCard,
             border = ui.border,
@@ -5069,9 +5143,17 @@ private fun CockpitApp(
             textSecondary = ui.textSecondary,
             onSelectUri = { uri ->
                 showLinkFilePickerOverlay = false
-                sendPickedUriToLink(uri)
+                sendPickedUriToLink(uri, pendingLinkSendCategory)
             },
-            onFallbackSystemPicker = { linkSystemFilePicker.launch(arrayOf("*/*")) },
+            onFallbackSystemPicker = {
+                val mimes = when (pendingLinkSendCategory) {
+                    com.xingyuel.cockpit.link.LinkTransferCategory.AUDIO -> arrayOf("audio/*")
+                    com.xingyuel.cockpit.link.LinkTransferCategory.WALLPAPER -> arrayOf("image/*", "video/mp4")
+                    com.xingyuel.cockpit.link.LinkTransferCategory.CLUSTER -> arrayOf("application/zip", "image/*", "*/*")
+                    else -> arrayOf("*/*")
+                }
+                linkSystemFilePicker.launch(mimes)
+            },
             onDismiss = { showLinkFilePickerOverlay = false }
         )
     }
@@ -5121,7 +5203,14 @@ private fun CockpitApp(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(offer.fileName, color = v8Palette.modalTextPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Text("大小：${offer.sizeText}  ·  保存到：binzxy / 传输文件", color = v8Palette.modalTextSecondary, fontSize = 11.sp)
+                    val offerCat = com.xingyuel.cockpit.link.LinkTransferCategory.fromId(offer.category)
+                    val destHint = when (offerCat) {
+                        com.xingyuel.cockpit.link.LinkTransferCategory.AUDIO -> "自动存入语音播报音频库"
+                        com.xingyuel.cockpit.link.LinkTransferCategory.WALLPAPER -> "自动导入壁纸与屏保素材库"
+                        com.xingyuel.cockpit.link.LinkTransferCategory.CLUSTER -> "自动导入仪表表盘列表"
+                        else -> "保存到 binzxy / 传输文件"
+                    }
+                    Text("类型：${offerCat.label}  ·  大小：${offer.sizeText}  ·  $destHint", color = v8Palette.modalTextSecondary, fontSize = 11.sp)
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -5132,10 +5221,10 @@ private fun CockpitApp(
                             .weight(1.3f)
                             .height(40.dp)
                             .clip(RoundedCornerShape(50))
-                            .background(v8Palette.green)
+                            .background(ui.accent)
                             .bubbleClickable {
                                 CarPhoneLinkManager.respondIncomingOffer(true)
-                                CockpitBannerBus.show("已确认接收：${offer.fileName}")
+                                CockpitBannerBus.show("已同意接收：${offer.fileName}")
                             },
                         contentAlignment = Alignment.Center
                     ) {
@@ -5155,6 +5244,138 @@ private fun CockpitApp(
                         contentAlignment = Alignment.Center
                     ) {
                         Text("拒绝", color = v8Palette.modalTextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    }
+
+    // V16.86 统一双机互传弹窗（音频 / 壁纸与屏保 / 仪表表盘）
+    dualTransferModalCategory?.let { cat ->
+        com.xingyuel.cockpit.ui.DualLinkTransferModal(
+            category = cat,
+            linkState = linkState,
+            modalBg = v8Palette.modalBg,
+            bgCard = ui.bgCard,
+            border = ui.border,
+            textPrimary = v8Palette.modalTextPrimary,
+            textSecondary = v8Palette.modalTextSecondary,
+            accent = ui.accent,
+            accentSoft = ui.accentSoft,
+            onRequestSend = {
+                dualTransferModalCategory = null
+                pendingLinkSendCategory = cat
+                showLinkFilePickerOverlay = true
+            },
+            onRequestReceive = {
+                val ok = CarPhoneLinkManager.requestFileFromPeer(cat.id)
+                if (ok) {
+                    CockpitBannerBus.show("已向对方发送「${cat.label}」接收申请，等待对方选文件发送")
+                    dualTransferModalCategory = null
+                } else {
+                    CockpitBannerBus.show("请先连接 Wi-Fi 或蓝牙双机通道", CockpitBannerTone.INFO)
+                }
+            },
+            onOpenLinkSettings = { showLinkOverlay = true },
+            extraFallbackLabel = if (cat == com.xingyuel.cockpit.link.LinkTransferCategory.AUDIO) {
+                if (lanRunning) "关闭网页快传" else "网页快传备用"
+            } else null,
+            onExtraFallbackClick = if (cat == com.xingyuel.cockpit.link.LinkTransferCategory.AUDIO) {
+                {
+                    if (lanRunning) {
+                        lanServer.stop()
+                        lanRunning = false
+                    } else {
+                        lanRunning = lanServer.start()
+                        if (!lanRunning) CockpitBannerBus.show("启动快传端口 8899 失败", CockpitBannerTone.ERROR)
+                    }
+                }
+            } else null,
+            onDismiss = { dualTransferModalCategory = null }
+        )
+    }
+
+    // V16.86 收到对端「申请接收文件」请求时全局弹窗确认
+    linkState.pendingIncomingPull?.let { pullReq ->
+        val pullCat = com.xingyuel.cockpit.link.LinkTransferCategory.fromId(pullReq.category)
+        val fromLabel = if (pullReq.senderRole == "car") "车机端" else "手机端"
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.56f))
+                .noRippleClickable {},
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth(if (LocalCompactLayout.current) 0.90f else 0.46f)
+                    .widthIn(max = 460.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(v8Palette.modalBg)
+                    .border(1.4.dp, ui.accent.copy(alpha = 0.65f), RoundedCornerShape(24.dp))
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("对方申请接收${pullCat.label}", color = v8Palette.modalTextPrimary, fontSize = 15.5.sp, fontWeight = FontWeight.ExtraBold)
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(ui.accentSoft)
+                            .padding(horizontal = 9.dp, vertical = 3.dp)
+                    ) {
+                        Text("$fromLabel · ${pullReq.channel}", color = ui.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(ui.bgCard)
+                        .border(1.dp, ui.border, RoundedCornerShape(14.dp))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text("${fromLabel}正在向你索取「${pullCat.label}」", color = v8Palette.modalTextPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.Bold)
+                    Text(pullCat.formatHint, color = v8Palette.modalTextSecondary, fontSize = 11.sp)
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1.35f)
+                            .height(40.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(ui.accent)
+                            .bubbleClickable {
+                                CarPhoneLinkManager.respondIncomingPull(true)
+                                pendingLinkSendCategory = pullCat
+                                showLinkFilePickerOverlay = true
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("选择文件发送", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(0.85f)
+                            .height(40.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(ui.bgCard)
+                            .border(1.dp, ui.border, RoundedCornerShape(50))
+                            .bubbleClickable {
+                                CarPhoneLinkManager.respondIncomingPull(false)
+                                CockpitBannerBus.show("已暂不发送${pullCat.label}", CockpitBannerTone.INFO)
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("暂不发送", color = v8Palette.modalTextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -9983,149 +10204,225 @@ private fun StartupSelfCheckOverlay(
         Triple("麦克风与 AI 语音", if (checkMic) "已授权" else "未授权，使用 AI 语音时开启", checkMic)
     )
     val passedCount = checkRows.count { it.third }
-    val allPassed = passedCount == checkRows.size
+    val missingCount = checkRows.size - passedCount
+    val allPassed = missingCount == 0
     val checkDone = startupCheckStep >= checkRows.size
     val progress = (startupCheckStep / checkRows.size.toFloat()).coerceIn(0f, 1f)
 
-    LaunchedEffect(checkDone, allPassed) {
-        if (checkDone && allPassed) {
-            for (sec in 5 downTo 1) {
-                onUpdateAutoCloseSec(sec)
-                delay(1000)
+    // 默认以顶部灵动胶囊形态出现，不遮挡主界面；点击胶囊后展开 6 项详情弹窗
+    var expanded by remember { mutableStateOf(false) }
+
+    // 胶囊收起态：全过 1.8 秒自动收起；有未通过项 4.5 秒自动收起（用户点开详情后取消自动关闭）
+    LaunchedEffect(checkDone, allPassed, expanded) {
+        if (!expanded && checkDone) {
+            if (allPassed) {
+                onUpdateAutoCloseSec(2)
+                delay(1800L)
+                onUpdateAutoCloseSec(0)
+                onDismiss()
+            } else {
+                for (sec in 4 downTo 1) {
+                    onUpdateAutoCloseSec(sec)
+                    delay(1000L)
+                }
+                delay(500L)
+                onUpdateAutoCloseSec(0)
+                onDismiss()
             }
-            onUpdateAutoCloseSec(0)
-            onDismiss()
         } else {
             onUpdateAutoCloseSec(null)
         }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.58f))
-            .clickable(enabled = false) {},
-        contentAlignment = Alignment.Center
-    ) {
-        Column(
+    val statusColor = when {
+        !checkDone -> palette.accent
+        allPassed -> Color(0xFF28A745)
+        else -> Color(0xFFF59E0B)
+    }
+
+    if (!expanded) {
+        // 顶部灵动胶囊（不拦截下方主界面操作）
+        Box(
             modifier = Modifier
-                .fillMaxWidth(if (LocalCompactLayout.current) 0.94f else 0.54f)
-                .widthIn(max = 560.dp)
-                .clip(RoundedCornerShape(24.dp))
-                .background(palette.modalBg)
-                .border(1.5.dp, palette.accent.copy(alpha = 0.55f), RoundedCornerShape(24.dp))
-                .padding(horizontal = 22.dp, vertical = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .fillMaxWidth()
+                .padding(top = 10.dp, start = 16.dp, end = 16.dp),
+            contentAlignment = Alignment.TopCenter
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(palette.modalBg.copy(alpha = 0.96f))
+                    .border(1.2.dp, statusColor.copy(alpha = 0.65f), RoundedCornerShape(50))
+                    .bubbleClickable { expanded = true }
+                    .padding(horizontal = 14.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Column {
-                    Text("Binz小助手 · 上车系统自检", color = palette.modalTextPrimary, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
-                    Text("2021款 星越L 尊贵型专属座舱引擎", color = palette.modalTextSecondary, fontSize = 11.sp)
-                }
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(statusColor)
+                )
+                Text(
+                    text = when {
+                        !checkDone -> "座舱自检中 ${startupCheckStep}/${checkRows.size}"
+                        allPassed -> "座舱 ${checkRows.size}/${checkRows.size} 已就绪"
+                        else -> "自检 $passedCount/${checkRows.size} · $missingCount 项待开启"
+                    },
+                    color = palette.modalTextPrimary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(50))
-                        .background(palette.accentSoft)
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                        .background(statusColor.copy(alpha = 0.16f))
+                        .padding(horizontal = 8.dp, vertical = 2.dp)
                 ) {
                     Text(
-                        if (checkDone) "检测完成 $passedCount/${checkRows.size}" else "自检中 ${startupCheckStep}/${checkRows.size}",
-                        color = palette.accent,
-                        fontSize = 11.sp,
+                        text = when {
+                            !checkDone -> "展开"
+                            allPassed -> "✓"
+                            else -> "查看 (${startupAutoCloseSec ?: 4}s)"
+                        },
+                        color = statusColor,
+                        fontSize = 10.5.sp,
                         fontWeight = FontWeight.Bold
                     )
                 }
             }
-
-            Box(
+        }
+    } else {
+        // 点击胶囊后展开的完整 6 项自检卡片（点背景或按钮即可关闭）
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.56f))
+                .clickable { onDismiss() },
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .height(5.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(palette.bgCard)
+                    .fillMaxWidth(if (LocalCompactLayout.current) 0.94f else 0.54f)
+                    .widthIn(max = 560.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(palette.modalBg)
+                    .border(1.5.dp, statusColor.copy(alpha = 0.55f), RoundedCornerShape(24.dp))
+                    .clickable(enabled = false) {}
+                    .padding(horizontal = 22.dp, vertical = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(progress)
-                        .fillMaxHeight()
-                        .clip(RoundedCornerShape(50))
-                        .background(palette.accent)
-                )
-            }
-
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                checkRows.forEachIndexed { idx, (label, detail, ok) ->
-                    val revealed = startupCheckStep > idx
-                    Row(
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text("Binz小助手 · 上车系统自检", color = palette.modalTextPrimary, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
+                        Text("2021款 星越L 尊贵型专属座舱引擎", color = palette.modalTextSecondary, fontSize = 11.sp)
+                    }
+                    Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(palette.bgCard)
-                            .border(
-                                1.dp,
-                                when {
-                                    !revealed -> palette.border
-                                    ok -> Color(0x4428A745)
-                                    else -> Color(0x44F59E0B)
-                                },
-                                RoundedCornerShape(12.dp)
-                            )
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                            .clip(RoundedCornerShape(50))
+                            .background(statusColor.copy(alpha = 0.16f))
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
                     ) {
-                        Text(label, color = palette.modalTextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                         Text(
-                            text = when {
-                                !revealed -> "检测中..."
-                                ok -> "✓ $detail"
-                                else -> "! $detail"
-                            },
-                            color = when {
-                                !revealed -> palette.modalTextSecondary
-                                ok -> Color(0xFF28A745)
-                                else -> Color(0xFFF59E0B)
-                            },
-                            fontSize = 11.5.sp,
+                            if (checkDone) "检测完成 $passedCount/${checkRows.size}" else "自检中 ${startupCheckStep}/${checkRows.size}",
+                            color = statusColor,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.Bold
                         )
                     }
                 }
-            }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = when {
-                        !checkDone -> "正在逐项检测实车与系统通道..."
-                        allPassed -> "全部 5 项已通过 · ${startupAutoCloseSec ?: 5} 秒后自动关闭"
-                        else -> "有 ${checkRows.size - passedCount} 项未通过，已暂停自动关闭 · 点右侧确认进入"
-                    },
-                    color = if (checkDone && !allPassed) Color(0xFFF59E0B) else palette.modalTextSecondary,
-                    fontSize = 11.sp,
-                    fontWeight = if (checkDone && !allPassed) FontWeight.SemiBold else FontWeight.Normal,
-                    modifier = Modifier.weight(1f).padding(end = 10.dp)
-                )
                 Box(
                     modifier = Modifier
+                        .fillMaxWidth()
+                        .height(5.dp)
                         .clip(RoundedCornerShape(50))
-                        .background(if (checkDone && !allPassed) Color(0xFFF59E0B) else palette.accent)
-                        .bubbleClickable { onDismiss() }
-                        .padding(horizontal = 18.dp, vertical = 7.dp)
+                        .background(palette.bgCard)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(progress)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(50))
+                            .background(statusColor)
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    checkRows.forEachIndexed { idx, (label, detail, ok) ->
+                        val revealed = startupCheckStep > idx
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(palette.bgCard)
+                                .border(
+                                    1.dp,
+                                    when {
+                                        !revealed -> palette.border
+                                        ok -> Color(0x4428A745)
+                                        else -> Color(0x44F59E0B)
+                                    },
+                                    RoundedCornerShape(12.dp)
+                                )
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(label, color = palette.modalTextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                text = when {
+                                    !revealed -> "检测中..."
+                                    ok -> "✓ $detail"
+                                    else -> "! $detail"
+                                },
+                                color = when {
+                                    !revealed -> palette.modalTextSecondary
+                                    ok -> Color(0xFF28A745)
+                                    else -> Color(0xFFF59E0B)
+                                },
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = if (checkDone && allPassed) "确认 (${startupAutoCloseSec ?: 5}s)" else "确认",
-                        color = Color.White,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
+                        text = when {
+                            !checkDone -> "正在快速检测实车与系统通道..."
+                            allPassed -> "全部 ${checkRows.size} 项已通过，可放心使用"
+                            else -> "有 $missingCount 项未开启，可在顶部「服务状态」一键授权"
+                        },
+                        color = if (checkDone && !allPassed) Color(0xFFF59E0B) else palette.modalTextSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = if (checkDone && !allPassed) FontWeight.SemiBold else FontWeight.Normal,
+                        modifier = Modifier.weight(1f).padding(end = 10.dp)
                     )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(statusColor)
+                            .bubbleClickable { onDismiss() }
+                            .padding(horizontal = 18.dp, vertical = 7.dp)
+                    ) {
+                        Text(
+                            text = "知道了",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
         }

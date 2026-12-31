@@ -71,6 +71,7 @@ fun SoundCenterScreen(
     accent: Color,
     insuranceDaysLeft: Int? = null,
     inspectionDaysLeft: Int? = null,
+    onOpenDualAudioTransfer: (() -> Unit)? = null,
     onToast: (String) -> Unit = {}
 ) {
     val isCompact = LocalCompactLayout.current
@@ -142,6 +143,10 @@ fun SoundCenterScreen(
                                     if (ttsReady) Color(0xFF22C55E).copy(alpha = 0.65f) else accent.copy(alpha = 0.55f),
                                     RoundedCornerShape(999.dp)
                                 )
+                                .bubbleClickable {
+                                    val msg = soundManager.recheckTts(openSettingsIfEmpty = !ttsReady)
+                                    onToast(msg)
+                                }
                                 .padding(horizontal = 9.dp, vertical = 3.dp)
                         ) {
                             Text(
@@ -150,19 +155,20 @@ fun SoundCenterScreen(
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
-                                softWrap = false
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
 
-                    // 高对比度总开关（翠绿开启 / 暗灰关闭 + 滑动圆珠）
+                    // 播报总开关（统一跟随当前主题 accent 配色，与下方卡片开关视觉一致）
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
-                            .background(if (masterOn) Color(0xFF22C55E).copy(alpha = 0.18f) else bgCard)
+                            .background(if (masterOn) accent.copy(alpha = 0.14f) else bgCard)
                             .border(
                                 1.2.dp,
-                                if (masterOn) Color(0xFF22C55E) else border,
+                                if (masterOn) accent.copy(alpha = 0.65f) else border,
                                 RoundedCornerShape(999.dp)
                             )
                             .bubbleClickable { onToggleMaster() }
@@ -172,13 +178,13 @@ fun SoundCenterScreen(
                     ) {
                         Text(
                             text = if (masterOn) "播报总开关 · 已开启" else "播报总开关 · 已关闭",
-                            color = if (masterOn) Color(0xFF22C55E) else textSecondary,
+                            color = if (masterOn) accent else textSecondary,
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.ExtraBold,
                             maxLines = 1,
                             softWrap = false
                         )
-                        HighContrastPillSwitch(checked = masterOn, onToggle = onToggleMaster)
+                        HighContrastPillSwitch(checked = masterOn, activeColor = accent, onToggle = onToggleMaster)
                     }
                 }
 
@@ -260,16 +266,18 @@ fun SoundCenterScreen(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(12.dp))
-                            .background(if (lanRunning) Color(0xFF22C55E).copy(alpha = 0.18f) else bgCard)
-                            .border(1.dp, if (lanRunning) Color(0xFF22C55E) else border, RoundedCornerShape(12.dp))
-                            .bubbleClickable { onToggleLanServer() }
+                            .background(if (lanRunning) accent.copy(alpha = 0.18f) else bgCard)
+                            .border(1.dp, if (lanRunning) accent else border, RoundedCornerShape(12.dp))
+                            .bubbleClickable {
+                                if (onOpenDualAudioTransfer != null) onOpenDualAudioTransfer() else onToggleLanServer()
+                            }
                             .padding(horizontal = 12.dp, vertical = 7.dp)
                     ) {
                         Text(
-                            text = if (lanRunning) "无线传音中 · $lanUrl" else "手机无线传 MP3",
-                            color = if (lanRunning) Color(0xFF22C55E) else textSecondary,
+                            text = if (lanRunning) "无线传音中 · $lanUrl" else "双机传音频",
+                            color = if (lanRunning) accent else textPrimary,
                             fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.Bold
                         )
                     }
                 }
@@ -312,15 +320,6 @@ fun SoundCenterScreen(
                     }
                 }
             }
-
-            // V15.97 超紧凑红绿灯语音播报胶囊栏
-            TrafficLightVoiceCard(
-                bgCard = bgCard,
-                border = border,
-                textPrimary = textPrimary,
-                textSecondary = textSecondary,
-                accent = accent
-            )
 
             // ── 2. 六大播报分类胶囊切换条 ──
             Row(

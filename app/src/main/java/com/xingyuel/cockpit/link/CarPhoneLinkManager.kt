@@ -7,6 +7,7 @@ import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothServerSocket
 import android.bluetooth.BluetoothSocket
 import android.content.Context
+import android.net.Uri
 import android.content.pm.PackageManager
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -87,13 +88,32 @@ data class TransferLogItem(
     val filePath: String = ""
 )
 
+enum class LinkTransferCategory(
+    val id: String,
+    val label: String,
+    val shortLabel: String,
+    val formatHint: String
+) {
+    AUDIO("audio", "音频文件", "音频", "支持 MP3 / WAV / M4A / OGG，接收后自动进入音频目录"),
+    WALLPAPER("wallpaper", "壁纸与屏保", "壁纸/MP4", "支持 JPG / PNG / WebP 图片；视频屏保仅支持 MP4 格式"),
+    CLUSTER("cluster", "仪表表盘", "表盘", "支持 .zip 表盘皮肤包或 JPG / PNG 表盘背景图"),
+    GENERAL("general", "文件", "文件", "支持任意常见文件，保存到 binzxy / 传输文件");
+
+    companion object {
+        fun fromId(id: String?): LinkTransferCategory =
+            values().firstOrNull { it.id == id } ?: GENERAL
+    }
+}
+
 data class LastTransferredFile(
     val fileName: String,
     val filePath: String,
     val sizeText: String,
     val direction: String, // "接收" / "发送"
     val channel: String,   // "WiFi" / "蓝牙"
-    val time: String
+    val time: String,
+    val category: String = "general",
+    val autoImportNote: String = ""
 )
 
 data class PendingIncomingOffer(
@@ -101,6 +121,15 @@ data class PendingIncomingOffer(
     val fileName: String,
     val fileSize: Long,
     val sizeText: String,
+    val senderRole: String,
+    val senderIp: String,
+    val channel: String, // "WiFi" / "蓝牙"
+    val category: String = "general"
+)
+
+data class PendingIncomingPullRequest(
+    val reqId: String,
+    val category: String,
     val senderRole: String,
     val senderIp: String,
     val channel: String // "WiFi" / "蓝牙"
@@ -178,6 +207,7 @@ data class LinkUiState(
     val received: ReceivedTelemetryView? = null,
     val transferLogs: List<TransferLogItem> = emptyList(),
     val pendingIncomingOffer: PendingIncomingOffer? = null,
+    val pendingIncomingPull: PendingIncomingPullRequest? = null,
     val lastCompletedFile: LastTransferredFile? = null,
     val pendingOutgoingHint: String = "",
     val statusHint: String = "通道已关闭"
@@ -209,6 +239,8 @@ object CarPhoneLinkManager {
     private const val MAX_BT_FILE_BYTES = 50L * 1024L * 1024L
     private val instanceId: String = UUID.randomUUID().toString().take(10)
     private val pendingOutgoingFiles = ConcurrentHashMap<String, File>()
+    private val pendingOutgoingCategories = ConcurrentHashMap<String, String>()
+    private val acceptedIncomingCategories = ConcurrentHashMap<String, String>()
 
     private val _state = MutableStateFlow(LinkUiState())
     val state: StateFlow<LinkUiState> = _state.asStateFlow()
@@ -593,24 +625,27 @@ object CarPhoneLinkManager {
         _state.update { it.copy(btConnecting = false, btConnected = false, statusHint = "已断开蓝牙连接") }
     }
 
-    fun sendFile(context: Context, file: File) {
+    fun sendFile(context: Context, file: File, category: String = "general") {
         if (!file.exists() || !file.isFile) {
             appendLog("发送", "-", file.name, "0 B", false, "文件不存在")
             return
         }
         val st = _state.value
+        val catObj = LinkTransferCategory.fromId(category)
         val sizeStr = formatSize(file.length())
         val offerId = UUID.randomUUID().toString().take(8)
         pendingOutgoingFiles[offerId] = file
+        pendingOutgoingCategories[offerId] = catObj.id
         _state.update { it.copy(
-            pendingOutgoingHint = "等待对方确认接收：${file.name} ($sizeStr)",
-            statusHint = "已向对方发送接收请求：${file.name}，等待确认..."
+            pendingOutgoingHint = "等待对方确认接收${catObj.shortLabel}：${file.name} ($sizeStr)",
+            statusHint = "已向对方发起${catObj.shortLabel}发送申请：${file.name}，等待确认..."
         ) }
         val offerJson = JSONObject()
             .put("id", offerId)
             .put("name", file.name)
             .put("size", file.length())
             .put("role", st.role.id)
+            .put("category", catObj.id)
             .toString()
 
         Thread {
@@ -644,8 +679,135 @@ object CarPhoneLinkManager {
         }.start()
     }
 
+    fun requestFileFromPeer(category: String = "general"): Boolean {
+        val st = _state.value
+        val catObj = LinkTransferCategory.fromId(category)
+        if (!st.isAnyConnected) {
+            _state.update { it.copy(statusHint = "请先连接 Wi-Fi 或蓝牙双机通道") }
+            return false
+        }
+        val reqId = UUID.randomUUID().toString().take(8)
+        val reqJson = JSONObject()
+            .put("id", reqId)
+            .put("category", catObj.id)
+            .put("role", st.role.id)
+            .toString()
+        _state.update { it.copy(
+            pendingOutgoingHint = "已向对方申请接收「${catObj.label}」，等待对方选文件发送...",
+            statusHint = "已向对方发送「${catObj.label}」接收申请，等待对方确认..."
+        ) }
+        Thread {
+            if (st.wifiConnected && st.targetIp.isNotBlank() && st.targetIp !in getAllLocalIps()) {
+                if (postJsonWifi(st.targetIp, "/api/pull_req", reqJson)) return@Thread
+            }
+            val sock = btSocket
+            if (st.btConnected && sock != null && sock.isConnected) {
+                val sent = runCatching {
+                    synchronized(sock) {
+                        sock.outputStream.write("PULL_REQ:$reqJson
+".toByteArray(Charsets.UTF_8))
+                        sock.outputStream.flush()
+                    }
+                    true
+                }.getOrDefault(false)
+                if (sent) return@Thread
+            }
+            _state.update { it.copy(pendingOutgoingHint = "", statusHint = "申请发送失败，请检查双机通道连接") }
+        }.start()
+        return true
+    }
+
+    fun respondIncomingPull(accept: Boolean) {
+        val req = _state.value.pendingIncomingPull ?: return
+        val catObj = LinkTransferCategory.fromId(req.category)
+        _state.update { it.copy(
+            pendingIncomingPull = null,
+            statusHint = if (accept) "请选择要发送给对方的${catObj.label}" else "已暂不发送${catObj.label}"
+        ) }
+        if (!accept) {
+            val replyJson = JSONObject()
+                .put("id", req.reqId)
+                .put("category", req.category)
+                .put("accept", false)
+                .toString()
+            Thread {
+                if (req.channel == "WiFi" && req.senderIp.isNotBlank() && req.senderIp !in getAllLocalIps()) {
+                    postJsonWifi(req.senderIp, "/api/pull_reply", replyJson)
+                } else {
+                    btSocket?.let { s ->
+                        if (s.isConnected) {
+                            runCatching {
+                                synchronized(s) {
+                                    s.outputStream.write("PULL_REPLY:$replyJson
+".toByteArray(Charsets.UTF_8))
+                                    s.outputStream.flush()
+                                }
+                            }
+                        }
+                    }
+                }
+            }.start()
+        }
+    }
+
+    private fun handlePullReply(jsonStr: String) {
+        runCatching {
+            val j = JSONObject(jsonStr)
+            val accept = j.optBoolean("accept", false)
+            val catObj = LinkTransferCategory.fromId(j.optString("category", "general"))
+            if (!accept) {
+                _state.update { it.copy(
+                    pendingOutgoingHint = "",
+                    statusHint = "对方暂未发送${catObj.label}"
+                ) }
+            }
+        }
+    }
+
+    private fun handleReceivedFileAutoImport(ctx: Context, dest: File, category: String): String {
+        val cat = LinkTransferCategory.fromId(category)
+        val ext = dest.extension.lowercase(Locale.US)
+        return when (cat) {
+            LinkTransferCategory.AUDIO -> {
+                runCatching {
+                    val soundDir = com.xingyuel.cockpit.storage.BinzStorage.soundDir(ctx)
+                    if (!soundDir.exists()) soundDir.mkdirs()
+                    val dst = File(soundDir, dest.name)
+                    dest.copyTo(dst, overwrite = true)
+                    "已存入语音播报音频库"
+                }.getOrDefault("已保存到传输目录")
+            }
+            LinkTransferCategory.WALLPAPER -> {
+                val nonMp4Videos = setOf("mkv", "avi", "mov", "wmv", "flv", "webm", "m4v", "3gp", "ts")
+                if (ext in nonMp4Videos) {
+                    "已保存文件（注：视频屏保仅支持 MP4，该格式暂不可设为屏保）"
+                } else {
+                    val r = com.xingyuel.cockpit.wallpaper.WallpaperStore.importUriToLibrary(ctx, Uri.fromFile(dest))
+                    if (r.isSuccess) "已自动导入「壁纸与屏保」素材库" else "已保存到传输目录"
+                }
+            }
+            LinkTransferCategory.CLUSTER -> {
+                val imported = when {
+                    ext == "zip" -> com.xingyuel.cockpit.cluster.ClusterSkinCatalog.importSkinPackZip(ctx, Uri.fromFile(dest)) != null
+                    ext in setOf("jpg", "jpeg", "png", "webp") -> com.xingyuel.cockpit.cluster.ClusterSkinCatalog.saveImportedSkin(
+                        ctx,
+                        Uri.fromFile(dest),
+                        dest.nameWithoutExtension.take(16).ifBlank { "双机导入表盘" },
+                        com.xingyuel.cockpit.cluster.ClusterLayoutStyle.POINTER_DIAL
+                    ) != null
+                    else -> false
+                }
+                if (imported) "已自动导入「仪表表盘」列表" else "已保存到传输目录"
+            }
+            LinkTransferCategory.GENERAL -> ""
+        }
+    }
+
     fun respondIncomingOffer(accept: Boolean) {
         val offer = _state.value.pendingIncomingOffer ?: return
+        if (accept) {
+            acceptedIncomingCategories[offer.fileName] = offer.category
+        }
         _state.update { it.copy(
             pendingIncomingOffer = null,
             statusHint = if (accept) "已同意接收：${offer.fileName}，等待传输..." else "已拒绝接收：${offer.fileName}"
@@ -678,6 +840,7 @@ object CarPhoneLinkManager {
             val offerId = j.optString("id")
             val accept = j.optBoolean("accept", false)
             val file = pendingOutgoingFiles.remove(offerId) ?: return
+            val catId = pendingOutgoingCategories.remove(offerId) ?: "general"
             val sizeStr = formatSize(file.length())
             if (!accept) {
                 appendLog("发送", preferChannel, file.name, sizeStr, false, "对方已拒绝")
@@ -696,7 +859,7 @@ object CarPhoneLinkManager {
                 var ok = false
                 var ch = preferChannel
                 if (st.wifiConnected && st.targetIp.isNotBlank() && st.targetIp !in getAllLocalIps()) {
-                    ok = sendFileWifi(st.targetIp, file)
+                    ok = sendFileWifi(st.targetIp, file, catId)
                     if (ok) ch = "WiFi"
                 }
                 if (!ok) {
@@ -710,7 +873,7 @@ object CarPhoneLinkManager {
                 val nowStr = synchronized(timeFmtLock) { timeFmt.format(Date()) }
                 _state.update { it.copy(
                     pendingOutgoingHint = "",
-                    lastCompletedFile = if (ok) LastTransferredFile(file.name, file.absolutePath, sizeStr, "发送", ch, nowStr) else it.lastCompletedFile,
+                    lastCompletedFile = if (ok) LastTransferredFile(file.name, file.absolutePath, sizeStr, "发送", ch, nowStr, catId) else it.lastCompletedFile,
                     statusHint = if (ok) "✓ 已通过 $ch 发送完成：${file.name}" else "文件传输失败：${file.name}"
                 ) }
             }.start()
@@ -1184,13 +1347,31 @@ object CarPhoneLinkManager {
                                     sizeText = formatSize(sz),
                                     senderRole = j.optString("role", "phone"),
                                     senderIp = "",
-                                    channel = "蓝牙"
+                                    channel = "蓝牙",
+                                    category = j.optString("category", "general")
                                 )
                             ) }
                         }
                     }
                     line.startsWith("OFFER_REPLY:") -> {
                         handleOfferReply(line.removePrefix("OFFER_REPLY:").trim(), "蓝牙")
+                    }
+                    line.startsWith("PULL_REQ:") -> {
+                        runCatching {
+                            val j = JSONObject(line.removePrefix("PULL_REQ:").trim())
+                            _state.update { it.copy(
+                                pendingIncomingPull = PendingIncomingPullRequest(
+                                    reqId = j.optString("id"),
+                                    category = j.optString("category", "general"),
+                                    senderRole = j.optString("role", "phone"),
+                                    senderIp = "",
+                                    channel = "蓝牙"
+                                )
+                            ) }
+                        }
+                    }
+                    line.startsWith("PULL_REPLY:") -> {
+                        handlePullReply(line.removePrefix("PULL_REPLY:").trim())
                     }
                     line.startsWith("FILE:") -> {
                         val parts = line.split(":", limit = 3)
@@ -1204,11 +1385,14 @@ object CarPhoneLinkManager {
                                 copyExactBytes(ins, fos, size)
                             }
                             val sz = formatSize(size)
-                            appendLog("接收", "蓝牙", safe, sz, true, "", dest.absolutePath)
+                            val catId = acceptedIncomingCategories.remove(safe) ?: "general"
+                            val importNote = handleReceivedFileAutoImport(ctx, dest, catId)
+                            appendLog("接收", "蓝牙", safe, sz, true, importNote, dest.absolutePath)
                             val nowStr = synchronized(timeFmtLock) { timeFmt.format(Date()) }
                             _state.update { it.copy(
-                                lastCompletedFile = LastTransferredFile(safe, dest.absolutePath, sz, "接收", "蓝牙", nowStr),
-                                statusHint = "✓ 已通过蓝牙接收：$safe"
+                                pendingOutgoingHint = "",
+                                lastCompletedFile = LastTransferredFile(safe, dest.absolutePath, sz, "接收", "蓝牙", nowStr, catId, importNote),
+                                statusHint = if (importNote.isNotBlank()) "✓ 蓝牙接收 $safe · $importNote" else "✓ 已通过蓝牙接收：$safe"
                             ) }
                         }
                     }
@@ -1325,7 +1509,8 @@ object CarPhoneLinkManager {
                                 sizeText = formatSize(sz),
                                 senderRole = j.optString("role", "phone"),
                                 senderIp = remoteIp,
-                                channel = "WiFi"
+                                channel = "WiFi",
+                                category = j.optString("category", "general")
                             )
                         ) }
                         writeHttpResponse(out, 200, "application/json; charset=utf-8", """{"ok":true}""".toByteArray(Charsets.UTF_8))
@@ -1336,20 +1521,44 @@ object CarPhoneLinkManager {
                         handleOfferReply(buf.toString("UTF-8"), "WiFi")
                         writeHttpResponse(out, 200, "application/json; charset=utf-8", """{"ok":true}""".toByteArray(Charsets.UTF_8))
                     }
+                    method == "POST" && path == "/api/pull_req" -> {
+                        val buf = ByteArrayOutputStream()
+                        copyExactBytes(ins, buf, contentLength.coerceAtMost(32 * 1024L))
+                        val j = JSONObject(buf.toString("UTF-8"))
+                        _state.update { it.copy(
+                            pendingIncomingPull = PendingIncomingPullRequest(
+                                reqId = j.optString("id"),
+                                category = j.optString("category", "general"),
+                                senderRole = j.optString("role", "phone"),
+                                senderIp = remoteIp,
+                                channel = "WiFi"
+                            )
+                        ) }
+                        writeHttpResponse(out, 200, "application/json; charset=utf-8", """{"ok":true}""".toByteArray(Charsets.UTF_8))
+                    }
+                    method == "POST" && path == "/api/pull_reply" -> {
+                        val buf = ByteArrayOutputStream()
+                        copyExactBytes(ins, buf, contentLength.coerceAtMost(32 * 1024L))
+                        handlePullReply(buf.toString("UTF-8"))
+                        writeHttpResponse(out, 200, "application/json; charset=utf-8", """{"ok":true}""".toByteArray(Charsets.UTF_8))
+                    }
                     method == "POST" && path == "/api/upload" -> {
                         val ctx = appCtx ?: return
                         val rawName = queryParam(query, "name") ?: "upload_${System.currentTimeMillis()}.bin"
                         val safe = sanitizeFileName(rawName)
+                        val catId = queryParam(query, "cat") ?: acceptedIncomingCategories.remove(safe) ?: "general"
                         val dest = File(getInboxDir(ctx), safe)
                         FileOutputStream(dest).use { fos ->
                             copyExactBytes(ins, fos, contentLength)
                         }
                         val sz = formatSize(dest.length())
-                        appendLog("接收", "WiFi", safe, sz, true, "", dest.absolutePath)
+                        val importNote = handleReceivedFileAutoImport(ctx, dest, catId)
+                        appendLog("接收", "WiFi", safe, sz, true, importNote, dest.absolutePath)
                         val nowStr = synchronized(timeFmtLock) { timeFmt.format(Date()) }
                         _state.update { it.copy(
-                            lastCompletedFile = LastTransferredFile(safe, dest.absolutePath, sz, "接收", "WiFi", nowStr),
-                            statusHint = "✓ 已通过 Wi-Fi 接收：$safe"
+                            pendingOutgoingHint = "",
+                            lastCompletedFile = LastTransferredFile(safe, dest.absolutePath, sz, "接收", "WiFi", nowStr, catId, importNote),
+                            statusHint = if (importNote.isNotBlank()) "✓ Wi-Fi 接收 $safe · $importNote" else "✓ 已通过 Wi-Fi 接收：$safe"
                         ) }
                         writeHttpResponse(out, 200, "application/json; charset=utf-8", """{"ok":true,"name":"$safe"}""".toByteArray(Charsets.UTF_8))
                     }
@@ -1449,9 +1658,10 @@ object CarPhoneLinkManager {
         code == 200
     }.getOrDefault(false)
 
-    private fun sendFileWifi(ip: String, file: File): Boolean = runCatching {
+    private fun sendFileWifi(ip: String, file: File, category: String = "general"): Boolean = runCatching {
         val enc = URLEncoder.encode(file.name, "UTF-8")
-        val conn = (URL("http://$ip:$HTTP_PORT/api/upload?name=$enc").openConnection() as HttpURLConnection).apply {
+        val catEnc = URLEncoder.encode(category, "UTF-8")
+        val conn = (URL("http://$ip:$HTTP_PORT/api/upload?name=$enc&cat=$catEnc").openConnection() as HttpURLConnection).apply {
             connectTimeout = 3000
             readTimeout = 30000
             requestMethod = "POST"
