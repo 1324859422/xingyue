@@ -180,6 +180,29 @@ object AiProfileStore {
         return item to existing
     }
 
+    fun updateProfile(context: Context, id: String, name: String, config: AiConfig): Pair<AiSavedProfile, List<AiSavedProfile>> {
+        val p = config.provider
+        val cleanName = name.trim().ifBlank { "${p.label} · ${config.model.take(12)}" }
+        val existing = loadAll(context).toMutableList()
+        val matchIdx = existing.indexOfFirst { it.id == id }
+        val item = AiSavedProfile(
+            id = if (matchIdx >= 0) id else "prof_${System.currentTimeMillis()}",
+            name = cleanName,
+            providerId = config.providerId,
+            apiKey = config.apiKey.trim(),
+            endpointUrl = config.endpointUrl.trim().ifBlank { p.defaultEndpoint },
+            model = config.model.trim().ifBlank { p.defaultModel }
+        )
+        if (matchIdx >= 0) {
+            existing[matchIdx] = item
+        } else {
+            existing.add(item)
+        }
+        persist(context, existing)
+        setActiveId(context, item.id)
+        return item to existing
+    }
+
     fun removeProfile(context: Context, id: String): List<AiSavedProfile> {
         val next = loadAll(context).filterNot { it.id == id }
         persist(context, next)

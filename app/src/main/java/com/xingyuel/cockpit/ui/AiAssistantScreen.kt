@@ -89,6 +89,8 @@ fun AiAssistantScreen(
     voiceTriggerToken: Int,
     onSpeakTextWithCallback: (text: String, useCommAudio: Boolean, onDone: (() -> Unit)?) -> Boolean,
     onStopSpeaking: () -> Unit,
+    audioChannel: SoundAudioChannel = SoundAudioChannel.NAVIGATION,
+    onSelectAudioChannel: (SoundAudioChannel) -> Unit = {},
     onExecuteCarCommands: suspend (List<String>) -> AiCommandBatchResult,
     onJumpKeyMapping: () -> Unit,
     bgPanel: Color,
@@ -848,6 +850,44 @@ fun AiAssistantScreen(
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
 
+                // V16.3 通话/播报通道悬浮胶囊切换（点击弹出悬浮菜单，0px 位移）
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(bgCard)
+                        .border(1.dp, border, RoundedCornerShape(999.dp))
+                        .bubbleClickable {
+                            val ordered = listOf(
+                                SoundAudioChannel.ASSISTANT,
+                                SoundAudioChannel.NAVIGATION,
+                                SoundAudioChannel.MEDIA,
+                                SoundAudioChannel.ASSISTANCE,
+                                SoundAudioChannel.SYSTEM
+                            )
+                            FloatingCapsuleBus.show(
+                                FloatingCapsuleMenu.AudioChannelMenu(
+                                    selectedId = audioChannel.id,
+                                    options = ordered.map { it.id to it.label },
+                                    onSelectId = { id ->
+                                        val nextCh = SoundAudioChannel.fromId(id)
+                                        onSelectAudioChannel(nextCh)
+                                        CockpitBannerBus.show("播报通道已切换为：${nextCh.label}")
+                                    }
+                                )
+                            )
+                        }
+                        .padding(horizontal = 9.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        "${audioChannel.label} ▾",
+                        color = textPrimary,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+
                 // V15.76 顶栏一键静音/自动播报切换（不用钻进设置里找）
                 Box(
                     modifier = Modifier
@@ -1357,7 +1397,14 @@ fun AiAssistantScreen(
                     AiProfileStore.setActiveId(context, saved.id)
                     config = cfg
                     AiConfigStore.save(context, cfg)
-                    CockpitBannerBus.show("已保存并启用配置：${saved.name}")
+                },
+                onUpdateProfile = { id, name, cfg ->
+                    val (saved, all) = AiProfileStore.updateProfile(context, id, name, cfg)
+                    savedProfiles = all
+                    activeProfileId = saved.id
+                    AiProfileStore.setActiveId(context, saved.id)
+                    config = cfg
+                    AiConfigStore.save(context, cfg)
                 },
                 onDeleteProfile = { id ->
                     savedProfiles = AiProfileStore.removeProfile(context, id)

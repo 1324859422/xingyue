@@ -12,6 +12,8 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Environment
 import com.xingyuel.cockpit.car.VehicleSnapshot
+import com.xingyuel.cockpit.ui.CockpitBannerBus
+import com.xingyuel.cockpit.ui.CockpitBannerTone
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -215,11 +217,45 @@ object CarPhoneLinkManager {
     }
 
     fun hasBluetoothConnectPermission(context: Context): Boolean {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            context.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
-        } else {
-            true
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                context.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+            } else {
+                true
+            }
+        }.getOrDefault(false)
+    }
+
+    fun hasBluetoothScanPermission(context: Context): Boolean {
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                context.checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED
+            } else {
+                true
+            }
+        }.getOrDefault(false)
+    }
+
+    fun hasNearbyWifiPermission(context: Context): Boolean {
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.checkSelfPermission(Manifest.permission.NEARBY_WIFI_DEVICES) == PackageManager.PERMISSION_GRANTED
+            } else {
+                true
+            }
+        }.getOrDefault(false)
+    }
+
+    fun missingLinkPermissions(context: Context): Array<String> {
+        val list = mutableListOf<String>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (!hasBluetoothConnectPermission(context)) list.add(Manifest.permission.BLUETOOTH_CONNECT)
+            if (!hasBluetoothScanPermission(context)) list.add(Manifest.permission.BLUETOOTH_SCAN)
         }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (!hasNearbyWifiPermission(context)) list.add(Manifest.permission.NEARBY_WIFI_DEVICES)
+        }
+        return list.toTypedArray()
     }
 
     fun init(context: Context, snapshotProvider: () -> VehicleSnapshot) {
@@ -424,10 +460,12 @@ object CarPhoneLinkManager {
                     statusHint = "Wi-Fi 通道已联通 ($ip)"
                 ) }
             } else {
+                val msg = "Wi-Fi 连接失败 ($ip): $reason"
                 _state.update { it.copy(
                     wifiConnected = false,
-                    statusHint = "Wi-Fi 连接失败 ($ip): $reason"
+                    statusHint = msg
                 ) }
+                CockpitBannerBus.show(msg, CockpitBannerTone.ERROR)
             }
         }.start()
     }
@@ -438,8 +476,9 @@ object CarPhoneLinkManager {
         if (ctx != null && !hasBluetoothConnectPermission(ctx)) {
             _state.update { it.copy(
                 btPermissionMissing = true,
-                statusHint = "请先点击「授予蓝牙权限」"
+                statusHint = "缺少蓝牙连接权限，请先点击「授予蓝牙权限」"
             ) }
+            CockpitBannerBus.show("缺少蓝牙连接权限，请先授予附近设备权限", CockpitBannerTone.INFO)
             return
         }
         val addr = _state.value.btSelectedAddress
@@ -457,7 +496,9 @@ object CarPhoneLinkManager {
                 closeBtSocket()
                 val adapter = BluetoothAdapter.getDefaultAdapter() ?: return@Thread
                 val device: BluetoothDevice = adapter.getRemoteDevice(addr)
-                runCatching { adapter.cancelDiscovery() }
+                if (ctx == null || hasBluetoothScanPermission(ctx)) {
+                    runCatching { adapter.cancelDiscovery() }
+                }
                 val sock = device.createInsecureRfcommSocketToServiceRecord(SPP_UUID)
                 sock.connect()
                 btSocket = sock
@@ -473,12 +514,15 @@ object CarPhoneLinkManager {
                     btPermissionMissing = true,
                     statusHint = "缺少蓝牙权限，请点击「授予蓝牙权限」"
                 ) }
+                CockpitBannerBus.show("缺少蓝牙权限，请先授予蓝牙连接权限", CockpitBannerTone.ERROR)
             } catch (e: Throwable) {
                 closeBtSocket()
+                val errMsg = "蓝牙连接失败：${e.message ?: e.javaClass.simpleName}"
                 _state.update { it.copy(
                     btConnected = false,
-                    statusHint = "蓝牙连接失败（请确认对端已打开通道并授权蓝牙）：${e.message ?: e.javaClass.simpleName}"
+                    statusHint = errMsg
                 ) }
+                CockpitBannerBus.show(errMsg, CockpitBannerTone.ERROR)
             }
         }.start()
     }

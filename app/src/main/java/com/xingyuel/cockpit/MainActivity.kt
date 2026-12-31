@@ -198,6 +198,10 @@ import com.xingyuel.cockpit.ui.UiStylePickerButton
 import com.xingyuel.cockpit.ui.UiStylePickerOverlay
 import com.xingyuel.cockpit.ui.V8TelemetryStrip
 import com.xingyuel.cockpit.ui.CockpitBannerBus
+import com.xingyuel.cockpit.ui.FloatingCapsuleBus
+import com.xingyuel.cockpit.ui.FloatingCapsuleMenu
+import com.xingyuel.cockpit.ui.GlobalFloatingCapsuleOverlay
+import com.xingyuel.cockpit.automation.SeatMotorController
 import com.xingyuel.cockpit.ui.CockpitBannerTone
 import com.xingyuel.cockpit.ui.bubbleClickable
 import com.xingyuel.cockpit.ui.LocalCompactLayout
@@ -580,6 +584,10 @@ class MainActivity : ComponentActivity() {
                 }
             }.start()
         }
+        com.xingyuel.cockpit.boot.CockpitKeepAliveService.markClusterCasting(this, true)
+        if (com.xingyuel.cockpit.boot.CockpitKeepAliveService.consumeWhitelistHintIfNeeded(this)) {
+            CockpitBannerBus.show("检测到仪表投射曾被车机内存清理中断，请将 Binz小助手 加入清理白名单", CockpitBannerTone.INFO)
+        }
         val pres = ClusterPresentation.createAndShow(this, display, skin, snapshot) {
             runOnUiThread {
                 stopClusterCast()
@@ -636,6 +644,7 @@ class MainActivity : ComponentActivity() {
 
     private fun stopClusterCast(userInitiated: Boolean = true) {
         ProjectionExitOverlay.dismiss(this)
+        com.xingyuel.cockpit.boot.CockpitKeepAliveService.markClusterCasting(this, false)
         runCatching { clusterPresentation?.dismiss() }
         clusterPresentation = null
         ClusterOverlayConfig.activePresentation = null
@@ -990,6 +999,10 @@ private fun CockpitApp(
     DisposableEffect(context) {
         KnobModeController.ensureLoaded(context)
         SteeringAngle360Controller.ensureLoaded(context)
+        SeatMotorController.ensureLoaded(context)
+        if (com.xingyuel.cockpit.boot.CockpitKeepAliveService.consumeWhitelistHintIfNeeded(context)) {
+            CockpitBannerBus.show("检测到仪表投射曾被车机一键清理中断，建议将 Binz小助手 加入系统清理白名单", CockpitBannerTone.INFO)
+        }
         TrafficLightVoiceNotifier.ensureLoaded(context)
         KnobModeController.onAdjustTemp = { deltaHalf ->
             val curTemp = (onBridge.readHvacLiveState().driverTempC ?: 22.0f)
@@ -1820,6 +1833,7 @@ private fun CockpitApp(
 
             // V15.92 方向盘转角自学习自动弹 360 AVM
             SteeringAngle360Controller.onTelemetry(context, snapshot.steeringAngleRaw, curSpeed)
+            SeatMotorController.onVehicleTelemetry(context, snapshot.doorFrOpen, snapshot.gear, curSpeed)
 
             // 急加速 / 急刹车去抖计数
             if (hardAccelCooldown > 0) hardAccelCooldown--
@@ -2938,6 +2952,11 @@ private fun CockpitApp(
                                 voiceTriggerToken = aiVoiceTriggerToken,
                                 onSpeakTextWithCallback = { txt, useComm, onDone -> soundManager.speakTextWithCallback(txt, useComm, onDone) },
                                 onStopSpeaking = { soundManager.stopSpeaking() },
+                                audioChannel = remember(soundVersion) { soundManager.audioChannel },
+                                onSelectAudioChannel = { ch ->
+                                    soundManager.audioChannel = ch
+                                    soundVersion++
+                                },
                                 onExecuteCarCommands = { cmds ->
                                     val executed = mutableListOf<String>()
                                     val feedbacks = mutableListOf<String>()
@@ -3903,6 +3922,8 @@ private fun CockpitApp(
                 }
             }
 
+            var updateAdbStage by remember(upd.versionCode) { mutableStateOf("") } // "", "installing", "installed"
+
             fun launchInstallNow() {
                 if (updateBusy) return
                 val apkFile = AutoUpdater.findCachedApk(context, upd.versionCode)
@@ -3921,13 +3942,18 @@ private fun CockpitApp(
                             delay(500L)
                         }
                         if (adbConnected) {
-                            updateStatusText = "正在通过 ADB 安装并重启..."
+                            updateAdbStage = "installing"
+                            updateStatusText = "正在下载 → 正在 ADB 安装（请勿重复点击）..."
                             val (ok, out) = AutoUpdater.installViaAdb(adbClient, apkFile)
-                            updateBusy = false
                             if (ok) {
-                                updateStatusText = "安装成功，正在重启新版本..."
-                                onToast("ADB 安装成功！")
+                                updateAdbStage = "installed"
+                                updateStatusText = "安装成功，即将自动重启…（若未自动拉起请点「立即重启打开」）"
+                                onToast("安装成功，即将自动重启…")
+                                delay(4500L)
+                                updateBusy = false
                             } else {
+                                updateAdbStage = ""
+                                updateBusy = false
                                 updateStatusText = "ADB 安装失败：$out"
                                 onToast("ADB 安装未成功，请改用系统安装或重试")
                             }
@@ -3954,7 +3980,13 @@ private fun CockpitApp(
                     totalBytes = updateTotalBytes,
                     adbConnected = adbConnected,
                     hasCachedApk = cachedApkFile != null,
+                    adbInstallStage = updateAdbStage,
                     palette = v8Palette,
+                    onRelaunchNow = {
+                        scope.launch {
+                            AutoUpdater.relaunchAppNow(context, adbClient, adbConnected)
+                        }
+                    },
                     onCollapse = { updateDialogVisible = false },
                     onDismiss = {
                         if (updateBusy) {
@@ -4000,7 +4032,7 @@ private fun CockpitApp(
         accent = ui.accent,
         onDismiss = { KnobModeController.hideNow() }
     )
-    CockpitTopFeedbackBanner(ui = ui)
+    GlobalFloatingCapsuleOverlay(accent = ui.accent, isDark = v8Palette.isDark)
 
     if (showSkinPickerOverlay) {
         Box(
@@ -6136,10 +6168,25 @@ private fun ControlScreen(
                         0
                     } else snapshot.driverSeatVent
                     onUpdate(snapshot.copy(driverSeatHeat = next, driverSeatVent = nextVent))
-                    floatingSeatTarget = "driver_heat"
-                    floatingBarToken++
+                    floatingSeatTarget = null
                     hvacHint = if (next == 0) "已关闭主驾座椅加热" else "主驾座椅加热：${next}档"
                     CockpitBannerBus.show(hvacHint)
+                    FloatingCapsuleBus.show(
+                        FloatingCapsuleMenu.SeatLevelMenu(
+                            title = "主驾加热",
+                            selectedLevel = next,
+                            isHeat = true,
+                            onSelect = { lv ->
+                                onBridge.setSeatLevel(CarProperties.SEAT_HEATING, CarProperties.AREA_SEAT_DRIVER, lv)
+                                val nv = if (lv > 0 && snapshot.driverSeatVent > 0) {
+                                    onBridge.setSeatLevel(CarProperties.SEAT_VENTILATION, CarProperties.AREA_SEAT_DRIVER, 0)
+                                    0
+                                } else snapshot.driverSeatVent
+                                onUpdate(snapshot.copy(driverSeatHeat = lv, driverSeatVent = nv))
+                                CockpitBannerBus.show(if (lv == 0) "已关闭主驾座椅加热" else "主驾座椅加热：${lv}档")
+                            }
+                        )
+                    )
                 }
                 TactileIconButton(
                     label = if (snapshot.driverSeatVent > 0) "主风 ${snapshot.driverSeatVent}档" else "主驾通风",
@@ -6159,10 +6206,25 @@ private fun ControlScreen(
                         0
                     } else snapshot.driverSeatHeat
                     onUpdate(snapshot.copy(driverSeatVent = next, driverSeatHeat = nextHeat))
-                    floatingSeatTarget = "driver_vent"
-                    floatingBarToken++
+                    floatingSeatTarget = null
                     hvacHint = if (next == 0) "已关闭主驾座椅通风" else "主驾座椅通风：${next}档"
                     CockpitBannerBus.show(hvacHint)
+                    FloatingCapsuleBus.show(
+                        FloatingCapsuleMenu.SeatLevelMenu(
+                            title = "主驾通风",
+                            selectedLevel = next,
+                            isHeat = false,
+                            onSelect = { lv ->
+                                onBridge.setSeatLevel(CarProperties.SEAT_VENTILATION, CarProperties.AREA_SEAT_DRIVER, lv)
+                                val nh = if (lv > 0 && snapshot.driverSeatHeat > 0) {
+                                    onBridge.setSeatLevel(CarProperties.SEAT_HEATING, CarProperties.AREA_SEAT_DRIVER, 0)
+                                    0
+                                } else snapshot.driverSeatHeat
+                                onUpdate(snapshot.copy(driverSeatVent = lv, driverSeatHeat = nh))
+                                CockpitBannerBus.show(if (lv == 0) "已关闭主驾座椅通风" else "主驾座椅通风：${lv}档")
+                            }
+                        )
+                    )
                 }
                 TactileIconButton(
                     label = if (snapshot.passengerSeatHeat > 0) "副热 ${snapshot.passengerSeatHeat}档" else "副驾加热",
@@ -6178,89 +6240,24 @@ private fun ControlScreen(
                     val next = (snapshot.passengerSeatHeat + 1) % 4
                     onBridge.setSeatLevel(CarProperties.SEAT_HEATING, CarProperties.AREA_SEAT_PASSENGER, next)
                     onUpdate(snapshot.copy(passengerSeatHeat = next))
-                    floatingSeatTarget = "pass_heat"
-                    floatingBarToken++
+                    floatingSeatTarget = null
                     hvacHint = if (next == 0) "已关闭副驾座椅加热" else "副驾座椅加热：${next}档"
                     CockpitBannerBus.show(hvacHint)
+                    FloatingCapsuleBus.show(
+                        FloatingCapsuleMenu.SeatLevelMenu(
+                            title = "副驾加热",
+                            selectedLevel = next,
+                            isHeat = true,
+                            onSelect = { lv ->
+                                onBridge.setSeatLevel(CarProperties.SEAT_HEATING, CarProperties.AREA_SEAT_PASSENGER, lv)
+                                onUpdate(snapshot.copy(passengerSeatHeat = lv))
+                                CockpitBannerBus.show(if (lv == 0) "已关闭副驾座椅加热" else "副驾座椅加热：${lv}档")
+                            }
+                        )
+                    )
                 }
             }
 
-            // V15.4.0 小米 SU7 风格丝滑弹簧挡位浮条（与上方按钮双向同步，3.2秒流光倒计时自动收起）
-            AnimatedVisibility(
-                visible = floatingSeatTarget != null,
-                enter = fadeIn(tween(220)) + expandVertically(
-                    animationSpec = spring(dampingRatio = 0.82f, stiffness = 380f)
-                ),
-                exit = fadeOut(tween(180)) + shrinkVertically(animationSpec = tween(220))
-            ) {
-                when (floatingSeatTarget) {
-                    "driver_heat" -> XiaomiFloatingLevelBar(
-                        title = "主驾加热",
-                        selectedLevel = snapshot.driverSeatHeat,
-                        levelColorProvider = ::heatLevelColor,
-                        bgPanel = ui.bgPanel,
-                        bgCard = ui.bgCard,
-                        border = ui.border,
-                        textPrimary = ui.textPrimary,
-                        textSecondary = ui.textSecondary,
-                        resetToken = floatingBarToken,
-                        onSelectLevel = { lv ->
-                            onBridge.setSeatLevel(CarProperties.SEAT_HEATING, CarProperties.AREA_SEAT_DRIVER, lv)
-                            val nextVent = if (lv > 0 && snapshot.driverSeatVent > 0) {
-                                onBridge.setSeatLevel(CarProperties.SEAT_VENTILATION, CarProperties.AREA_SEAT_DRIVER, 0)
-                                0
-                            } else snapshot.driverSeatVent
-                            onUpdate(snapshot.copy(driverSeatHeat = lv, driverSeatVent = nextVent))
-                            floatingBarToken++
-                            hvacHint = if (lv == 0) "已关闭主驾座椅加热" else "主驾座椅加热：${lv}档"
-                            CockpitBannerBus.show(hvacHint)
-                        },
-                        onClose = { floatingSeatTarget = null }
-                    )
-                    "driver_vent" -> XiaomiFloatingLevelBar(
-                        title = "主驾通风",
-                        selectedLevel = snapshot.driverSeatVent,
-                        levelColorProvider = ::ventLevelColor,
-                        bgPanel = ui.bgPanel,
-                        bgCard = ui.bgCard,
-                        border = ui.border,
-                        textPrimary = ui.textPrimary,
-                        textSecondary = ui.textSecondary,
-                        resetToken = floatingBarToken,
-                        onSelectLevel = { lv ->
-                            onBridge.setSeatLevel(CarProperties.SEAT_VENTILATION, CarProperties.AREA_SEAT_DRIVER, lv)
-                            val nextHeat = if (lv > 0 && snapshot.driverSeatHeat > 0) {
-                                onBridge.setSeatLevel(CarProperties.SEAT_HEATING, CarProperties.AREA_SEAT_DRIVER, 0)
-                                0
-                            } else snapshot.driverSeatHeat
-                            onUpdate(snapshot.copy(driverSeatVent = lv, driverSeatHeat = nextHeat))
-                            floatingBarToken++
-                            hvacHint = if (lv == 0) "已关闭主驾座椅通风" else "主驾座椅通风：${lv}档"
-                            CockpitBannerBus.show(hvacHint)
-                        },
-                        onClose = { floatingSeatTarget = null }
-                    )
-                    "pass_heat" -> XiaomiFloatingLevelBar(
-                        title = "副驾加热",
-                        selectedLevel = snapshot.passengerSeatHeat,
-                        levelColorProvider = ::heatLevelColor,
-                        bgPanel = ui.bgPanel,
-                        bgCard = ui.bgCard,
-                        border = ui.border,
-                        textPrimary = ui.textPrimary,
-                        textSecondary = ui.textSecondary,
-                        resetToken = floatingBarToken,
-                        onSelectLevel = { lv ->
-                            onBridge.setSeatLevel(CarProperties.SEAT_HEATING, CarProperties.AREA_SEAT_PASSENGER, lv)
-                            onUpdate(snapshot.copy(passengerSeatHeat = lv))
-                            floatingBarToken++
-                            hvacHint = if (lv == 0) "已关闭副驾座椅加热" else "副驾座椅加热：${lv}档"
-                            CockpitBannerBus.show(hvacHint)
-                        },
-                        onClose = { floatingSeatTarget = null }
-                    )
-                }
-            }
         }
 
         // V15.92 主/副驾座椅可视化建模与副驾四轴电动调节
@@ -9179,11 +9176,13 @@ private fun AutoUpdateOverlay(
     totalBytes: Long = 0L,
     adbConnected: Boolean,
     hasCachedApk: Boolean = false,
+    adbInstallStage: String = "",
     palette: CockpitPalette,
     onCollapse: () -> Unit = {},
     onDismiss: () -> Unit,
     onStartUpdate: () -> Unit,
-    onRedownload: () -> Unit = {}
+    onRedownload: () -> Unit = {},
+    onRelaunchNow: () -> Unit = {}
 ) {
     val glowTrans = rememberInfiniteTransition(label = "updModalGlow")
     val glowPhase by glowTrans.animateFloat(
@@ -9278,9 +9277,11 @@ private fun AutoUpdateOverlay(
                 val dlMbText = String.format(Locale.US, "%.1f", downloadedBytes / (1024.0 * 1024.0))
                 val pctDisplay = if (hasCachedApk && !updateBusy) 100 else updateProgress
                 val leftText = when {
+                    adbInstallStage == "installing" -> "正在下载 → 正在 ADB 安装…"
+                    adbInstallStage == "installed" -> "安装成功，即将自动重启…"
                     hasCachedApk && !updateBusy -> "本地安装包已就绪，点击立即安装"
-                    totalBytes > 0L -> "已下载 $dlMbText MB / ${String.format(Locale.US, "%.1f", totalBytes / (1024.0 * 1024.0))} MB"
-                    downloadedBytes > 0L -> "已下载 $dlMbText MB"
+                    totalBytes > 0L -> "正在下载：$dlMbText MB / ${String.format(Locale.US, "%.1f", totalBytes / (1024.0 * 1024.0))} MB"
+                    downloadedBytes > 0L -> "正在下载：$dlMbText MB"
                     else -> updateStatusText.ifBlank { "准备下载..." }
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -9344,6 +9345,8 @@ private fun AutoUpdateOverlay(
                     contentAlignment = Alignment.Center
                 ) {
                     val btnText = when {
+                        adbInstallStage == "installing" -> "正在 ADB 安装…"
+                        adbInstallStage == "installed" -> "即将自动重启…"
                         updateBusy -> "下载中 ${updateProgress}%"
                         hasCachedApk && adbConnected -> "立即安装"
                         hasCachedApk -> "立即安装"
@@ -9352,7 +9355,21 @@ private fun AutoUpdateOverlay(
                     Text(btnText, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false)
                 }
 
-                if (hasCachedApk && !updateBusy) {
+                if (adbInstallStage == "installed" || adbInstallStage == "installing") {
+                    Box(
+                        modifier = Modifier
+                            .weight(1.05f)
+                            .height(40.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(Color(0xFF10B981))
+                            .clickable { onRelaunchNow() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("立即重启打开", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false)
+                    }
+                }
+
+                if (hasCachedApk && !updateBusy && adbInstallStage.isEmpty()) {
                     Box(
                         modifier = Modifier
                             .weight(0.75f)

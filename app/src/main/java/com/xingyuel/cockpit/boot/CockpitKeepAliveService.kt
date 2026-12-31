@@ -27,8 +27,13 @@ class CockpitKeepAliveService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val sp = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val wasKilledWhileCasting = (intent == null) && sp.getBoolean(KEY_CLUSTER_ACTIVE, false)
+        if (wasKilledWhileCasting) {
+            sp.edit().putBoolean(KEY_NEED_WHITELIST_HINT, true).apply()
+        }
         runCatching {
-            startForeground(NOTIF_ID, buildNotification())
+            startForeground(NOTIF_ID, buildNotification(wasKilledWhileCasting))
         }
         return START_STICKY
     }
@@ -50,7 +55,7 @@ class CockpitKeepAliveService : Service() {
         }
     }
 
-    private fun buildNotification(): Notification {
+    private fun buildNotification(wasKilledWhileCasting: Boolean = false): Notification {
         val openIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
@@ -63,7 +68,10 @@ class CockpitKeepAliveService : Service() {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle("Binz小助手运行中")
-            .setContentText("后台保活已开启 · 点击返回驾舱")
+            .setContentText(
+                if (wasKilledWhileCasting) "仪表投射曾被系统清理中断，请将 Binz小助手 加入内存清理白名单"
+                else "后台保活已开启 · 点击返回驾舱"
+            )
             .setOngoing(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setContentIntent(pi)
@@ -73,6 +81,27 @@ class CockpitKeepAliveService : Service() {
     companion object {
         private const val CHANNEL_ID = "binz_keep_alive_ch"
         private const val NOTIF_ID = 1589
+        private const val PREFS = "binz_keepalive_prefs"
+        private const val KEY_CLUSTER_ACTIVE = "cluster_casting_active"
+        private const val KEY_NEED_WHITELIST_HINT = "need_whitelist_hint"
+
+        fun markClusterCasting(context: Context, active: Boolean) {
+            runCatching {
+                context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                    .edit()
+                    .putBoolean(KEY_CLUSTER_ACTIVE, active)
+                    .apply()
+            }
+        }
+
+        fun consumeWhitelistHintIfNeeded(context: Context): Boolean {
+            return runCatching {
+                val sp = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                val needed = sp.getBoolean(KEY_NEED_WHITELIST_HINT, false)
+                if (needed) sp.edit().putBoolean(KEY_NEED_WHITELIST_HINT, false).apply()
+                needed
+            }.getOrDefault(false)
+        }
 
         fun startSafely(context: Context) {
             runCatching {

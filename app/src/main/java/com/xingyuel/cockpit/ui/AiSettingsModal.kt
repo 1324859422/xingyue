@@ -53,6 +53,7 @@ fun AiSettingsModal(
     activeProfileId: String,
     onApplyProfile: (AiSavedProfile) -> Unit,
     onSaveProfile: (name: String, cfg: AiConfig) -> Unit,
+    onUpdateProfile: (id: String, name: String, cfg: AiConfig) -> Unit = { _, n, c -> onSaveProfile(n, c) },
     onDeleteProfile: (id: String) -> Unit,
     asrConfig: CloudAsrConfig,
     onAsrConfigChange: (CloudAsrConfig) -> Unit,
@@ -171,6 +172,7 @@ fun AiSettingsModal(
                         activeProfileId = activeProfileId,
                         onApplyProfile = onApplyProfile,
                         onSaveProfile = onSaveProfile,
+                        onUpdateProfile = onUpdateProfile,
                         onDeleteProfile = onDeleteProfile,
                         bgCard = bgCard,
                         bgPanel = bgPanel,
@@ -226,6 +228,7 @@ private fun ModelSettingsTabContent(
     activeProfileId: String,
     onApplyProfile: (AiSavedProfile) -> Unit,
     onSaveProfile: (name: String, cfg: AiConfig) -> Unit,
+    onUpdateProfile: (id: String, name: String, cfg: AiConfig) -> Unit,
     onDeleteProfile: (id: String) -> Unit,
     bgCard: Color,
     bgPanel: Color,
@@ -236,15 +239,33 @@ private fun ModelSettingsTabContent(
     accentSoft: Color,
     onOpenSignupGuide: (AiSignupTarget) -> Unit
 ) {
-    var keyDraft by remember(config.providerId) { mutableStateOf("") }
+    // V16.3 右侧表单「新增」与「修改」彻底分离，绝不误覆盖已存配置
+    var editingProfile by remember { mutableStateOf<AiSavedProfile?>(null) }
+    var formProviderId by remember { mutableStateOf(AiProvider.DOUBAO.id) }
+    var formEndpoint by remember { mutableStateOf(AiProvider.DOUBAO.defaultEndpoint) }
+    var formModel by remember { mutableStateOf(AiProvider.DOUBAO.defaultModel) }
+    var keyDraft by remember { mutableStateOf("") }
     var nameDraft by remember { mutableStateOf("") }
-    var showAdvUrl by remember(config.providerId) { mutableStateOf(config.provider == AiProvider.CUSTOM) }
-    var savedToast by remember { mutableStateOf(false) }
-    var editingProfileId by remember { mutableStateOf<String?>(null) }
+    var showAdvUrl by remember { mutableStateOf(false) }
     var testBusy by remember { mutableStateOf(false) }
     var testResultOk by remember { mutableStateOf<Boolean?>(null) }
     var testResultText by remember { mutableStateOf("") }
     val testScope = rememberCoroutineScope()
+
+    val formProvider = AiProvider.fromId(formProviderId)
+    val isEditing = editingProfile != null
+
+    fun resetToCleanCreate() {
+        editingProfile = null
+        formProviderId = AiProvider.DOUBAO.id
+        formEndpoint = AiProvider.DOUBAO.defaultEndpoint
+        formModel = AiProvider.DOUBAO.defaultModel
+        keyDraft = ""
+        nameDraft = ""
+        showAdvUrl = false
+        testResultText = ""
+        testResultOk = null
+    }
 
     val leftProfilesCard: @Composable (Modifier) -> Unit = { mod ->
         Column(
@@ -265,7 +286,7 @@ private fun ModelSettingsTabContent(
             }
             if (savedProfiles.isEmpty()) {
                 Text(
-                    "还没有保存配置，在右侧选服务商并填入 Key 后点「保存并启用」即可出现在这里。",
+                    "还没有保存配置，在右侧选服务商并填入 Key 后点「添加并启用」即可出现在这里。",
                     color = textSecondary,
                     fontSize = 11.sp,
                     lineHeight = 16.sp
@@ -276,20 +297,26 @@ private fun ModelSettingsTabContent(
                         profile = prof,
                         isActive = prof.id == activeProfileId,
                         bgPanel = bgPanel,
-                        border = border,
+                        border = if (editingProfile?.id == prof.id) Color(0xFF3B82F6) else border,
                         textPrimary = textPrimary,
                         textSecondary = textSecondary,
                         accent = accent,
                         onSelect = { onApplyProfile(prof) },
                         onEdit = {
-                            onApplyProfile(prof)
-                            editingProfileId = prof.id
+                            editingProfile = prof
+                            formProviderId = prof.providerId
+                            formEndpoint = prof.endpointUrl.ifBlank { prof.provider.defaultEndpoint }
+                            formModel = prof.model.ifBlank { prof.provider.defaultModel }
                             nameDraft = prof.name
                             keyDraft = ""
-                            savedToast = false
+                            showAdvUrl = (prof.provider == AiProvider.CUSTOM)
                             testResultText = ""
+                            testResultOk = null
                         },
-                        onDelete = { onDeleteProfile(prof.id) }
+                        onDelete = {
+                            if (editingProfile?.id == prof.id) resetToCleanCreate()
+                            onDeleteProfile(prof.id)
+                        }
                     )
                 }
             }
@@ -301,23 +328,50 @@ private fun ModelSettingsTabContent(
             modifier = mod
                 .clip(RoundedCornerShape(14.dp))
                 .background(bgCard.copy(alpha = 0.72f))
-                .border(1.dp, border, RoundedCornerShape(14.dp))
+                .border(1.dp, if (isEditing) Color(0xFF3B82F6).copy(alpha = 0.75f) else border, RoundedCornerShape(14.dp))
                 .padding(11.dp),
             verticalArrangement = Arrangement.spacedBy(9.dp)
         ) {
-            if (savedToast) {
+            // 顶部模式标识栏：「+ 新增配置」与「正在编辑：xxx」彻底分离
+            if (isEditing) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0x2222C55E))
-                        .border(1.dp, Color(0x6622C55E), RoundedCornerShape(10.dp))
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                        .background(Color(0x283B82F6))
+                        .border(1.dp, Color(0xFF3B82F6), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("✓ 已保存并归入左侧列表，密钥输入框已清空", color = Color(0xFF86EFAC), fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                    Text("×", color = Color(0xFF86EFAC), fontSize = 13.sp, modifier = Modifier.clickable { savedToast = false })
+                    Text(
+                        "正在编辑：${editingProfile?.name.orEmpty()}",
+                        color = Color(0xFF60A5FA),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Color(0x333B82F6))
+                            .border(1.dp, Color(0xFF60A5FA), RoundedCornerShape(999.dp))
+                            .clickable { resetToCleanCreate() }
+                            .padding(horizontal = 10.dp, vertical = 3.dp)
+                    ) {
+                        Text("取消编辑", color = Color(0xFFBFDBFE), fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("+ 新增配置", color = accent, fontSize = 12.5.sp, fontWeight = FontWeight.ExtraBold)
+                    Text("独立新建，不影响已存配置", color = textSecondary, fontSize = 10.sp)
                 }
             }
 
@@ -325,7 +379,7 @@ private fun ModelSettingsTabContent(
             Text("① 选择服务商", color = textSecondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 AiProvider.values().forEach { p ->
-                    val active = config.provider == p
+                    val active = formProvider == p
                     Box(
                         modifier = Modifier
                             .weight(1f)
@@ -333,16 +387,11 @@ private fun ModelSettingsTabContent(
                             .background(if (active) accent else bgPanel)
                             .border(1.dp, if (active) accent else border, RoundedCornerShape(10.dp))
                             .clickable {
-                                savedToast = false
-                                keyDraft = ""
+                                formProviderId = p.id
+                                formEndpoint = p.defaultEndpoint
+                                formModel = p.defaultModel
                                 showAdvUrl = (p == AiProvider.CUSTOM)
-                                onConfigChange(
-                                    config.copy(
-                                        providerId = p.id,
-                                        endpointUrl = p.defaultEndpoint,
-                                        model = p.defaultModel
-                                    )
-                                )
+                                testResultText = ""
                             }
                             .padding(vertical = 7.dp),
                         contentAlignment = Alignment.Center
@@ -359,11 +408,11 @@ private fun ModelSettingsTabContent(
                 }
             }
 
-            // ② 填写 API Key（保存后自动清空）+ 一键去申请
+            // ② 填写 API Key + 一键去申请
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    if (config.apiKey.isNotBlank()) "② API Key（已保存，如需更换请重新粘贴）" else "② 填写 API Key",
-                    color = if (config.apiKey.isNotBlank()) Color(0xFF86EFAC) else textSecondary,
+                    if (isEditing) "② API Key（留空保持原密钥，粘贴新密钥可替换）" else "② 填写 API Key",
+                    color = if (isEditing) Color(0xFF86EFAC) else textSecondary,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold
                 )
@@ -378,7 +427,7 @@ private fun ModelSettingsTabContent(
                 CompactInputBox(
                     value = keyDraft,
                     onValueChange = { keyDraft = it },
-                    placeholder = if (config.apiKey.isNotBlank()) "留空保持已存密钥，或粘贴新密钥覆盖" else config.provider.keyHint,
+                    placeholder = if (isEditing) "留空保留已存密钥，或粘贴新密钥覆盖" else formProvider.keyHint,
                     isPassword = true,
                     bgPanel = bgPanel,
                     border = border,
@@ -395,7 +444,7 @@ private fun ModelSettingsTabContent(
                         .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
                         .clickable {
                             onOpenSignupGuide(
-                                when (config.provider) {
+                                when (formProvider) {
                                     AiProvider.DOUBAO -> AiSignupTarget.DOUBAO
                                     AiProvider.DEEPSEEK -> AiSignupTarget.DEEPSEEK
                                     AiProvider.QWEN -> AiSignupTarget.QWEN
@@ -412,8 +461,8 @@ private fun ModelSettingsTabContent(
 
             if (showAdvUrl) {
                 CompactInputBox(
-                    value = config.endpointUrl,
-                    onValueChange = { onConfigChange(config.copy(endpointUrl = it)) },
+                    value = formEndpoint,
+                    onValueChange = { formEndpoint = it },
                     placeholder = "接口地址 Base URL（.../v1/chat/completions）",
                     bgPanel = bgPanel,
                     border = border,
@@ -424,14 +473,14 @@ private fun ModelSettingsTabContent(
                 )
             }
 
-            // ③ 两列完整热门模型网格（不再横向裁切）
+            // ③ 两列完整热门模型网格
             Text("③ 选择热门预置模型", color = textSecondary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-            val presets = AiModelPresets.builtInFor(config.provider)
+            val presets = AiModelPresets.builtInFor(formProvider)
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 presets.chunked(2).forEach { rowItems ->
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         rowItems.forEach { preset ->
-                            val selected = config.model.trim() == preset.modelId
+                            val selected = formModel.trim() == preset.modelId
                             Column(
                                 modifier = Modifier
                                     .weight(1f)
@@ -439,15 +488,11 @@ private fun ModelSettingsTabContent(
                                     .background(if (selected) accentSoft else bgPanel)
                                     .border(1.dp, if (selected) accent else border, RoundedCornerShape(10.dp))
                                     .clickable {
-                                        val autoEp = if (config.provider == AiProvider.CUSTOM) {
+                                        val autoEp = if (formProvider == AiProvider.CUSTOM) {
                                             AiModelPresets.recommendedEndpointForCustomModel(preset.modelId)
                                         } else null
-                                        onConfigChange(
-                                            config.copy(
-                                                model = preset.modelId,
-                                                endpointUrl = autoEp ?: config.endpointUrl
-                                            )
-                                        )
+                                        formModel = preset.modelId
+                                        if (autoEp != null) formEndpoint = autoEp
                                     }
                                     .padding(horizontal = 10.dp, vertical = 7.dp)
                             ) {
@@ -497,12 +542,12 @@ private fun ModelSettingsTabContent(
                 }
             }
 
-            // 底部保存并启用 + 测试连接（保存后立刻清空密钥输入框）
+            // 底部：配置名称 + 测试连接 + 添加并启用 / 保存修改
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 CompactInputBox(
                     value = nameDraft,
                     onValueChange = { nameDraft = it },
-                    placeholder = if (editingProfileId != null) "修改配置名称..." else "给配置起名（如：豆包主力）",
+                    placeholder = if (isEditing) "修改配置名称..." else "给新配置起名（如：豆包主力）",
                     bgPanel = bgPanel,
                     border = border,
                     textPrimary = textPrimary,
@@ -517,12 +562,13 @@ private fun ModelSettingsTabContent(
                         .background(accent.copy(alpha = 0.18f))
                         .border(1.dp, accent.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
                         .clickable(enabled = !testBusy) {
-                            val testKey = keyDraft.trim().ifEmpty { config.apiKey.trim() }
-                            val ep = config.endpointUrl.trim().ifBlank { config.provider.defaultEndpoint }
-                            val modelName = config.model.trim()
+                            val testKey = keyDraft.trim().ifEmpty { editingProfile?.apiKey?.trim().orEmpty() }
+                            val ep = formEndpoint.trim().ifBlank { formProvider.defaultEndpoint }
+                            val modelName = formModel.trim()
                             if (testKey.isEmpty()) {
                                 testResultOk = false
                                 testResultText = "● 请先粘贴 API Key 再测试连接"
+                                CockpitBannerBus.show("请先粘贴 API Key 再测试连接", CockpitBannerTone.INFO)
                                 return@clickable
                             }
                             testBusy = true
@@ -544,22 +590,41 @@ private fun ModelSettingsTabContent(
                     modifier = Modifier
                         .height(36.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFF16A34A))
+                        .background(if (isEditing) Color(0xFF2563EB) else Color(0xFF16A34A))
                         .clickable {
-                            val finalKey = keyDraft.trim().ifEmpty { config.apiKey }
-                            val updatedCfg = config.copy(apiKey = finalKey)
-                            onConfigChange(updatedCfg)
-                            val label = nameDraft.trim().ifEmpty { "${config.provider.label}·${config.model.take(12)}" }
-                            onSaveProfile(label, updatedCfg)
-                            editingProfileId = null
-                            keyDraft = ""
-                            nameDraft = ""
-                            savedToast = true
+                            val editing = editingProfile
+                            val finalKey = keyDraft.trim().ifEmpty { editing?.apiKey?.trim().orEmpty() }
+                            if (finalKey.isEmpty()) {
+                                CockpitBannerBus.show("请先填写 API Key 再保存", CockpitBannerTone.INFO)
+                                return@clickable
+                            }
+                            val builtCfg = config.copy(
+                                providerId = formProvider.id,
+                                apiKey = finalKey,
+                                endpointUrl = formEndpoint.trim().ifBlank { formProvider.defaultEndpoint },
+                                model = formModel.trim().ifBlank { formProvider.defaultModel }
+                            )
+                            val label = nameDraft.trim().ifEmpty { "${formProvider.label}·${builtCfg.model.take(12)}" }
+                            if (editing != null) {
+                                onUpdateProfile(editing.id, label, builtCfg)
+                                CockpitBannerBus.show("已保存修改：$label（表单已还原为新增态）")
+                            } else {
+                                onSaveProfile(label, builtCfg)
+                                CockpitBannerBus.show("已添加并启用配置：$label")
+                            }
+                            resetToCleanCreate()
                         }
                         .padding(horizontal = 14.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(if (editingProfileId != null) "更新并启用" else "保存并启用", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false)
+                    Text(
+                        if (isEditing) "保存修改" else "添加并启用",
+                        color = Color.White,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
             }
         }

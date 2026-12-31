@@ -1,9 +1,17 @@
 package com.xingyuel.cockpit.automation
 
 import android.content.Context
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -15,7 +23,8 @@ data class SteeringAngle360Config(
 )
 
 /**
- * V15.92 方向盘转角自学习自动弹 360 AVM 控制器：
+ * V16.3 方向盘转角自学习自动弹 360 AVM 控制器（全异步防 ANR 重构）：
+ * - 角度读取、接口探测、轮询与 AVM 启停全部移出主线程，放入后台 IO 协程并加超时保护
  * - 用户可点击「开始抓取」→ 转动方向盘到理想角度 → 「保存当前角度」
  * - 达到触发角（且车速 ≤ 上限）防抖 400ms 后自动打开 360
  * - 回正至「触发角 - 防抖余量」以下并稳定 600ms 后自动关闭 360
@@ -24,6 +33,12 @@ object SteeringAngle360Controller {
     private const val PREFS = "xyl_steer_360_prefs"
     private const val OPEN_DEBOUNCE_MS = 400L
     private const val CLOSE_DEBOUNCE_MS = 600L
+    private const val PROBE_TIMEOUT_MS = 450L
+    private const val ACTION_TIMEOUT_MS = 1800L
+
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var learningPollJob: Job? = null
+    private var avmActionJob: Job? = null
 
     private val _config = MutableStateFlow(SteeringAngle360Config())
     val config: StateFlow<SteeringAngle360Config> = _config.asStateFlow()
@@ -42,7 +57,7 @@ object SteeringAngle360Controller {
     fun ensureLoaded(context: Context) {
         if (loaded) return
         loaded = true
-        val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val sp = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         _config.value = SteeringAngle360Config(
             enabled = sp.getBoolean("enabled", false),
             triggerAngleDeg = sp.getInt("trigger_deg", 90).coerceIn(20, 480),
@@ -60,7 +75,7 @@ object SteeringAngle360Controller {
             maxSpeedKmh = raw.maxSpeedKmh.coerceIn(5, 60)
         )
         _config.value = next
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putBoolean("enabled", next.enabled)
             .putInt("trigger_deg", next.triggerAngleDeg)
             .putInt("hysteresis_deg", next.hysteresisDeg)
@@ -68,19 +83,34 @@ object SteeringAngle360Controller {
             .apply()
     }
 
-    fun startLearning() {
+    fun startLearning(context: Context? = null) {
         _learning.value = true
+        learningPollJob?.cancel()
+        val appCtx = context?.applicationContext ?: return
+        learningPollJob = ioScope.launch {
+            while (isActive && _learning.value) {
+                val probed = withTimeoutOrNull(PROBE_TIMEOUT_MS) {
+                    probeSteeringAngleSafely(appCtx)
+                }
+                if (probed != null) {
+                    _currentAbsAngle.value = abs(probed).roundToInt().coerceIn(0, 720)
+                }
+                delay(180L)
+            }
+        }
     }
 
     fun saveLearnedAngle(context: Context): Int {
         val captured = _currentAbsAngle.value.coerceIn(20, 480)
         update(context) { it.copy(triggerAngleDeg = captured) }
-        _learning.value = false
+        cancelLearning()
         return captured
     }
 
     fun cancelLearning() {
         _learning.value = false
+        learningPollJob?.cancel()
+        learningPollJob = null
     }
 
     fun onTelemetry(context: Context, steeringAngleRaw: Float?, speedKmh: Int) {
@@ -98,6 +128,7 @@ object SteeringAngle360Controller {
         val now = System.currentTimeMillis()
         val lowSpeedOk = speedKmh <= cfg.maxSpeedKmh
         val closeThreshold = (cfg.triggerAngleDeg - cfg.hysteresisDeg).coerceAtLeast(5)
+        val appCtx = context.applicationContext
 
         if (!openedByUs && lowSpeedOk && deg >= cfg.triggerAngleDeg) {
             belowSinceMs = 0L
@@ -105,7 +136,12 @@ object SteeringAngle360Controller {
             else if (now - aboveSinceMs >= OPEN_DEBOUNCE_MS) {
                 openedByUs = true
                 aboveSinceMs = 0L
-                AdvancedVhalBridge.launchAvm360(context)
+                avmActionJob?.cancel()
+                avmActionJob = ioScope.launch {
+                    withTimeoutOrNull(ACTION_TIMEOUT_MS) {
+                        runCatching { AdvancedVhalBridge.launchAvm360(appCtx) }
+                    }
+                }
             }
         } else if (openedByUs && deg <= closeThreshold) {
             aboveSinceMs = 0L
@@ -113,11 +149,26 @@ object SteeringAngle360Controller {
             else if (now - belowSinceMs >= CLOSE_DEBOUNCE_MS) {
                 openedByUs = false
                 belowSinceMs = 0L
-                AdvancedVhalBridge.setAvm360(context, false)
+                avmActionJob?.cancel()
+                avmActionJob = ioScope.launch {
+                    withTimeoutOrNull(ACTION_TIMEOUT_MS) {
+                        runCatching { AdvancedVhalBridge.setAvm360(appCtx, false) }
+                    }
+                }
             }
         } else {
             aboveSinceMs = 0L
             belowSinceMs = 0L
         }
+    }
+
+    private fun probeSteeringAngleSafely(context: Context): Float? {
+        return runCatching {
+            val glyCls = Class.forName("com.geely.os.car.GlyCar")
+            val glyObj = glyCls.getMethod("create", Context::class.java).invoke(null, context) ?: return@runCatching null
+            val m = glyObj.javaClass.getMethod("getFloatProperty", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
+            val v = (m.invoke(glyObj, 289409033, 0) as? Float) // STEERING_WHEEL_ANGLE
+            if (v != null && v.isFinite() && abs(v) <= 900f) v else null
+        }.getOrNull()
     }
 }

@@ -75,10 +75,18 @@ data class CockpitBannerMessage(
 )
 
 object CockpitBannerBus {
-    private const val MAX_VISIBLE = 3
     private val _items = MutableStateFlow<List<CockpitBannerMessage>>(emptyList())
     val items: StateFlow<List<CockpitBannerMessage>> = _items.asStateFlow()
+
+    private val _interactionHeld = MutableStateFlow(false)
+    val interactionHeld: StateFlow<Boolean> = _interactionHeld.asStateFlow()
+    private var holdCounter = 0
     private var seq = 0L
+
+    fun setInteractionHold(holding: Boolean) {
+        holdCounter = if (holding) (holdCounter + 1) else (holdCounter - 1).coerceAtLeast(0)
+        _interactionHeld.value = holdCounter > 0
+    }
 
     fun show(rawText: String, tone: CockpitBannerTone? = null) {
         val clean = rawText.trim()
@@ -89,15 +97,13 @@ object CockpitBannerBus {
             clean.contains("取消") || clean.contains("请确认") || clean.contains("未连接") || clean.contains("需在") ||
                 clean.contains("已暂停") || clean.contains("未内置") || clean.contains("未配置") || clean.contains("未启用") ||
                 clean.contains("未授予") || clean.contains("缺少") || clean.contains("待填") || clean.contains("请先") ||
-                clean.contains("请点") ->
+                clean.contains("请点") || clean.contains("白名单") ->
                 CockpitBannerTone.INFO
             else -> CockpitBannerTone.SUCCESS
         }
         seq += 1L
-        val deduped = _items.value.filterNot { it.text == clean }
-        val next = listOf(CockpitBannerMessage(id = seq, text = clean, tone = inferred)) +
-            deduped.take(MAX_VISIBLE - 1)
-        _items.value = next
+        // V16.3 禁止提示叠罗汉：单槽位平滑覆盖，同一时间只显示 1 条
+        _items.value = listOf(CockpitBannerMessage(id = seq, text = clean, tone = inferred))
     }
 
     fun dismiss(id: Long? = null) {

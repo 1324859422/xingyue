@@ -314,15 +314,30 @@ object AutoUpdater {
 
     suspend fun installViaAdb(adbClient: LocalAdbClient, apkFile: File): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         val path = apkFile.absolutePath
-        val cpRes = adbClient.execShell("cp '$path' /data/local/tmp/binz_upd.apk && echo CP_OK")
-        if (!cpRes.ok || !cpRes.output.contains("CP_OK")) {
-            return@withContext (false to cpRes.output.ifBlank { "复制安装包到临时目录失败" })
-        }
-        // 使用独立后台子进程执行覆盖安装并在安装完成后自动拉起主界面，避免覆盖瞬间进程被杀导致 am start 中断
-        val installCmd = "nohup sh -c 'pm install -r -d /data/local/tmp/binz_upd.apk && rm -f /data/local/tmp/binz_upd.apk && sleep 1 && am start -n com.xingyuel.cockpit/.MainActivity' >/dev/null 2>&1 & echo LAUNCHED"
+        val tmpApk = "/data/local/tmp/binz_upd.apk"
+        val cpRes = adbClient.execShell("cp '$path' $tmpApk && echo CP_OK")
+        val targetApk = if (cpRes.ok && cpRes.output.contains("CP_OK")) tmpApk else path
+        // V16.3 链式自动拉起新进程：pm install -r <apk路径> && sleep 1 && am start -n com.xingyuel.cockpit/.MainActivity
+        val installCmd = "nohup sh -c 'pm install -r $targetApk && sleep 1 && am start -n com.xingyuel.cockpit/.MainActivity' >/dev/null 2>&1 & echo LAUNCHED"
         val res = adbClient.execShell(installCmd)
         val ok = res.ok && (res.output.contains("LAUNCHED") || res.output.contains("Success", ignoreCase = true))
-        ok to if (ok) "已启动静默覆盖安装，完成后将自动重新打开助手" else res.output.ifBlank { "ADB 未返回结果" }
+        ok to if (ok) "安装成功，即将自动重启…" else res.output.ifBlank { "ADB 未返回结果" }
+    }
+
+    suspend fun relaunchAppNow(context: Context, adbClient: LocalAdbClient? = null, adbConnected: Boolean = false) = withContext(Dispatchers.IO) {
+        if (adbConnected && adbClient != null) {
+            runCatching {
+                adbClient.execShell("am start -n com.xingyuel.cockpit/.MainActivity")
+            }
+        }
+        runCatching {
+            val launchIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)?.apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            }
+            if (launchIntent != null) {
+                context.startActivity(launchIntent)
+            }
+        }
     }
 
     fun installViaSystemUi(context: Context, apkFile: File): Pair<Boolean, String> {

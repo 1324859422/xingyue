@@ -75,12 +75,15 @@ fun CarPhoneLinkOverlay(
     var showRolePickerModal by remember { mutableStateOf(false) }
 
     val btPermLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) {
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { result ->
+        val anyGranted = result.values.any { it }
+        if (anyGranted && CarPhoneLinkManager.hasBluetoothConnectPermission(context)) {
             CarPhoneLinkManager.onBluetoothPermissionGranted(context)
+            CockpitBannerBus.show("蓝牙与附近设备权限已授予")
         } else {
             CarPhoneLinkManager.refreshDevices(context)
+            CockpitBannerBus.show("未授予蓝牙/附近设备权限，请在系统设置中允许", CockpitBannerTone.INFO)
         }
     }
 
@@ -475,7 +478,18 @@ fun CarPhoneLinkOverlay(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(50))
                                         .background(accent)
-                                        .clickable { btPermLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT) }
+                                        .clickable {
+                                            runCatching {
+                                                val missing = CarPhoneLinkManager.missingLinkPermissions(context)
+                                                if (missing.isNotEmpty()) {
+                                                    btPermLauncher.launch(missing)
+                                                } else {
+                                                    CarPhoneLinkManager.onBluetoothPermissionGranted(context)
+                                                }
+                                            }.onFailure {
+                                                CockpitBannerBus.show("无法拉起权限弹窗，请在系统设置中授予蓝牙权限", CockpitBannerTone.ERROR)
+                                            }
+                                        }
                                         .padding(horizontal = 12.dp, vertical = 5.dp)
                                 ) {
                                     Text("授予蓝牙权限", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
@@ -519,8 +533,19 @@ fun CarPhoneLinkOverlay(
                                         .background(if (st.btConnected) danger.copy(alpha = 0.16f) else accent)
                                         .border(1.dp, if (st.btConnected) danger.copy(alpha = 0.6f) else accent, RoundedCornerShape(10.dp))
                                         .clickable {
-                                            if (st.btConnected) CarPhoneLinkManager.disconnectBluetooth()
-                                            else CarPhoneLinkManager.connectBluetooth()
+                                            runCatching {
+                                                val missing = CarPhoneLinkManager.missingLinkPermissions(context)
+                                                if (!st.btConnected && !CarPhoneLinkManager.hasBluetoothConnectPermission(context) && missing.isNotEmpty()) {
+                                                    btPermLauncher.launch(missing)
+                                                    CockpitBannerBus.show("请先授予蓝牙连接权限后再连接", CockpitBannerTone.INFO)
+                                                } else if (st.btConnected) {
+                                                    CarPhoneLinkManager.disconnectBluetooth()
+                                                } else {
+                                                    CarPhoneLinkManager.connectBluetooth()
+                                                }
+                                            }.onFailure { e ->
+                                                CockpitBannerBus.show("蓝牙操作异常：${e.message ?: "请检查权限"}", CockpitBannerTone.ERROR)
+                                            }
                                         }
                                         .padding(horizontal = 14.dp, vertical = 6.dp)
                                 ) {
