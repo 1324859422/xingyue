@@ -511,60 +511,68 @@ fun DualSeatModelingSection(
             }
         }
 
-        // 副驾右侧：迎宾开关 + 迎宾1 + 迎宾2 + ⚙ 设置（弹出二级录制窗口）
+        // 副驾右侧：迎宾1/迎宾2 组合胶囊（迎宾开启时外圈发绿提醒） + ⚙ 设置（弹出二级录制窗口）
         val passHeaderRight: @Composable () -> Unit = {
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(
+            Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                val groupBg = if (welcomeEnabled) Color(0xFF16A34A).copy(alpha = 0.18f) else capsuleSurface
+                val groupBorder = if (welcomeEnabled) Color(0xFF22C55E) else capsuleBorderCol
+                Row(
                     modifier = Modifier
-                        .height(24.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(if (welcomeEnabled) Color(0xFF16A34A) else capsuleSurface)
-                        .border(1.dp, if (welcomeEnabled) Color(0xFF16A34A) else capsuleBorderCol, RoundedCornerShape(999.dp))
-                        .clickable { SeatMotorController.setWelcomeEnabled(context, !welcomeEnabled) }
-                        .padding(horizontal = 8.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        if (welcomeEnabled) "迎宾开" else "迎宾关",
-                        color = if (welcomeEnabled) Color.White else capsuleTextCol,
-                        fontSize = 9.5.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
-                passSlots.forEach { slot ->
-                    val selected = selectedPassSlot == slot.index
-                    Box(
-                        modifier = Modifier
-                            .height(24.dp)
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(if (selected) accent else capsuleSurface)
-                            .border(
-                                1.dp,
-                                if (selected) accent else if (slot.saved) accent.copy(alpha = 0.55f) else capsuleBorderCol,
-                                RoundedCornerShape(999.dp)
-                            )
-                            .clickable {
-                                SeatMotorController.selectSlot(context, slot.index)
-                                SeatMotorController.recallPassengerSlot(context, slot.index)
-                            }
-                            .padding(horizontal = 8.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            if (slot.saved && !selected) "${slot.label}·" else slot.label,
-                            color = if (selected) Color.White else capsuleTextCol,
-                            fontSize = 9.5.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            maxLines = 1,
-                            softWrap = false
+                        .height(26.dp)
+                        .then(
+                            if (welcomeEnabled) {
+                                Modifier.shadow(
+                                    elevation = 6.dp,
+                                    shape = RoundedCornerShape(999.dp),
+                                    ambientColor = Color(0xFF22C55E),
+                                    spotColor = Color(0xFF22C55E)
+                                )
+                            } else Modifier
                         )
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(groupBg)
+                        .border(if (welcomeEnabled) 1.5.dp else 1.dp, groupBorder, RoundedCornerShape(999.dp))
+                        .padding(2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (welcomeEnabled) {
+                        Box(
+                            modifier = Modifier
+                                .padding(start = 5.dp, end = 2.dp)
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF22C55E))
+                        )
+                    }
+                    passSlots.forEach { slot ->
+                        val selected = selectedPassSlot == slot.index
+                        Box(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(if (selected) accent else Color.Transparent)
+                                .clickable {
+                                    SeatMotorController.selectSlot(context, slot.index)
+                                    SeatMotorController.recallPassengerSlot(context, slot.index)
+                                }
+                                .padding(horizontal = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                if (slot.saved && !selected) "${slot.label}·" else slot.label,
+                                color = if (selected) Color.White else capsuleTextCol,
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
                     }
                 }
                 Box(
                     modifier = Modifier
-                        .height(24.dp)
+                        .height(26.dp)
                         .clip(RoundedCornerShape(999.dp))
                         .background(if (isRecording) accent.copy(alpha = 0.22f) else capsuleSurface)
                         .border(1.dp, if (isRecording) accent else capsuleBorderCol, RoundedCornerShape(999.dp))
@@ -816,6 +824,10 @@ private fun PassengerWelcomeRecorderDialog(
     val capsuleSurface = if (isLightMode) Color(0xFFE6ECF5) else bgPanel.copy(alpha = 0.92f)
     val capsuleBorderCol = if (isLightMode) Color(0xFF94A3B8) else border.copy(alpha = 0.65f)
     val capsuleTextCol = if (isLightMode) Color(0xFF0F172A) else textPrimary
+    var showSaveSlotPicker by remember { mutableStateOf(false) }
+    LaunchedEffect(isRecording) {
+        if (!isRecording) showSaveSlotPicker = false
+    }
 
     val liveSummary = remember(isRecording, recSlideMs, recReclineMs, recHeightMs, currentSlot) {
         if (isRecording) {
@@ -911,13 +923,13 @@ private fun PassengerWelcomeRecorderDialog(
                     }
                 }
 
-                // 槽位切换栏：迎宾1 / 迎宾2
+                // 槽位预览切换栏：迎宾1 / 迎宾2（录制时无需提前选，保存时弹窗选择）
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     slots.forEach { slot ->
-                        val selected = selectedSlotIdx == slot.index
+                        val selected = !isRecording && selectedSlotIdx == slot.index
                         val subtitle = if (slot.index == 0) "开副驾门自动执行" else "手动一键切换位置"
                         Row(
                             modifier = Modifier
@@ -925,7 +937,7 @@ private fun PassengerWelcomeRecorderDialog(
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(if (selected) accent.copy(alpha = 0.18f) else bgCard)
                                 .border(1.2.dp, if (selected) accent else border, RoundedCornerShape(14.dp))
-                                .clickable { SeatMotorController.selectSlot(context, slot.index) }
+                                .clickable(enabled = !isRecording) { SeatMotorController.selectSlot(context, slot.index) }
                                 .padding(horizontal = 12.dp, vertical = 8.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
@@ -961,7 +973,7 @@ private fun PassengerWelcomeRecorderDialog(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                if (isRecording) "● 正在录制 $slotName" else "$slotName 画面预览",
+                                if (isRecording) "● 正在录制副驾位置" else "$slotName 画面预览",
                                 color = if (isRecording) Color(0xFFEF4444) else textPrimary,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.ExtraBold
@@ -1021,7 +1033,7 @@ private fun PassengerWelcomeRecorderDialog(
                             .padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text("步骤：先基准归零自检 → 点开始录制 → 按住下方微调 → 保存", color = textSecondary, fontSize = 10.5.sp)
+                        Text("步骤：先基准归零自检 → 点开始录制 → 按住下方微调 → 保存选迎宾1或2", color = textSecondary, fontSize = 10.5.sp)
 
                         // 第一行：基准归零 + 开始/保存录制
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1048,19 +1060,19 @@ private fun PassengerWelcomeRecorderDialog(
                                         .clickable { SeatMotorController.startRecording() },
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Text("② 开始录制 $slotName", color = accent, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+                                    Text("② 开始录制", color = accent, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
                                 }
                             } else {
                                 Box(
                                     modifier = Modifier
-                                        .weight(1f)
+                                        .weight(1.1f)
                                         .height(36.dp)
                                         .clip(RoundedCornerShape(12.dp))
                                         .background(Color(0xFF16A34A))
-                                        .clickable { SeatMotorController.saveRecordingToSlot(context, selectedSlotIdx) },
+                                        .clickable { showSaveSlotPicker = true },
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Text("保存 $slotName", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+                                    Text("完成录制并保存", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
                                 }
                                 Box(
                                     modifier = Modifier
@@ -1217,6 +1229,109 @@ private fun PassengerWelcomeRecorderDialog(
                     ) {
                         previewPane(Modifier.weight(0.95f).fillMaxHeight())
                         controlPane(Modifier.weight(1.15f).fillMaxHeight())
+                    }
+                }
+            }
+
+            if (showSaveSlotPicker && isRecording) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.55f))
+                        .clickable { showSaveSlotPicker = false },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth(0.92f)
+                            .widthIn(max = 420.dp)
+                            .clip(RoundedCornerShape(22.dp))
+                            .background(if (isLightMode) Color(0xFFF8FAFC) else Color(0xFF0F1D32))
+                            .border(1.4.dp, accent.copy(alpha = 0.7f), RoundedCornerShape(22.dp))
+                            .clickable(enabled = false) {}
+                            .padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            "选择保存位置",
+                            color = textPrimary,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        Text(
+                            "本次录制：${SeatMotorController.formatRecordingSummary()}",
+                            color = accent,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            slots.forEach { slot ->
+                                val subtitle = if (slot.index == 0) "开副驾门自动执行" else "手动一键切换位置"
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(bgCard)
+                                        .border(1.2.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                                        .clickable {
+                                            SeatMotorController.saveRecordingToSlot(context, slot.index)
+                                            SeatMotorController.selectSlot(context, slot.index)
+                                            showSaveSlotPicker = false
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            "保存到 ${slot.label}",
+                                            color = textPrimary,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
+                                        Text(subtitle, color = textSecondary, fontSize = 10.5.sp)
+                                    }
+                                    Text(
+                                        if (slot.saved) "覆盖原记录" else "未录制",
+                                        color = if (slot.saved) Color(0xFFF59E0B) else Color(0xFF22C55E),
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(36.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(capsuleSurface)
+                                    .border(1.dp, capsuleBorderCol, RoundedCornerShape(12.dp))
+                                    .clickable { showSaveSlotPicker = false },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("继续微调", color = capsuleTextCol, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(36.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color(0xFFE11D48).copy(alpha = 0.16f))
+                                    .border(1.dp, Color(0xFFE11D48).copy(alpha = 0.65f), RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        showSaveSlotPicker = false
+                                        SeatMotorController.cancelRecording()
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("放弃录制", color = Color(0xFFE11D48), fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
                     }
                 }
             }

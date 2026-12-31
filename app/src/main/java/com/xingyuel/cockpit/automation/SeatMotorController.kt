@@ -333,7 +333,7 @@ object SeatMotorController {
         val name = if (idx == 0) "迎宾1" else "迎宾2"
         if (!slot.saved) {
             if (!fromAutoWelcome) {
-                CockpitBannerBus.show("副驾${name}尚未录制，请点右上角「⚙ 录制」进行设置")
+                CockpitBannerBus.show("副驾${name}尚未录制，请点右上角「⚙ 设置」进行录制")
             }
             return
         }

@@ -34,6 +34,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.xingyuel.cockpit.sound.CustomSoundManager
 import com.xingyuel.cockpit.sound.SoundAudioChannel
 import com.xingyuel.cockpit.sound.SoundEvent
@@ -104,11 +106,11 @@ fun SoundCenterScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(22.dp))
+                    .clip(RoundedCornerShape(20.dp))
                     .background(bgPanel)
-                    .border(1.2.dp, if (masterOn) accent.copy(alpha = 0.55f) else border, RoundedCornerShape(22.dp))
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(11.dp)
+                    .border(1.2.dp, if (masterOn) accent.copy(alpha = 0.55f) else border, RoundedCornerShape(20.dp))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -116,14 +118,17 @@ fun SoundCenterScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f, fill = false),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
                             text = "车辆状态语音播报中心",
                             color = textPrimary,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Black
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Black,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Box(
                             modifier = Modifier
@@ -137,13 +142,15 @@ fun SoundCenterScreen(
                                     if (ttsReady) Color(0xFF22C55E).copy(alpha = 0.65f) else accent.copy(alpha = 0.55f),
                                     RoundedCornerShape(999.dp)
                                 )
-                                .padding(horizontal = 10.dp, vertical = 3.dp)
+                                .padding(horizontal = 9.dp, vertical = 3.dp)
                         ) {
                             Text(
                                 text = "● $ttsStatus",
                                 color = if (ttsReady) Color(0xFF22C55E) else accent,
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.Bold
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
@@ -159,15 +166,17 @@ fun SoundCenterScreen(
                                 RoundedCornerShape(999.dp)
                             )
                             .bubbleClickable { onToggleMaster() }
-                            .padding(horizontal = 12.dp, vertical = 5.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
                             text = if (masterOn) "播报总开关 · 已开启" else "播报总开关 · 已关闭",
                             color = if (masterOn) Color(0xFF22C55E) else textSecondary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.ExtraBold
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            softWrap = false
                         )
                         HighContrastPillSwitch(checked = masterOn, onToggle = onToggleMaster)
                     }
@@ -501,7 +510,7 @@ fun SoundCenterScreen(
                                         .bubbleClickable { soundManager.play(ev, forcePreview = true) },
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Text("▶ 试听", color = textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                    Text("▶ 试听", color = textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                                 }
                                 Box(
                                     modifier = Modifier
@@ -513,7 +522,7 @@ fun SoundCenterScreen(
                                         .bubbleClickable { editingEvent = ev },
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Text(if (isDueEv) "设置天数/语音" else "自定义", color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    Text(if (isDueEv) "设置天数/语音" else "自定义", color = accent, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                                 }
                             }
                         }
@@ -612,242 +621,263 @@ private fun SoundEventEditorOverlay(
     val hasRaw = soundManager.hasBuiltinRaw(event)
     val customFile = soundManager.findCustomFile(event)
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.68f))
-            .noRippleClickable { onDismiss() },
-        contentAlignment = Alignment.Center
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        Column(
+        Box(
             modifier = Modifier
-                .fillMaxWidth(if (LocalCompactLayout.current) 0.94f else 0.68f)
-                .widthIn(max = 640.dp)
-                .clip(RoundedCornerShape(24.dp))
-                .background(Brush.verticalGradient(listOf(bgPanel, bgCard)))
-                .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(24.dp))
-                .noRippleClickable {}
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 18.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.68f))
+                .noRippleClickable { onDismiss() }
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            contentAlignment = Alignment.Center
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth(if (LocalCompactLayout.current) 0.96f else 0.72f)
+                    .widthIn(max = 640.dp)
+                    .heightIn(max = 560.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(Brush.verticalGradient(listOf(bgPanel, bgCard)))
+                    .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(24.dp))
+                    .noRippleClickable {}
+                    .padding(horizontal = 18.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = "自定义播报 · ${event.label}",
-                        color = textPrimary,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.Black
-                    )
-                    Text(
-                        text = "自由切换内置语音、车机文字播报(TTS)或上传的 MP3 音频",
-                        color = textSecondary,
-                        fontSize = 11.5.sp
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(bgCard)
-                        .border(1.dp, border, RoundedCornerShape(999.dp))
-                        .bubbleClickable { onDismiss() }
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("取消", color = textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                val modes = buildList {
-                    if (hasRaw) add(SoundSourceMode.BUILTIN to "内置高清语音")
-                    add(SoundSourceMode.TTS to "车机文字播报 (TTS)")
-                    add(SoundSourceMode.CUSTOM_FILE to if (customFile != null) "音频: ${customFile.name}" else "自定义 MP3 音频")
-                }
-                modes.forEach { (m, title) ->
-                    val sel = mode == m
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(38.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (sel) accent else bgCard)
-                            .border(1.dp, if (sel) accent else border, RoundedCornerShape(12.dp))
-                            .bubbleClickable { mode = m },
-                        contentAlignment = Alignment.Center
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         Text(
-                            text = title,
-                            color = if (sel) Color.White else textPrimary,
-                            fontSize = 11.5.sp,
-                            fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                            text = "自定义播报 · ${event.label}",
+                            color = textPrimary,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Black,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "自由切换内置语音、车机文字播报(TTS)或上传的 MP3 音频",
+                            color = textSecondary,
+                            fontSize = 11.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(bgCard)
+                            .border(1.dp, border, RoundedCornerShape(999.dp))
+                            .bubbleClickable { onDismiss() }
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Text("取消", color = textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                    }
                 }
-            }
 
-            OutlinedTextField(
-                value = textInput,
-                onValueChange = { textInput = it },
-                label = { Text("自定义播报文案（车机文字播报时朗读）", fontSize = 12.sp) },
-                singleLine = true,
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedTextColor = textPrimary,
-                    unfocusedTextColor = textPrimary,
-                    focusedBorderColor = accent,
-                    unfocusedBorderColor = border,
-                    focusedLabelColor = accent,
-                    unfocusedLabelColor = textSecondary
-                ),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            if (isDueEvent) {
                 Column(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(bgCard)
-                        .border(1.dp, border, RoundedCornerShape(14.dp))
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text("3 次提前提醒节点（到期当天必报）", color = textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        val slots = listOf(
-                            Triple("第1次", lead0) { v: Int -> lead0 = v },
-                            Triple("第2次", lead1) { v: Int -> lead1 = v },
-                            Triple("第3次", lead2) { v: Int -> lead2 = v }
-                        )
-                        slots.forEach { (lbl, valDays, setter) ->
-                            Column(
+                        val modes = buildList {
+                            if (hasRaw) add(SoundSourceMode.BUILTIN to "内置高清语音")
+                            add(SoundSourceMode.TTS to "车机文字播报 (TTS)")
+                            add(SoundSourceMode.CUSTOM_FILE to if (customFile != null) "音频: ${customFile.name}" else "自定义 MP3 音频")
+                        }
+                        modes.forEach { (m, title) ->
+                            val sel = mode == m
+                            Box(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(bgPanel)
-                                    .border(1.dp, border, RoundedCornerShape(10.dp))
-                                    .padding(vertical = 6.dp, horizontal = 4.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    .height(36.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (sel) accent else bgCard)
+                                    .border(1.dp, if (sel) accent else border, RoundedCornerShape(12.dp))
+                                    .bubbleClickable { mode = m },
+                                contentAlignment = Alignment.Center
                             ) {
-                                Text(lbl, color = textSecondary, fontSize = 10.sp)
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
+                                Text(
+                                    text = title,
+                                    color = if (sel) Color.White else textPrimary,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = textInput,
+                        onValueChange = { textInput = it },
+                        label = { Text("自定义播报文案（车机文字播报时朗读）", fontSize = 12.sp) },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = textPrimary,
+                            unfocusedTextColor = textPrimary,
+                            focusedBorderColor = accent,
+                            unfocusedBorderColor = border,
+                            focusedLabelColor = accent,
+                            unfocusedLabelColor = textSecondary
+                        ),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    if (isDueEvent) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(bgCard)
+                                .border(1.dp, border, RoundedCornerShape(14.dp))
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            Text("3 次提前提醒节点（到期当天必报）", color = textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                val slots = listOf(
+                                    Triple("第1次", lead0) { v: Int -> lead0 = v },
+                                    Triple("第2次", lead1) { v: Int -> lead1 = v },
+                                    Triple("第3次", lead2) { v: Int -> lead2 = v }
+                                )
+                                slots.forEach { (lbl, valDays, setter) ->
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(bgPanel)
+                                            .border(1.dp, border, RoundedCornerShape(10.dp))
+                                            .padding(vertical = 6.dp, horizontal = 4.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(lbl, color = textSecondary, fontSize = 10.sp)
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier.size(22.dp).clip(CircleShape).background(bgCard).bubbleClickable {
+                                                    setter((valDays - 1).coerceAtLeast(1))
+                                                },
+                                                contentAlignment = Alignment.Center
+                                            ) { Text("−", color = textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                                            Text("${valDays}天", color = accent, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                                            Box(
+                                                modifier = Modifier.size(22.dp).clip(CircleShape).background(bgCard).bubbleClickable {
+                                                    setter((valDays + 1).coerceAtMost(90))
+                                                },
+                                                contentAlignment = Alignment.Center
+                                            ) { Text("+", color = textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                                        }
+                                    }
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("单日最多", color = textSecondary, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
+                                (1..5).forEach { cap ->
+                                    val sel = maxCap == cap
                                     Box(
-                                        modifier = Modifier.size(22.dp).clip(CircleShape).background(bgCard).bubbleClickable {
-                                            setter((valDays - 1).coerceAtLeast(1))
-                                        },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(9.dp))
+                                            .background(if (sel) accent else bgPanel)
+                                            .border(1.dp, if (sel) accent else border, RoundedCornerShape(9.dp))
+                                            .bubbleClickable { maxCap = cap }
+                                            .padding(vertical = 5.dp),
                                         contentAlignment = Alignment.Center
-                                    ) { Text("−", color = textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
-                                    Text("${valDays}天", color = accent, fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
-                                    Box(
-                                        modifier = Modifier.size(22.dp).clip(CircleShape).background(bgCard).bubbleClickable {
-                                            setter((valDays + 1).coerceAtMost(90))
-                                        },
-                                        contentAlignment = Alignment.Center
-                                    ) { Text("+", color = textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                                    ) {
+                                        Text("${cap}次", color = if (sel) Color.White else textSecondary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                                    }
                                 }
                             }
                         }
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("单日最多", color = textSecondary, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
-                        (1..5).forEach { cap ->
-                            val sel = maxCap == cap
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(9.dp))
-                                    .background(if (sel) accent else bgPanel)
-                                    .border(1.dp, if (sel) accent else border, RoundedCornerShape(9.dp))
-                                    .bubbleClickable { maxCap = cap }
-                                    .padding(vertical = 5.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text("${cap}次", color = if (sel) Color.White else textSecondary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
                 }
-            }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .weight(1.2f)
-                        .height(42.dp)
-                        .clip(RoundedCornerShape(13.dp))
-                        .background(accent)
-                        .bubbleClickable {
-                            soundManager.setSourceMode(event, mode)
-                            soundManager.setCustomText(event, textInput)
-                            if (isDueEvent) {
-                                soundManager.setDueLeadDay(event, 0, lead0)
-                                soundManager.setDueLeadDay(event, 1, lead1)
-                                soundManager.setDueLeadDay(event, 2, lead2)
-                                soundManager.setDueMaxPerDay(event, maxCap)
-                            }
-                            onSaved()
-                        },
-                    contentAlignment = Alignment.Center
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("保存生效", color = Color.White, fontSize = 13.5.sp, fontWeight = FontWeight.Bold)
-                }
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(42.dp)
-                        .clip(RoundedCornerShape(13.dp))
-                        .background(accent.copy(alpha = 0.16f))
-                        .border(1.dp, accent.copy(alpha = 0.6f), RoundedCornerShape(13.dp))
-                        .bubbleClickable {
-                            if (mode == SoundSourceMode.TTS) {
-                                soundManager.speakText(textInput)
-                            } else {
+                    Box(
+                        modifier = Modifier
+                            .weight(1.2f)
+                            .height(40.dp)
+                            .clip(RoundedCornerShape(13.dp))
+                            .background(accent)
+                            .bubbleClickable {
                                 soundManager.setSourceMode(event, mode)
-                                soundManager.play(event, forcePreview = true)
-                            }
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text("▶ 立即试听", color = accent, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                }
-                Box(
-                    modifier = Modifier
-                        .weight(0.9f)
-                        .height(42.dp)
-                        .clip(RoundedCornerShape(13.dp))
-                        .background(bgCard)
-                        .border(1.dp, border, RoundedCornerShape(13.dp))
-                        .bubbleClickable {
-                            textInput = event.defaultText
-                            mode = if (hasRaw) SoundSourceMode.BUILTIN else SoundSourceMode.TTS
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text("恢复默认", color = textSecondary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                                soundManager.setCustomText(event, textInput)
+                                if (isDueEvent) {
+                                    soundManager.setDueLeadDay(event, 0, lead0)
+                                    soundManager.setDueLeadDay(event, 1, lead1)
+                                    soundManager.setDueLeadDay(event, 2, lead2)
+                                    soundManager.setDueMaxPerDay(event, maxCap)
+                                }
+                                onSaved()
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("保存生效", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(40.dp)
+                            .clip(RoundedCornerShape(13.dp))
+                            .background(accent.copy(alpha = 0.16f))
+                            .border(1.dp, accent.copy(alpha = 0.6f), RoundedCornerShape(13.dp))
+                            .bubbleClickable {
+                                if (mode == SoundSourceMode.TTS) {
+                                    soundManager.speakText(textInput)
+                                } else {
+                                    soundManager.setSourceMode(event, mode)
+                                    soundManager.play(event, forcePreview = true)
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("▶ 立即试听", color = accent, fontSize = 12.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(0.9f)
+                            .height(40.dp)
+                            .clip(RoundedCornerShape(13.dp))
+                            .background(bgCard)
+                            .border(1.dp, border, RoundedCornerShape(13.dp))
+                            .bubbleClickable {
+                                textInput = event.defaultText
+                                mode = if (hasRaw) SoundSourceMode.BUILTIN else SoundSourceMode.TTS
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("恢复默认", color = textSecondary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                    }
                 }
             }
         }
