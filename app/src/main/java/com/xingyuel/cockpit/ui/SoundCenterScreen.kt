@@ -717,8 +717,8 @@ private fun SoundEventEditorOverlay(
         ) {
             Column(
                 modifier = Modifier
-                    .widthIn(max = 520.dp)
-                    .fillMaxWidth(if (LocalCompactLayout.current) 0.94f else 0.56f)
+                    .fillMaxWidth(0.94f)
+                    .widthIn(max = 640.dp)
                     .heightIn(max = 560.dp)
                     .clip(RoundedCornerShape(24.dp))
                     .background(Brush.verticalGradient(listOf(bgPanel, bgCard)))
@@ -859,6 +859,7 @@ private fun SoundEventEditorOverlay(
                                         val isCur = customFile?.absolutePath == f.absolutePath
                                         Box(
                                             modifier = Modifier
+                                                .widthIn(max = 220.dp)
                                                 .clip(RoundedCornerShape(10.dp))
                                                 .background(if (isCur) accent.copy(alpha = 0.18f) else bgPanel)
                                                 .border(1.dp, if (isCur) accent else border, RoundedCornerShape(10.dp))
@@ -870,7 +871,8 @@ private fun SoundEventEditorOverlay(
                                                 color = if (isCur) accent else textPrimary,
                                                 fontSize = 10.5.sp,
                                                 fontWeight = if (isCur) FontWeight.Bold else FontWeight.Medium,
-                                                maxLines = 1
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
                                             )
                                         }
                                     }

@@ -125,8 +125,8 @@ fun CarPhoneLinkOverlay(
     ) {
         Column(
             modifier = Modifier
+                .fillMaxWidth(0.94f)
                 .widthIn(max = 980.dp)
-                .fillMaxWidth(if (isCompact) 0.95f else 0.92f)
                 .fillMaxHeight(0.88f)
                 .clip(RoundedCornerShape(22.dp))
                 .background(bgMain)
@@ -984,8 +984,8 @@ fun CarPhoneLinkOverlay(
             ) {
                 Column(
                     modifier = Modifier
+                        .fillMaxWidth(0.94f)
                         .widthIn(max = 380.dp)
-                        .fillMaxWidth(0.82f)
                         .clip(RoundedCornerShape(20.dp))
                         .background(bgMain)
                         .border(1.2.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(20.dp))
@@ -1044,8 +1044,8 @@ fun CarPhoneLinkOverlay(
             ) {
                 Column(
                     modifier = Modifier
+                        .fillMaxWidth(0.94f)
                         .widthIn(max = 420.dp)
-                        .fillMaxWidth(0.86f)
                         .clip(RoundedCornerShape(20.dp))
                         .background(bgMain)
                         .border(1.2.dp, accent.copy(alpha = 0.6f), RoundedCornerShape(20.dp))

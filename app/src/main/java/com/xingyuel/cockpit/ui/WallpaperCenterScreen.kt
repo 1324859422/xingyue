@@ -369,9 +369,9 @@ fun WallpaperCenterScreen(
             ) {
                 Column(
                     modifier = Modifier
+                        .fillMaxWidth(0.94f)
                         .widthIn(max = 820.dp)
-                        .fillMaxWidth(if (isCompact) 0.94f else 0.86f)
-                        .heightIn(max = if (isCompact) 620.dp else 440.dp)
+                        .heightIn(max = if (isCompact) 620.dp else 560.dp)
                         .clip(RoundedCornerShape(22.dp))
                         .background(bgPanel)
                         .border(1.dp, border, RoundedCornerShape(22.dp))
@@ -622,9 +622,9 @@ fun WallpaperCenterScreen(
             ) {
                 Column(
                     modifier = Modifier
+                        .fillMaxWidth(0.94f)
                         .widthIn(max = 680.dp)
-                        .fillMaxWidth(if (isCompact) 0.94f else 0.72f)
-                        .heightIn(max = if (isCompact) 520.dp else 440.dp)
+                        .heightIn(max = if (isCompact) 520.dp else 560.dp)
                         .clip(RoundedCornerShape(22.dp))
                         .background(bgPanel)
                         .border(1.dp, border, RoundedCornerShape(22.dp))

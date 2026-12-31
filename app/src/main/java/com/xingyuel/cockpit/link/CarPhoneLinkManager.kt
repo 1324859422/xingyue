@@ -906,7 +906,12 @@ object CarPhoneLinkManager {
             try {
                 val ss = ServerSocket()
                 ss.reuseAddress = true
-                ss.bind(InetSocketAddress("0.0.0.0", HTTP_PORT))
+                try {
+                    ss.bind(InetSocketAddress("0.0.0.0", HTTP_PORT))
+                } catch (firstErr: Throwable) {
+                    runCatching { Thread.sleep(260L) }
+                    ss.bind(InetSocketAddress("0.0.0.0", HTTP_PORT))
+                }
                 val pool = Executors.newFixedThreadPool(8)
                 httpWorkerPool = pool
                 httpServer = ss

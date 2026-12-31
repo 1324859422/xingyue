@@ -93,8 +93,8 @@ fun AiSettingsModal(
     ) {
         Column(
             modifier = Modifier
+                .fillMaxWidth(0.94f)
                 .widthIn(max = 920.dp)
-                .fillMaxWidth(if (isPortrait) 0.96f else 0.92f)
                 .fillMaxHeight(if (isPortrait) 0.88f else 0.86f)
                 .clip(RoundedCornerShape(22.dp))
                 .background(bgPanel)

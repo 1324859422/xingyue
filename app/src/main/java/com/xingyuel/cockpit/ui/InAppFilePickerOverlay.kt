@@ -236,8 +236,8 @@ fun InAppFilePickerOverlay(
     ) {
         Column(
             modifier = Modifier
+                .fillMaxWidth(0.94f)
                 .widthIn(max = 820.dp)
-                .fillMaxWidth(if (LocalCompactLayout.current) 0.94f else 0.78f)
                 .fillMaxHeight(if (LocalCompactLayout.current) 0.84f else 0.88f)
                 .clip(RoundedCornerShape(22.dp))
                 .background(bgPanel)

@@ -186,7 +186,7 @@ fun MonitorDetailOverlay(
         Column(
             modifier = Modifier
                 .widthIn(max = 780.dp)
-                .fillMaxWidth(if (isCompact) 0.94f else 0.72f)
+                .fillMaxWidth(0.94f)
                 .clip(RoundedCornerShape(28.dp))
                 .noRippleClickable {}
                 .background(palette.bgPanel)

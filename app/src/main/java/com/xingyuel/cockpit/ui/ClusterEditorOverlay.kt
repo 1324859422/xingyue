@@ -346,8 +346,8 @@ fun ClusterEditorOverlay(
         val maxCanvasH = (screenHdp * 0.44f).dp.coerceIn(132.dp, 260.dp)
         Column(
             modifier = Modifier
+                .fillMaxWidth(0.94f)
                 .widthIn(max = 1080.dp)
-                .fillMaxWidth(if (isCompact) 0.97f else 0.93f)
                 .heightIn(max = (screenHdp * 0.94f).dp)
                 .graphicsLayer {
                     scaleX = panelScale

@@ -76,8 +76,8 @@ fun DualLinkTransferModal(
         ) {
             Column(
                 modifier = Modifier
-                    .widthIn(max = 560.dp)
-                    .fillMaxWidth(if (isCompact) 0.94f else 0.56f)
+                    .fillMaxWidth(0.94f)
+                    .widthIn(max = 620.dp)
                     .clip(RoundedCornerShape(24.dp))
                     .background(modalBg)
                     .border(1.4.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(24.dp))
@@ -107,7 +107,8 @@ fun DualLinkTransferModal(
                             fontSize = 15.5.sp,
                             fontWeight = FontWeight.ExtraBold,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
                         Box(
                             modifier = Modifier
@@ -252,14 +253,14 @@ fun DualLinkTransferModal(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text("发送给对方", color = accent, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold)
+                                Text("发送给对方", color = accent, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false, modifier = Modifier.weight(1f, fill = false))
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(50))
                                         .background(accent)
                                         .padding(horizontal = 8.dp, vertical = 2.dp)
                                 ) {
-                                    Text("申请发送", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                    Text("申请发送", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                                 }
                             }
                             Text(
@@ -289,14 +290,14 @@ fun DualLinkTransferModal(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text("向对方索取", color = textPrimary, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold)
+                                Text("向对方索取", color = textPrimary, fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false, modifier = Modifier.weight(1f, fill = false))
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(50))
                                         .background(accent.copy(alpha = 0.16f))
                                         .padding(horizontal = 8.dp, vertical = 2.dp)
                                 ) {
-                                    Text("申请接收", color = accent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                    Text("申请接收", color = accent, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                                 }
                             }
                             Text(

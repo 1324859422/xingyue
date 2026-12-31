@@ -100,8 +100,8 @@ fun AiSignupGuideOverlay(
     ) {
         Column(
             modifier = Modifier
-                .widthIn(max = 420.dp)
                 .fillMaxWidth(0.92f)
+                .widthIn(max = 420.dp)
                 .clip(RoundedCornerShape(22.dp))
                 .background(bgPanel)
                 .border(1.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(22.dp))
