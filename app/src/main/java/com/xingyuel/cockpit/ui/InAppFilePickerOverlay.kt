@@ -514,9 +514,10 @@ fun InAppFilePickerOverlay(
                                         }.getOrNull()
                                     }
                                 }
-                                if (thumb != null) {
+                                val thumbBmp = thumb
+                                if (thumbBmp != null) {
                                     Image(
-                                        bitmap = thumb.asImageBitmap(),
+                                        bitmap = thumbBmp.asImageBitmap(),
                                         contentDescription = f.name,
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier.size(44.dp).clip(RoundedCornerShape(8.dp))

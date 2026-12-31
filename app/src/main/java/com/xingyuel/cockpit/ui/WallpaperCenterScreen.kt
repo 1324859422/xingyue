@@ -473,9 +473,10 @@ fun WallpaperCenterScreen(
                                     }.getOrNull()
                                 }
                             }
-                            if (bmp != null) {
+                            val previewBmp = bmp
+                            if (previewBmp != null) {
                                 Image(
-                                    bitmap = bmp.asImageBitmap(),
+                                    bitmap = previewBmp.asImageBitmap(),
                                     contentDescription = targetFile.name,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize()
@@ -1131,9 +1132,10 @@ fun CustomScreensaverOverlay(
                     runCatching { BitmapFactory.decodeFile(mediaPath) }.getOrNull()
                 }
             }
-            if (bmp != null) {
+            val saverBmp = bmp
+            if (saverBmp != null) {
                 Image(
-                    bitmap = bmp.asImageBitmap(),
+                    bitmap = saverBmp.asImageBitmap(),
                     contentDescription = "屏保",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()

@@ -443,9 +443,10 @@ fun ClusterEditorOverlay(
                     .onSizeChanged { canvasSize = it }
             ) {
                 // 真实主题底图
-                if (skinBgBitmap != null) {
+                val bgBmp = skinBgBitmap
+                if (bgBmp != null) {
                     Image(
-                        bitmap = skinBgBitmap,
+                        bitmap = bgBmp,
                         contentDescription = skin.title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
