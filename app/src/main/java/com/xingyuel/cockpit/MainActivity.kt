@@ -316,6 +316,9 @@ class MainActivity : ComponentActivity() {
         if (prefs.getBoolean("auto_wake_enabled", false)) {
             AutoWakeService.start(this)
         }
+        if (prefs.getBoolean("floating_ball_enabled", false) && Settings.canDrawOverlays(this)) {
+            runCatching { startService(Intent(this, FloatingBallService::class.java)) }
+        }
         // V15.68 若用户开启「启动自动投屏」，启动即强制先归 DIM=0 初始化（即使原本是 0 也发一次），
         // 再使用上次保存的 active_skin_id 与 cast_display_id 重新投射
         if (prefs.getBoolean("auto_cast_on_launch", false)) {
@@ -465,7 +468,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun toggleFloatingBall(enable: Boolean): Boolean {
+        val prefs = getSharedPreferences("xyl_prefs", Context.MODE_PRIVATE)
         if (!enable) {
+            prefs.edit().putBoolean("floating_ball_enabled", false).apply()
             stopService(Intent(this, FloatingBallService::class.java))
             return false
         }
@@ -476,6 +481,7 @@ class MainActivity : ComponentActivity() {
             }
             return false
         }
+        prefs.edit().putBoolean("floating_ball_enabled", true).apply()
         runCatching { startService(Intent(this, FloatingBallService::class.java)) }
         return true
     }
@@ -580,7 +586,7 @@ class MainActivity : ComponentActivity() {
     private fun startClusterCast(displayId: Int, skin: ClusterSkin, snapshot: VehicleSnapshot): Boolean {
         stopClusterCast(userInitiated = false)
         val display = listDisplays().firstOrNull { it.displayId == displayId } ?: return false
-        if (displayId == 1 || displayId == 2) {
+        if (displayId == 2) {
             // V15.54 异步复位并激活 DIM，避免在主线程 sleep 260ms 造成按钮卡顿
             val targetMode = GeelyDimProjection.currentMode
             dimSwitchActive = true
@@ -613,7 +619,7 @@ class MainActivity : ComponentActivity() {
             return false
         }
         clusterPresentation = pres
-        isDimActiveForCrash = dimSwitchActive || (displayId == 1 || displayId == 2)
+        isDimActiveForCrash = dimSwitchActive || (displayId == 2)
         getSharedPreferences("xyl_prefs", Context.MODE_PRIVATE)
             .edit()
             .putBoolean("cluster_dirty_exit", true)
@@ -1760,11 +1766,30 @@ private fun CockpitApp(
         SteeringWheelKeyBridge.onActionTriggered = { action, _ ->
             when (action) {
                 SteeringWheelAction.PLAY_PAUSE -> {
-                    isMusicPlaying = !isMusicPlaying
-                    sendMediaKeySmart(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+                    val uState = com.xingyuel.cockpit.music.UnifiedMusicController.state.value
+                    if (uState.activeSource != com.xingyuel.cockpit.music.SourceType.EXTERNAL && uState.currentTrack != null) {
+                        com.xingyuel.cockpit.music.UnifiedMusicController.togglePlayPause()
+                    } else {
+                        isMusicPlaying = !isMusicPlaying
+                        sendMediaKeySmart(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+                    }
                 }
-                SteeringWheelAction.NEXT_TRACK -> sendMediaKeySmart(KeyEvent.KEYCODE_MEDIA_NEXT)
-                SteeringWheelAction.PREV_TRACK -> sendMediaKeySmart(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+                SteeringWheelAction.NEXT_TRACK -> {
+                    val uState = com.xingyuel.cockpit.music.UnifiedMusicController.state.value
+                    if (uState.activeSource != com.xingyuel.cockpit.music.SourceType.EXTERNAL && uState.currentTrack != null) {
+                        com.xingyuel.cockpit.music.UnifiedMusicController.playNext()
+                    } else {
+                        sendMediaKeySmart(KeyEvent.KEYCODE_MEDIA_NEXT)
+                    }
+                }
+                SteeringWheelAction.PREV_TRACK -> {
+                    val uState = com.xingyuel.cockpit.music.UnifiedMusicController.state.value
+                    if (uState.activeSource != com.xingyuel.cockpit.music.SourceType.EXTERNAL && uState.currentTrack != null) {
+                        com.xingyuel.cockpit.music.UnifiedMusicController.playPrev()
+                    } else {
+                        sendMediaKeySmart(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+                    }
+                }
                 SteeringWheelAction.GO_HOME_NAVI -> autoNaviBridge.sendGoHome()
                 SteeringWheelAction.OPEN_AMAP -> onLaunchApp("com.autonavi.remap")
                 SteeringWheelAction.OPEN_BINZ -> {
@@ -4130,7 +4155,7 @@ private fun CockpitApp(
 
             if (isCompactLayout) {
                 BottomCompactNavBar(
-                    tabs = navTabOrder,
+                    tabs = navTabOrder.filter { it != CockpitTab.ADB },
                     activeTab = activeTab,
                     onSelectTab = { activeTab = it },
                     onCheckUpdate = { triggerCheckUpdate() },
@@ -8934,7 +8959,9 @@ private fun ToolsScreen(
 
     Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -8946,13 +8973,15 @@ private fun ToolsScreen(
                         .background(if (active) ui.accent else ui.bgPanel)
                         .border(1.dp, if (active) ui.accent else ui.border, RoundedCornerShape(50))
                         .bubbleClickable { toolsSubTab = idx }
-                        .padding(horizontal = 16.dp, vertical = 7.dp)
+                        .padding(horizontal = 14.dp, vertical = 7.dp)
                 ) {
                     Text(
                         text = title,
                         color = if (active) Color.White else ui.textPrimary,
                         fontSize = 11.5.sp,
-                        fontWeight = if (active) FontWeight.ExtraBold else FontWeight.SemiBold
+                        fontWeight = if (active) FontWeight.ExtraBold else FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }
@@ -8962,13 +8991,15 @@ private fun ToolsScreen(
                     .background(ui.bgPanel)
                     .border(1.dp, ui.border, RoundedCornerShape(50))
                     .bubbleClickable { onOpenUnifiedProbe() }
-                    .padding(horizontal = 16.dp, vertical = 7.dp)
+                    .padding(horizontal = 14.dp, vertical = 7.dp)
             ) {
                 Text(
                     text = "④ 接口中心",
                     color = ui.textPrimary,
                     fontSize = 11.5.sp,
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
         }

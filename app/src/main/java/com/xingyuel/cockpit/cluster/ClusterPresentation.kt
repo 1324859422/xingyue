@@ -1238,11 +1238,28 @@ class ClusterNativeView(context: Context) : View(context) {
         secondary: Int,
         withSpectrum: Boolean
     ) {
+        val unified = com.xingyuel.cockpit.music.UnifiedMusicController.state.value
+        val useBuiltin = unified.activeSource != com.xingyuel.cockpit.music.SourceType.EXTERNAL && unified.currentTrack != null
         val media = MediaNotificationStore.nowPlaying
         val stageH = bottomY - topY
-        val titleLine = if (media.artist.isNotBlank()) "${media.title} · ${media.artist}" else media.title
-        val prevLine = media.lyricPrev.trim()
-        val currLine = media.lyricCurrent.trim().ifBlank { "♪ 等待音乐同步..." }
+        val titleLine = if (useBuiltin) {
+            val t = unified.currentTrack!!
+            if (t.artist.isNotBlank()) "${t.title} · ${t.artist}" else t.title
+        } else {
+            if (media.artist.isNotBlank()) "${media.title} · ${media.artist}" else media.title
+        }
+        val prevLine = if (useBuiltin) {
+            unified.lyrics.getOrNull(unified.activeLyricIndex - 1)?.text?.trim().orEmpty()
+        } else {
+            media.lyricPrev.trim()
+        }
+        val currLine = if (useBuiltin) {
+            unified.lyrics.getOrNull(unified.activeLyricIndex)?.text?.trim()
+                ?.ifBlank { "♪ ${unified.currentTrack?.sourceType?.shortLabel ?: "内置"} 正在播放" }
+                ?: "♪ ${unified.currentTrack?.sourceType?.shortLabel ?: "内置"} 正在播放"
+        } else {
+            media.lyricCurrent.trim().ifBlank { "♪ 等待音乐同步..." }
+        }
 
         fun clipText(src: String, maxChars: Int): String =
             if (src.length <= maxChars) src else src.take(maxChars - 1) + "…"

@@ -229,26 +229,6 @@ fun AutomationSettingsSection(
                     ) { onManualRecoverCluster() }
                 }
             }
-
-            // 3. 2021款仪表防遮挡排版
-            SettingsGroupCard(
-                badge = "屏",
-                badgeColor = Color(0xFF34C759),
-                title = "2021款仪表防遮挡排版",
-                subtitle = "不改原厂固件，自动避开底部黑边与右侧档位栏",
-                bgPanel = bgPanel,
-                border = border,
-                textPrimary = textPrimary,
-                textSecondary = textSecondary
-            ) {
-                SettingsSwitchRow(
-                    title = "开启 2021款防遮挡表盘布局",
-                    subtitle = "缩小并上移双圆表盘、右表盘略微左移，完整露出演示区",
-                    checked = cfg.clusterAntiOcclusion2021,
-                    accent = accent, bgCard = bgCard, border = border,
-                    textPrimary = textPrimary, textSecondary = textSecondary
-                ) { updateCfg { it.copy(clusterAntiOcclusion2021 = !it.clusterAntiOcclusion2021) } }
-            }
         }
     }
 

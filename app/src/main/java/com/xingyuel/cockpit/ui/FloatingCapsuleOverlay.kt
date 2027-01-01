@@ -153,12 +153,12 @@ fun GlobalFloatingCapsuleOverlay(
     val capsuleBorder = if (isDark) Color(0xFF334155) else Color(0xFFCBD5E1)
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // 层 1：点击外部收起交互式悬浮胶囊
+        // 层 1：点击外部收起交互式悬浮胶囊（极轻透明遮罩，避免屏幕发灰）
         if (activeMenu != null) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = if (isDark) 0.18f else 0.08f))
+                    .background(Color.Black.copy(alpha = if (isDark) 0.08f else 0.03f))
                     .noRippleClickable { FloatingCapsuleBus.dismiss() }
             )
         }
@@ -172,16 +172,21 @@ fun GlobalFloatingCapsuleOverlay(
         ) {
             AnimatedVisibility(
                 visible = activeMenu != null,
-                enter = fadeIn(tween(170)) + scaleIn(initialScale = 0.95f, animationSpec = tween(170)),
-                exit = fadeOut(tween(140)) + scaleOut(targetScale = 0.96f, animationSpec = tween(140))
+                enter = fadeIn(tween(150)) + scaleIn(initialScale = 0.96f, animationSpec = tween(150)),
+                exit = fadeOut(tween(130)) + scaleOut(targetScale = 0.97f, animationSpec = tween(130))
             ) {
                 when (val menu = activeMenu) {
                     is FloatingCapsuleMenu.SeatLevelMenu -> {
                         val colorFn = if (menu.isHeat) ::heatLevelColor else ::ventLevelColor
-                        val activeAccent = if (menu.selectedLevel > 0) colorFn(menu.selectedLevel) else accent
+                        val targetAccent = if (menu.selectedLevel > 0) colorFn(menu.selectedLevel) else accent
+                        val activeAccent by androidx.compose.animation.animateColorAsState(
+                            targetValue = targetAccent,
+                            animationSpec = tween(200),
+                            label = "capsule_seat_accent"
+                        )
                         Row(
                             modifier = Modifier
-                                .shadow(12.dp, RoundedCornerShape(999.dp))
+                                .shadow(10.dp, RoundedCornerShape(999.dp))
                                 .clip(RoundedCornerShape(999.dp))
                                 .background(capsuleBg)
                                 .border(1.3.dp, activeAccent.copy(alpha = 0.72f), RoundedCornerShape(999.dp))
@@ -202,11 +207,26 @@ fun GlobalFloatingCapsuleOverlay(
                             listOf(0 to "关", 1 to "1档", 2 to "2档", 3 to "3档").forEach { (lv, lbl) ->
                                 val sel = menu.selectedLevel == lv
                                 val lvCol = if (lv == 0) Color(0xFF64748B) else colorFn(lv)
+                                val pillBg by androidx.compose.animation.animateColorAsState(
+                                    targetValue = if (sel) lvCol else capsulePillBg,
+                                    animationSpec = tween(180),
+                                    label = "seat_lv_bg_$lv"
+                                )
+                                val pillBorder by androidx.compose.animation.animateColorAsState(
+                                    targetValue = if (sel) lvCol else capsuleBorder,
+                                    animationSpec = tween(180),
+                                    label = "seat_lv_bd_$lv"
+                                )
+                                val pillText by androidx.compose.animation.animateColorAsState(
+                                    targetValue = if (sel) Color.White else capsuleTextPrimary,
+                                    animationSpec = tween(180),
+                                    label = "seat_lv_tx_$lv"
+                                )
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(999.dp))
-                                        .background(if (sel) lvCol else capsulePillBg)
-                                        .border(1.dp, if (sel) lvCol else capsuleBorder, RoundedCornerShape(999.dp))
+                                        .background(pillBg)
+                                        .border(1.dp, pillBorder, RoundedCornerShape(999.dp))
                                         .bubbleClickable {
                                             menu.onSelect(lv)
                                             FloatingCapsuleBus.updateIfOpen { cur ->
@@ -218,7 +238,7 @@ fun GlobalFloatingCapsuleOverlay(
                                 ) {
                                     Text(
                                         text = lbl,
-                                        color = if (sel) Color.White else capsuleTextPrimary,
+                                        color = pillText,
                                         fontSize = 11.5.sp,
                                         fontWeight = FontWeight.ExtraBold,
                                         maxLines = 1,
