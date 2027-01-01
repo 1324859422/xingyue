@@ -356,9 +356,7 @@ private fun FullUnifiedPlayerModal(
                     ) {
                         sourcePillsRow(Modifier.fillMaxWidth())
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
+                            modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.End
                         ) {
                             actionPillsRow()
