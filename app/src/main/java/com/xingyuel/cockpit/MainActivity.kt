@@ -1455,6 +1455,10 @@ private fun CockpitApp(
             aiVoiceTriggerToken++
             CockpitBannerBus.show("已唤起 AI 语音助手")
         }
+        com.xingyuel.cockpit.music.UnifiedMusicController.init(context)
+        FloatingBallActions.onOpenMusicPlayer = {
+            com.xingyuel.cockpit.music.UnifiedMusicController.openFullPlayer()
+        }
         FloatingBallActions.onGoHome = {
             if (adbConnected) {
                 scope.launch(kotlinx.coroutines.Dispatchers.IO) { adbClient.goHome() }
@@ -1506,6 +1510,7 @@ private fun CockpitApp(
             FloatingBallActions.isDefrostOn = null
             FloatingBallActions.onToggleDefrost = null
             FloatingBallActions.onOpenAiVoice = null
+            FloatingBallActions.onOpenMusicPlayer = null
             FloatingBallActions.onGoHome = null
             FloatingBallActions.onOpen360 = null
             FloatingBallActions.onToggleDayNight = null
@@ -1918,6 +1923,7 @@ private fun CockpitApp(
                 }
                 if (avmVhal != null) {
                     com.xingyuel.cockpit.ui.AvmSideDockController.setAvmWindowOpen(avmVhal)
+                    com.xingyuel.cockpit.music.UnifiedMusicController.setSceneDuck(avmVhal)
                 }
             }
 
@@ -3177,7 +3183,7 @@ private fun CockpitApp(
                                     volumePercent = targetPct.coerceIn(0, 100)
                                     onSetVolumePercent(volumePercent)
                                 },
-                                onExpandMusicDetail = { showMusicDetailOverlay = true },
+                                onExpandMusicDetail = { com.xingyuel.cockpit.music.UnifiedMusicController.openFullPlayer() },
                                 onSetDriverHeat = { lv ->
                                     // V14.3 主驾加热与通风互斥：开加热自动关通风
                                     if (lv > 0 && snapshot.driverSeatVent > 0) {
@@ -4298,6 +4304,11 @@ private fun CockpitApp(
                 onDismiss = { showMusicDetailOverlay = false }
             )
         }
+
+        com.xingyuel.cockpit.ui.UnifiedMusicOverlay(
+            palette = v8Palette,
+            onOpenExternalMusic = { showMusicDetailOverlay = true }
+        )
 
         if (showUiStylePicker) {
             UiStylePickerOverlay(
@@ -8637,6 +8648,10 @@ private fun ToolsScreen(
                         SmallToggle("闪退日志", false, ui, Modifier.weight(0.75f)) {
                             crashLogText = com.xingyuel.cockpit.storage.CrashLogStore.readLatestCrash(context)
                             showCrashLogModal = true
+                        }
+                        SmallToggle("音源自检", false, ui, Modifier.weight(0.75f)) {
+                            com.xingyuel.cockpit.music.UnifiedMusicController.openFullPlayer()
+                            com.xingyuel.cockpit.music.UnifiedMusicController.testAllSourcesConnectivity()
                         }
                         if (showCrashLogModal) {
                             androidx.compose.ui.window.Dialog(

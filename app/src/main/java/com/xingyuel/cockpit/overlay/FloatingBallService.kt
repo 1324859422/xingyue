@@ -55,6 +55,7 @@ object FloatingBallActions {
     @Volatile var onToggleDefrost: (() -> Boolean)? = null
     @Volatile var isDefrostOn: (() -> Boolean)? = null
     @Volatile var onOpenAiVoice: (() -> Unit)? = null
+    @Volatile var onOpenMusicPlayer: (() -> Unit)? = null
     @Volatile var onGoHome: (() -> Unit)? = null
     @Volatile var onOpen360: (() -> Unit)? = null
     @Volatile var onToggleDayNight: (() -> Unit)? = null
@@ -64,7 +65,7 @@ object FloatingBallActions {
     @Volatile var getSpeedGearText: (() -> String)? = null
     @Volatile var trafficLightEnabled: Boolean = true
     @Volatile var ballAlpha: Float = 0.78f
-    @Volatile var quickActions: List<String> = listOf("回桌面", "360全景", "静音", "日夜", "座椅/空调", "回Binz")
+    @Volatile var quickActions: List<String> = listOf("回桌面", "360全景", "音乐", "日夜", "座椅/空调", "回Binz")
 }
 
 /**
@@ -882,6 +883,11 @@ class FloatingBallService : Service() {
                         }
                         "播放/暂停" -> addBtn(r, "⏯", "播放/暂停", isLastInRow = isLast) {
                             dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+                        }
+                        "音乐" -> addBtn(r, "♪", "音乐", active = true, isLastInRow = isLast) {
+                            val cb = FloatingBallActions.onOpenMusicPlayer
+                            openMainActivity()
+                            cb?.invoke()
                         }
                         else -> addBtn(r, "×", "隐藏球", isLastInRow = isLast) { stopSelf() }
                     }

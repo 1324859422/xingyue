@@ -550,6 +550,15 @@ object AiAssistantClient {
         snapshot: VehicleSnapshot,
         knowledgeText: String = ""
     ): Result<AiReply> = withContext(Dispatchers.IO) {
+        val localMusicReply = com.xingyuel.cockpit.music.AiMusicCommandRouter.tryHandleLocal(userText)
+        if (localMusicReply != null) {
+            return@withContext Result.success(
+                AiReply(
+                    displayText = localMusicReply,
+                    commands = emptyList()
+                )
+            )
+        }
         val key = config.apiKey.trim()
         if (key.isBlank()) {
             return@withContext Result.failure(IllegalStateException("请先在左侧填入 ${config.provider.label} 的 API Key"))

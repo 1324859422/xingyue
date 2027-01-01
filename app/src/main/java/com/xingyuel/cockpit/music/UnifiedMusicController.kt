@@ -1,0 +1,835 @@
+package com.xingyuel.cockpit.music
+
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.os.Build
+import android.util.LruCache
+import androidx.annotation.OptIn
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.net.HttpURLConnection
+import java.net.URL
+import kotlin.math.abs
+import kotlin.random.Random
+
+/**
+ * Binz 内置统一音乐中枢（单例）
+ * - 共用唯一 ExoPlayer 内核，同时驱动「完整大弹窗 / 迷你磁吸卡片 / 首页卡片 / 悬浮球 / AI 语音」
+ * - 支持网易云二维码登录、日推、歌单、搜索、歌词同步、B站纯音频流记忆进度、倍速与 360 压低音量
+ */
+@OptIn(UnstableApi::class)
+object UnifiedMusicController {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    @Volatile
+    private var appContext: Context? = null
+    private var neteaseProvider: NeteaseMusicProvider? = null
+    private var bilibiliProvider: BilibiliAudioProvider? = null
+    private var localProvider: LocalMusicProvider? = null
+
+    private var player: ExoPlayer? = null
+    private var httpFactory: DefaultHttpDataSource.Factory? = null
+    private var tickerJob: Job? = null
+    private var qrPollJob: Job? = null
+    private var retriedCurrentStream = false
+
+    private val coverCache = LruCache<String, Bitmap>(24)
+
+    private val _state = MutableStateFlow(UnifiedPlayerState())
+    val state: StateFlow<UnifiedPlayerState> = _state.asStateFlow()
+
+    // 迷你卡片停靠位置记忆
+    private const val PREFS_UI = "binz_music_ui"
+    private const val KEY_MINI_X = "mini_offset_x"
+    private const val KEY_MINI_Y = "mini_offset_y"
+
+    fun init(context: Context) {
+        if (appContext != null) return
+        val app = context.applicationContext
+        appContext = app
+        neteaseProvider = NeteaseMusicProvider(app)
+        bilibiliProvider = BilibiliAudioProvider(app)
+        localProvider = LocalMusicProvider(app)
+        _state.update {
+            it.copy(neteaseAccount = neteaseProvider?.getCachedAccount() ?: NeteaseAccount())
+        }
+        // 启动前台/媒体服务，若受后台限制则回退进程内 ExoPlayer 兜底
+        runCatching {
+            val intent = Intent(app, UnifiedMusicService::class.java)
+            app.startService(intent)
+        }
+    }
+
+    internal fun attachServicePlayer(
+        service: UnifiedMusicService,
+        exo: ExoPlayer,
+        factory: DefaultHttpDataSource.Factory
+    ) {
+        if (player != null && player !== exo) {
+            runCatching { player?.release() }
+        }
+        player = exo
+        httpFactory = factory
+        attachPlayerListener(exo)
+        startTicker()
+    }
+
+    internal fun detachServicePlayer() {
+        tickerJob?.cancel()
+        tickerJob = null
+        player = null
+        httpFactory = null
+    }
+
+    private fun ensurePlayer(): ExoPlayer? {
+        player?.let { return it }
+        val ctx = appContext ?: return null
+        val factory = DefaultHttpDataSource.Factory()
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(10_000)
+            .setReadTimeoutMs(15_000)
+            .setUserAgent(NeteaseMusicProvider.DESKTOP_UA)
+        val audioAttrs = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+            .build()
+        val exo = ExoPlayer.Builder(ctx)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(ctx, factory)))
+            .setAudioAttributes(audioAttrs, true)
+            .setHandleAudioBecomingNoisy(true)
+            .build()
+        player = exo
+        httpFactory = factory
+        attachPlayerListener(exo)
+        startTicker()
+        return exo
+    }
+
+    private fun attachPlayerListener(exo: ExoPlayer) {
+        exo.addListener(object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                _state.update { it.copy(isPlaying = isPlaying) }
+                if (!isPlaying) persistCurrentBiliPosition()
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                when (playbackState) {
+                    Player.STATE_BUFFERING -> _state.update { it.copy(isBuffering = true) }
+                    Player.STATE_READY -> _state.update {
+                        it.copy(
+                            isBuffering = false,
+                            durationMs = exo.duration.coerceAtLeast(it.currentTrack?.durationMs ?: 0L)
+                        )
+                    }
+                    Player.STATE_ENDED -> {
+                        persistCurrentBiliPosition(resetToZero = true)
+                        playNext(autoEnded = true)
+                    }
+                    else -> _state.update { it.copy(isBuffering = false) }
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                val track = _state.value.currentTrack
+                if (track != null && !retriedCurrentStream) {
+                    retriedCurrentStream = true
+                    _state.update { it.copy(statusMessage = "链接可能已过期，正在重试获取音频流…") }
+                    scope.launch { playTrackInternal(track, keepQueue = true, isRetry = true) }
+                } else {
+                    _state.update {
+                        it.copy(
+                            isBuffering = false,
+                            isPlaying = false,
+                            lastError = "播放失败: ${error.localizedMessage?.take(60) ?: error.errorCodeName}"
+                        )
+                    }
+                }
+            }
+        })
+    }
+
+    private fun startTicker() {
+        tickerJob?.cancel()
+        tickerJob = scope.launch {
+            while (isActive) {
+                val exo = player
+                val st = _state.value
+                if (exo != null && st.currentTrack != null) {
+                    val pos = exo.currentPosition.coerceAtLeast(0L)
+                    val dur = exo.duration.takeIf { it > 0L } ?: st.currentTrack.durationMs
+                    val lyricIdx = findLyricIndex(st.lyrics, pos)
+                    if (pos != st.positionMs || dur != st.durationMs || lyricIdx != st.activeLyricIndex) {
+                        _state.update {
+                            it.copy(
+                                positionMs = pos,
+                                durationMs = dur,
+                                activeLyricIndex = lyricIdx
+                            )
+                        }
+                    }
+                }
+                delay(350L)
+            }
+        }
+    }
+
+    private fun findLyricIndex(lyrics: List<LyricLine>, posMs: Long): Int {
+        if (lyrics.isEmpty()) return -1
+        var idx = -1
+        for (i in lyrics.indices) {
+            if (lyrics[i].timeMs <= posMs + 150L) idx = i else break
+        }
+        return idx
+    }
+
+    private fun persistCurrentBiliPosition(resetToZero: Boolean = false) {
+        val track = _state.value.currentTrack ?: return
+        if (track.sourceType != SourceType.BILIBILI) return
+        val pos = if (resetToZero) 0L else (player?.currentPosition ?: _state.value.positionMs)
+        val bvid = track.extra["bvid"].orEmpty().ifBlank { track.id }
+        bilibiliProvider?.saveResumePosition(bvid, pos)
+    }
+
+    fun openFullPlayer(source: SourceType? = null) {
+        if (source != null) selectSource(source)
+        _state.update { it.copy(overlayMode = PlayerOverlayMode.FULL, lastError = "") }
+        refreshActiveSourceListsIfNeeded()
+    }
+
+    fun minimizeToMiniCard() {
+        _state.update { it.copy(overlayMode = PlayerOverlayMode.MINI) }
+    }
+
+    fun hideOverlay() {
+        _state.update { it.copy(overlayMode = PlayerOverlayMode.HIDDEN) }
+    }
+
+    fun setRightTab(tab: PlayerRightTab) {
+        _state.update { it.copy(rightTab = tab, selectedPlaylist = null) }
+        when (tab) {
+            PlayerRightTab.DAILY -> loadRecommendations()
+            PlayerRightTab.PLAYLISTS -> loadPlaylists()
+            else -> Unit
+        }
+    }
+
+    fun toggleDrivingLyricMode() {
+        _state.update { it.copy(drivingLyricMode = !it.drivingLyricMode) }
+    }
+
+    fun selectSource(source: SourceType) {
+        val nextTab = when {
+            source == SourceType.QQ -> PlayerRightTab.SEARCH
+            source == SourceType.NETEASE && !_state.value.neteaseAccount.isLoggedIn -> PlayerRightTab.PLAYLISTS
+            else -> _state.value.rightTab
+        }
+        _state.update {
+            it.copy(
+                activeSource = source,
+                rightTab = nextTab,
+                selectedPlaylist = null,
+                playlistTracks = emptyList(),
+                lastError = if (source == SourceType.QQ) "QQ音乐插槽已预留，敬请期待" else ""
+            )
+        }
+        refreshActiveSourceListsIfNeeded()
+    }
+
+    private fun refreshActiveSourceListsIfNeeded() {
+        val src = _state.value.activeSource
+        if (src == SourceType.QQ || src == SourceType.EXTERNAL) return
+        if (src == SourceType.NETEASE && _state.value.neteaseAccount.isLoggedIn) {
+            scope.launch {
+                neteaseProvider?.refreshAccountInfo()?.onSuccess { acc ->
+                    _state.update { it.copy(neteaseAccount = acc) }
+                }
+            }
+        }
+        when (_state.value.rightTab) {
+            PlayerRightTab.DAILY -> loadRecommendations()
+            PlayerRightTab.PLAYLISTS -> loadPlaylists()
+            else -> Unit
+        }
+    }
+
+    fun providerFor(source: SourceType): MusicSourceProvider? = when (source) {
+        SourceType.NETEASE -> neteaseProvider
+        SourceType.BILIBILI -> bilibiliProvider
+        SourceType.LOCAL -> localProvider
+        SourceType.QQ, SourceType.EXTERNAL -> null
+    }
+
+    fun loadRecommendations() {
+        val provider = providerFor(_state.value.activeSource) ?: return
+        _state.update { it.copy(isLoadingList = true, lastError = "") }
+        scope.launch {
+            val res = provider.getRecommendations()
+            _state.update {
+                if (res.isSuccess) {
+                    it.copy(recommendations = res.getOrDefault(emptyList()), isLoadingList = false)
+                } else {
+                    it.copy(
+                        isLoadingList = false,
+                        lastError = res.exceptionOrNull()?.message?.take(60) ?: "加载推荐失败"
+                    )
+                }
+            }
+        }
+    }
+
+    fun loadPlaylists() {
+        val provider = providerFor(_state.value.activeSource) ?: return
+        if (_state.value.activeSource == SourceType.NETEASE && !_state.value.neteaseAccount.isLoggedIn) {
+            _state.update { it.copy(playlists = emptyList(), isLoadingList = false) }
+            return
+        }
+        _state.update { it.copy(isLoadingList = true, lastError = "") }
+        scope.launch {
+            val res = provider.getUserPlaylists()
+            _state.update {
+                if (res.isSuccess) {
+                    it.copy(playlists = res.getOrDefault(emptyList()), isLoadingList = false)
+                } else {
+                    it.copy(
+                        isLoadingList = false,
+                        lastError = res.exceptionOrNull()?.message?.take(60) ?: "加载歌单失败"
+                    )
+                }
+            }
+        }
+    }
+
+    fun openPlaylist(playlist: PlaylistItem) {
+        val provider = providerFor(playlist.sourceType) ?: return
+        _state.update { it.copy(selectedPlaylist = playlist, isLoadingList = true, lastError = "") }
+        scope.launch {
+            val res = provider.getPlaylistTracks(playlist.id)
+            _state.update {
+                if (res.isSuccess) {
+                    it.copy(playlistTracks = res.getOrDefault(emptyList()), isLoadingList = false)
+                } else {
+                    it.copy(
+                        isLoadingList = false,
+                        lastError = res.exceptionOrNull()?.message?.take(60) ?: "加载曲目失败"
+                    )
+                }
+            }
+        }
+    }
+
+    fun closeSelectedPlaylist() {
+        _state.update { it.copy(selectedPlaylist = null, playlistTracks = emptyList()) }
+    }
+
+    fun search(keyword: String, source: SourceType = _state.value.activeSource, autoPlayFirst: Boolean = false) {
+        val clean = keyword.trim()
+        if (clean.isEmpty()) return
+        val provider = providerFor(source) ?: run {
+            _state.update { it.copy(lastError = "${source.label} 暂未接入搜索") }
+            return
+        }
+        _state.update {
+            it.copy(
+                activeSource = source,
+                rightTab = PlayerRightTab.SEARCH,
+                searchQuery = clean,
+                isLoadingList = true,
+                lastError = ""
+            )
+        }
+        scope.launch {
+            val res = provider.search(clean, 1)
+            val list = res.getOrDefault(emptyList())
+            _state.update {
+                if (res.isSuccess) {
+                    it.copy(
+                        searchResults = list,
+                        isLoadingList = false,
+                        statusMessage = if (list.isEmpty()) "未找到相关结果" else "找到 ${list.size} 条结果"
+                    )
+                } else {
+                    it.copy(
+                        isLoadingList = false,
+                        lastError = res.exceptionOrNull()?.message?.take(60) ?: "搜索失败"
+                    )
+                }
+            }
+            if (autoPlayFirst && list.isNotEmpty()) {
+                playFromList(list, 0)
+            }
+        }
+    }
+
+    fun playFromList(list: List<TrackItem>, index: Int) {
+        if (list.isEmpty()) return
+        val safeIdx = index.coerceIn(0, list.lastIndex)
+        val track = list[safeIdx]
+        _state.update { it.copy(queue = list, queueIndex = safeIdx, activeSource = track.sourceType) }
+        retriedCurrentStream = false
+        scope.launch { playTrackInternal(track, keepQueue = true, isRetry = false) }
+    }
+
+    private suspend fun playTrackInternal(track: TrackItem, keepQueue: Boolean, isRetry: Boolean) {
+        persistCurrentBiliPosition()
+        val provider = providerFor(track.sourceType) ?: run {
+            _state.update { it.copy(lastError = "不支持的音源: ${track.sourceType.label}") }
+            return
+        }
+        _state.update {
+            it.copy(
+                currentTrack = track,
+                isBuffering = true,
+                lastError = "",
+                statusMessage = if (isRetry) "重新获取音频流…" else "正在缓冲 ${track.title}…",
+                lyrics = if (keepQueue && isRetry) it.lyrics else emptyList(),
+                activeLyricIndex = -1
+            )
+        }
+
+        // 异步加载封面与动态主色调
+        if (track.coverUrl.isNotBlank()) {
+            scope.launch {
+                val bmp = fetchCoverBitmap(track.coverUrl)
+                val argb = bmp?.let { extractAccentArgb(it) } ?: 0
+                if (argb != 0 && _state.value.currentTrack?.uniqueKey == track.uniqueKey) {
+                    _state.update { it.copy(coverDominantArgb = argb) }
+                }
+            }
+        } else {
+            _state.update { it.copy(coverDominantArgb = 0) }
+        }
+
+        // 异步加载歌词
+        scope.launch {
+            val lrcRes = provider.getLyrics(track)
+            if (_state.value.currentTrack?.uniqueKey == track.uniqueKey) {
+                _state.update {
+                    it.copy(lyrics = lrcRes.getOrDefault(emptyList()), activeLyricIndex = -1)
+                }
+            }
+        }
+
+        val streamRes = provider.getPlayUrl(track)
+        val stream = streamRes.getOrNull()
+        if (stream == null || stream.url.isBlank()) {
+            _state.update {
+                it.copy(
+                    isBuffering = false,
+                    isPlaying = false,
+                    lastError = streamRes.exceptionOrNull()?.message?.take(64) ?: "获取播放地址失败"
+                )
+            }
+            return
+        }
+
+        val exo = ensurePlayer() ?: return
+        // 动态注入音源专属请求头（B站 Referer / 网易云 Referer+UA）
+        httpFactory?.setDefaultRequestProperties(stream.headers)
+        if (stream.headers["User-Agent"] != null) {
+            httpFactory?.setUserAgent(stream.headers["User-Agent"])
+        }
+
+        val mediaMeta = MediaMetadata.Builder()
+            .setTitle(track.title)
+            .setArtist(track.artist)
+            .setAlbumTitle(track.album)
+            .apply {
+                if (track.coverUrl.isNotBlank()) setArtworkUri(Uri.parse(track.coverUrl))
+            }
+            .build()
+
+        val mediaItemBuilder = MediaItem.Builder()
+            .setMediaId(track.uniqueKey)
+            .setUri(stream.url)
+            .setMediaMetadata(mediaMeta)
+        if (!stream.mimeType.isNullOrBlank()) {
+            mediaItemBuilder.setMimeType(stream.mimeType)
+        }
+
+        exo.setMediaItem(mediaItemBuilder.build())
+        exo.playbackParameters = PlaybackParameters(_state.value.playbackSpeed)
+        exo.volume = if (_state.value.sceneDucked) 0.28f else 1.0f
+        exo.prepare()
+
+        // B站音频自动恢复上次播放进度
+        if (track.sourceType == SourceType.BILIBILI) {
+            val savedPos = bilibiliProvider?.getResumePosition(track.extra["bvid"].orEmpty().ifBlank { track.id }) ?: 0L
+            if (savedPos > 3_000L && (track.durationMs <= 0L || savedPos < track.durationMs - 5_000L)) {
+                exo.seekTo(savedPos)
+            }
+        }
+        exo.playWhenReady = true
+        _state.update {
+            it.copy(
+                isTrialStream = stream.isTrial,
+                statusMessage = if (stream.isTrial) "试听片段 (约 ${(stream.trialDurationMs / 1000L).coerceAtLeast(1)}s)" else ""
+            )
+        }
+    }
+
+    fun togglePlayPause() {
+        val exo = player ?: run {
+            val cur = _state.value.currentTrack
+            if (cur != null) scope.launch { playTrackInternal(cur, keepQueue = true, isRetry = false) }
+            return
+        }
+        if (exo.isPlaying) {
+            exo.pause()
+        } else {
+            exo.play()
+        }
+    }
+
+    fun pause() {
+        player?.pause()
+    }
+
+    fun resume() {
+        player?.play()
+    }
+
+    fun seekTo(positionMs: Long) {
+        val exo = player ?: return
+        exo.seekTo(positionMs.coerceAtLeast(0L))
+        _state.update { it.copy(positionMs = positionMs.coerceAtLeast(0L)) }
+    }
+
+    fun playNext(autoEnded: Boolean = false) {
+        val st = _state.value
+        val q = st.queue
+        if (q.isEmpty()) return
+        val nextIdx = when (st.playMode) {
+            PlayMode.SINGLE -> if (autoEnded) st.queueIndex else (st.queueIndex + 1) % q.size
+            PlayMode.SHUFFLE -> if (q.size > 1) Random.nextInt(q.size) else 0
+            PlayMode.ORDER -> (st.queueIndex + 1) % q.size
+        }
+        playFromList(q, nextIdx)
+    }
+
+    fun playPrev() {
+        val st = _state.value
+        val q = st.queue
+        if (q.isEmpty()) return
+        val prevIdx = if (st.queueIndex <= 0) q.lastIndex else st.queueIndex - 1
+        playFromList(q, prevIdx)
+    }
+
+    fun cyclePlayMode() {
+        _state.update { it.copy(playMode = it.playMode.next()) }
+    }
+
+    fun setPlayMode(mode: PlayMode) {
+        _state.update { it.copy(playMode = mode) }
+    }
+
+    fun cyclePlaybackSpeed() {
+        val speeds = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+        val cur = _state.value.playbackSpeed
+        val idx = speeds.indexOfFirst { abs(it - cur) < 0.05f }
+        val next = speeds[(idx + 1) % speeds.size]
+        setPlaybackSpeed(next)
+    }
+
+    fun setPlaybackSpeed(speed: Float) {
+        val clamped = speed.coerceIn(0.5f, 2.0f)
+        player?.playbackParameters = PlaybackParameters(clamped)
+        _state.update { it.copy(playbackSpeed = clamped) }
+    }
+
+    /**
+     * 车机场景联动：360 全景 / 倒车时柔和压低音乐音量，切回后平滑恢复
+     */
+    fun setSceneDuck(ducked: Boolean) {
+        if (_state.value.sceneDucked == ducked) return
+        _state.update { it.copy(sceneDucked = ducked) }
+        player?.volume = if (ducked) 0.28f else 1.0f
+    }
+
+    fun toggleLikeCurrent() {
+        val track = _state.value.currentTrack ?: return
+        val likedNow = _state.value.likedIds.contains(track.uniqueKey)
+        val nextLiked = !likedNow
+        _state.update {
+            val nextSet = if (nextLiked) it.likedIds + track.uniqueKey else it.likedIds - track.uniqueKey
+            it.copy(likedIds = nextSet, statusMessage = if (nextLiked) "已加入喜欢" else "已取消喜欢")
+        }
+        if (track.sourceType == SourceType.NETEASE && _state.value.neteaseAccount.isLoggedIn) {
+            scope.launch { neteaseProvider?.toggleLike(track.id, nextLiked) }
+        }
+    }
+
+    // ---------- 网易云二维码登录 ----------
+
+    fun startQrLogin() {
+        val provider = neteaseProvider ?: return
+        qrPollJob?.cancel()
+        _state.update {
+            it.copy(
+                qrLoginState = QrLoginState(
+                    stage = QrLoginStage.LOADING,
+                    message = "正在生成登录二维码…"
+                )
+            )
+        }
+        scope.launch {
+            val keyRes = provider.createQrKey()
+            val pair = keyRes.getOrNull()
+            if (pair == null) {
+                _state.update {
+                    it.copy(
+                        qrLoginState = QrLoginState(
+                            stage = QrLoginStage.ERROR,
+                            message = keyRes.exceptionOrNull()?.message?.take(48) ?: "获取二维码失败"
+                        )
+                    )
+                }
+                return@launch
+            }
+            val (unikey, qrUrl) = pair
+            _state.update {
+                it.copy(
+                    qrLoginState = QrLoginState(
+                        stage = QrLoginStage.WAITING_SCAN,
+                        unikey = unikey,
+                        qrUrl = qrUrl,
+                        message = "请使用手机网易云音乐 App 扫码"
+                    )
+                )
+            }
+            qrPollJob = scope.launch {
+                while (isActive) {
+                    delay(2200L)
+                    val poll = provider.checkQrLogin(unikey).getOrNull() ?: continue
+                    val (code, msg) = poll
+                    when (code) {
+                        800 -> {
+                            _state.update {
+                                it.copy(
+                                    qrLoginState = QrLoginState(
+                                        stage = QrLoginStage.EXPIRED,
+                                        message = "二维码已过期，点击重新生成"
+                                    )
+                                )
+                            }
+                            break
+                        }
+                        801 -> Unit // 等待扫码
+                        802 -> {
+                            _state.update {
+                                it.copy(
+                                    qrLoginState = it.qrLoginState.copy(
+                                        stage = QrLoginStage.WAITING_CONFIRM,
+                                        message = "已扫码，请在手机上确认登录"
+                                    )
+                                )
+                            }
+                        }
+                        803 -> {
+                            val acc = provider.getCachedAccount()
+                            _state.update {
+                                it.copy(
+                                    neteaseAccount = acc,
+                                    qrLoginState = QrLoginState(
+                                        stage = QrLoginStage.SUCCESS,
+                                        message = "登录成功：${acc.nickname.ifBlank { "网易云用户" }}"
+                                    ),
+                                    rightTab = PlayerRightTab.DAILY
+                                )
+                            }
+                            loadRecommendations()
+                            loadPlaylists()
+                            break
+                        }
+                        else -> if (msg.isNotBlank()) {
+                            _state.update {
+                                it.copy(qrLoginState = it.qrLoginState.copy(message = msg.take(36)))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun logoutNetease() {
+        qrPollJob?.cancel()
+        neteaseProvider?.logout()
+        _state.update {
+            it.copy(
+                neteaseAccount = NeteaseAccount(),
+                qrLoginState = QrLoginState(),
+                playlists = emptyList(),
+                recommendations = emptyList()
+            )
+        }
+    }
+
+    // ---------- 连通性一键自检 ----------
+
+    fun testAllSourcesConnectivity() {
+        if (_state.value.isCheckingConnectivity) return
+        _state.update { it.copy(isCheckingConnectivity = true) }
+        scope.launch {
+            val neJob = async { neteaseProvider?.pingConnectivity() }
+            val biJob = async { bilibiliProvider?.pingConnectivity() }
+            val locJob = async { localProvider?.pingConnectivity() }
+            val results = listOfNotNull(neJob.await(), biJob.await(), locJob.await())
+            _state.update {
+                it.copy(
+                    connectivityResults = results,
+                    isCheckingConnectivity = false
+                )
+            }
+        }
+    }
+
+    // ---------- 封面缓存与主色调提取 ----------
+
+    suspend fun fetchCoverBitmap(url: String): Bitmap? = withContext(Dispatchers.IO) {
+        if (url.isBlank()) return@withContext null
+        coverCache.get(url)?.let { return@withContext it }
+        runCatching {
+            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 5000
+                readTimeout = 7000
+                if (url.contains("hdslb.com") || url.contains("bilibili")) {
+                    setRequestProperty("Referer", BilibiliAudioProvider.REFERER)
+                }
+                setRequestProperty("User-Agent", NeteaseMusicProvider.DESKTOP_UA)
+            }
+            conn.inputStream.use { input ->
+                val bmp = BitmapFactory.decodeStream(input)
+                if (bmp != null) coverCache.put(url, bmp)
+                bmp
+            }.also { conn.disconnect() }
+        }.getOrNull()
+    }
+
+    private fun extractAccentArgb(bmp: Bitmap): Int {
+        return runCatching {
+            val scaled = Bitmap.createScaledBitmap(bmp, 16, 16, true)
+            var rSum = 0L
+            var gSum = 0L
+            var bSum = 0L
+            var count = 0L
+            for (y in 2 until 14) {
+                for (x in 2 until 14) {
+                    val px = scaled.getPixel(x, y)
+                    val r = (px shr 16) and 0xFF
+                    val g = (px shr 8) and 0xFF
+                    val b = px and 0xFF
+                    val maxC = maxOf(r, g, b)
+                    val minC = minOf(r, g, b)
+                    if (maxC - minC >= 20 && maxC in 45..245) {
+                        rSum += r; gSum += g; bSum += b; count++
+                    }
+                }
+            }
+            if (count == 0L) 0
+            else {
+                val r = (rSum / count).toInt().coerceIn(0, 255)
+                val g = (gSum / count).toInt().coerceIn(0, 255)
+                val b = (bSum / count).toInt().coerceIn(0, 255)
+                (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+            }
+        }.getOrDefault(0)
+    }
+
+    // ---------- 迷你卡片位置持久化 ----------
+
+    fun loadMiniOffset(): Pair<Float, Float> {
+        val prefs = appContext?.getSharedPreferences(PREFS_UI, Context.MODE_PRIVATE) ?: return 0f to 0f
+        return prefs.getFloat(KEY_MINI_X, Float.NaN) to prefs.getFloat(KEY_MINI_Y, Float.NaN)
+    }
+
+    fun saveMiniOffset(x: Float, y: Float) {
+        appContext?.getSharedPreferences(PREFS_UI, Context.MODE_PRIVATE)
+            ?.edit()
+            ?.putFloat(KEY_MINI_X, x)
+            ?.putFloat(KEY_MINI_Y, y)
+            ?.apply()
+    }
+
+    // ---------- AI 语音控制统一入口 ----------
+
+    /**
+     * 供 AI 助手本地指令或 Tool Calling 调用
+     * 返回简短中文反馈，可直接朗读/展示
+     */
+    fun executeAiAction(action: String, arg: String = ""): String {
+        return when (action.lowercase()) {
+            "next" -> { playNext(); "已切换下一首" }
+            "prev" -> { playPrev(); "已切换上一首" }
+            "pause" -> { pause(); "已暂停播放" }
+            "resume" -> { resume(); "已继续播放" }
+            "mode_single" -> { setPlayMode(PlayMode.SINGLE); "已切换为单曲循环" }
+            "mode_shuffle" -> { setPlayMode(PlayMode.SHUFFLE); "已切换为随机播放" }
+            "mode_order" -> { setPlayMode(PlayMode.ORDER); "已切换为顺序循环" }
+            "like" -> { toggleLikeCurrent(); "已切换红心喜欢状态" }
+            "daily" -> {
+                openFullPlayer(SourceType.NETEASE)
+                setRightTab(PlayerRightTab.DAILY)
+                loadRecommendations()
+                "已为你打开每日推荐"
+            }
+            "favorites" -> {
+                openFullPlayer(SourceType.NETEASE)
+                setRightTab(PlayerRightTab.PLAYLISTS)
+                loadPlaylists()
+                "已为你打开我的歌单"
+            }
+            "open_full" -> {
+                val src = if (arg.isNotBlank()) SourceType.fromId(arg) else null
+                openFullPlayer(src)
+                "已打开内置播放器"
+            }
+            "open_mini" -> {
+                minimizeToMiniCard()
+                "已缩为迷你音乐卡片"
+            }
+            "hide" -> {
+                hideOverlay()
+                "已收起播放器"
+            }
+            "switch_source" -> {
+                val src = SourceType.fromId(arg)
+                openFullPlayer(src)
+                "已切换音源到 ${src.label}"
+            }
+            "search_play" -> {
+                val src = if (arg.startsWith("bili::")) SourceType.BILIBILI else SourceType.NETEASE
+                val kw = arg.removePrefix("bili::").trim()
+                openFullPlayer(src)
+                search(kw, src, autoPlayFirst = true)
+                "正在${src.shortLabel}搜索并播放「$kw」"
+            }
+            else -> "未识别的音乐指令: $action"
+        }
+    }
+}
