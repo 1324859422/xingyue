@@ -198,15 +198,14 @@ private fun FullUnifiedPlayerModal(
                 .padding(horizontal = 18.dp, vertical = 14.dp)
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
-                // 顶部栏：音源胶囊 + B站专属倍速 + 驾驶歌词 + 缩小 + 关闭
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                val ctxOverlay = androidx.compose.ui.platform.LocalContext.current
+                val autoCfgMusic by com.xingyuel.cockpit.automation.AutomationPrefs.config.collectAsState()
+                val autoResumeOn = autoCfgMusic.autoPlayMusicEnabled &&
+                    autoCfgMusic.autoPlayMusicTarget == com.xingyuel.cockpit.automation.MusicAutoPlayTarget.BUILTIN
+
+                val sourcePillsRow: @Composable (Modifier) -> Unit = { mod ->
                     Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .horizontalScroll(rememberScrollState()),
+                        modifier = mod.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -217,14 +216,14 @@ private fun FullUnifiedPlayerModal(
                             val pillText = if (selected) accent else palette.textSecondary
                             Box(
                                 modifier = Modifier
-                                    .height(34.dp)
+                                    .height(32.dp)
                                     .clip(RoundedCornerShape(999.dp))
                                     .background(pillBg)
                                     .border(1.dp, pillBorder, RoundedCornerShape(999.dp))
                                     .clickable {
                                         UnifiedMusicController.selectSource(src)
                                     }
-                                    .padding(horizontal = 14.dp),
+                                    .padding(horizontal = 13.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
@@ -232,86 +231,104 @@ private fun FullUnifiedPlayerModal(
                                     color = pillText,
                                     fontSize = 12.sp,
                                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                    maxLines = 1
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
                         }
                     }
+                }
 
-                    Spacer(Modifier.width(10.dp))
-
-                    // B站音频专属紧凑倍速胶囊
-                    if (state.activeSource == SourceType.BILIBILI) {
+                val actionPillsRow: @Composable () -> Unit = {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (state.activeSource == SourceType.BILIBILI) {
+                            HeaderPillButton(
+                                text = formatSpeed(state.playbackSpeed),
+                                active = state.playbackSpeed != 1.0f,
+                                accent = accent,
+                                palette = palette,
+                                surfaceBg = surfaceBg,
+                                onClick = { UnifiedMusicController.cyclePlaybackSpeed() }
+                            )
+                        }
                         HeaderPillButton(
-                            text = formatSpeed(state.playbackSpeed),
-                            active = state.playbackSpeed != 1.0f,
+                            text = if (autoResumeOn) "上车续播: 开" else "上车续播: 关",
+                            active = autoResumeOn,
                             accent = accent,
                             palette = palette,
                             surfaceBg = surfaceBg,
-                            onClick = { UnifiedMusicController.cyclePlaybackSpeed() }
-                        )
-                        Spacer(Modifier.width(8.dp))
-                    }
-
-                    // 上车/启动自动续播开关（与系统设置双向同步）
-                    val ctxOverlay = androidx.compose.ui.platform.LocalContext.current
-                    val autoCfgMusic by com.xingyuel.cockpit.automation.AutomationPrefs.config.collectAsState()
-                    val autoResumeOn = autoCfgMusic.autoPlayMusicEnabled &&
-                        autoCfgMusic.autoPlayMusicTarget == com.xingyuel.cockpit.automation.MusicAutoPlayTarget.BUILTIN
-                    HeaderPillButton(
-                        text = if (autoResumeOn) "上车续播: 开" else "上车续播: 关",
-                        active = autoResumeOn,
-                        accent = accent,
-                        palette = palette,
-                        surfaceBg = surfaceBg,
-                        onClick = {
-                            val next = !autoResumeOn
-                            com.xingyuel.cockpit.automation.AutomationPrefs.update(ctxOverlay) {
-                                if (next) it.copy(
-                                    autoPlayMusicEnabled = true,
-                                    autoPlayMusicTarget = com.xingyuel.cockpit.automation.MusicAutoPlayTarget.BUILTIN
-                                ) else it.copy(autoPlayMusicEnabled = false)
+                            onClick = {
+                                val next = !autoResumeOn
+                                com.xingyuel.cockpit.automation.AutomationPrefs.update(ctxOverlay) {
+                                    if (next) it.copy(
+                                        autoPlayMusicEnabled = true,
+                                        autoPlayMusicTarget = com.xingyuel.cockpit.automation.MusicAutoPlayTarget.BUILTIN
+                                    ) else it.copy(autoPlayMusicEnabled = false)
+                                }
+                                com.xingyuel.cockpit.automation.AutomationEngine.syncSubServices(ctxOverlay)
+                                CockpitBannerBus.show(
+                                    if (next) "已开启：下次启动/上车自动续播内置音乐"
+                                    else "已关闭上车自动续播"
+                                )
                             }
-                            com.xingyuel.cockpit.automation.AutomationEngine.syncSubServices(ctxOverlay)
-                            CockpitBannerBus.show(
-                                if (next) "已开启：下次启动/上车自动续播内置音乐"
-                                else "已关闭上车自动续播"
-                            )
+                        )
+                        HeaderPillButton(
+                            text = if (state.drivingLyricMode) "退出驾驶词" else "驾驶歌词",
+                            active = state.drivingLyricMode,
+                            accent = accent,
+                            palette = palette,
+                            surfaceBg = surfaceBg,
+                            onClick = { UnifiedMusicController.toggleDrivingLyricMode() }
+                        )
+                        HeaderPillButton(
+                            text = "↙ 小卡",
+                            active = false,
+                            accent = accent,
+                            palette = palette,
+                            surfaceBg = surfaceBg,
+                            onClick = { UnifiedMusicController.minimizeToMiniCard() }
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .background(surfaceBg)
+                                .border(1.dp, borderColor.copy(alpha = 0.5f), CircleShape)
+                                .clickable { UnifiedMusicController.hideOverlay() },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("✕", color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                         }
-                    )
-                    Spacer(Modifier.width(8.dp))
+                    }
+                }
 
-                    // 驾驶歌词模式开关
-                    HeaderPillButton(
-                        text = if (state.drivingLyricMode) "退出驾驶词" else "驾驶歌词",
-                        active = state.drivingLyricMode,
-                        accent = accent,
-                        palette = palette,
-                        surfaceBg = surfaceBg,
-                        onClick = { UnifiedMusicController.toggleDrivingLyricMode() }
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    // ↙ 缩为小卡
-                    HeaderPillButton(
-                        text = "↙ 小卡",
-                        active = false,
-                        accent = accent,
-                        palette = palette,
-                        surfaceBg = surfaceBg,
-                        onClick = { UnifiedMusicController.minimizeToMiniCard() }
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    // ✕ 收起
-                    Box(
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(surfaceBg)
-                            .border(1.dp, borderColor.copy(alpha = 0.5f), CircleShape)
-                            .clickable { UnifiedMusicController.hideOverlay() },
-                        contentAlignment = Alignment.Center
+                // 顶部栏：横屏单行舒展，竖屏自动分两行绝不裁切
+                if (isLandscape) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("✕", color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                        sourcePillsRow(Modifier.weight(1f))
+                        Spacer(Modifier.width(10.dp))
+                        actionPillsRow()
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        sourcePillsRow(Modifier.fillMaxWidth())
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            actionPillsRow()
+                        }
                     }
                 }
 
@@ -376,7 +393,8 @@ private fun FullUnifiedPlayerModal(
                             onExternalPlayPause = onExternalPlayPause,
                             onExternalNext = onExternalNext,
                             onExternalSeekTo = onExternalSeekTo,
-                            modifier = Modifier.fillMaxWidth().weight(0.46f)
+                            compactPortrait = true,
+                            modifier = Modifier.fillMaxWidth().weight(0.50f)
                         )
                         PlayerContentColumn(
                             palette = palette,
@@ -386,7 +404,7 @@ private fun FullUnifiedPlayerModal(
                             state = state,
                             externalNowPlayingLyric = externalNowPlayingLyric,
                             onSelectExternalApp = onSelectExternalApp,
-                            modifier = Modifier.fillMaxWidth().weight(0.54f)
+                            modifier = Modifier.fillMaxWidth().weight(0.50f)
                         )
                     }
                 }
@@ -443,6 +461,7 @@ private fun PlayerControlColumn(
     onExternalPlayPause: () -> Unit,
     onExternalNext: () -> Unit,
     onExternalSeekTo: (Long) -> Unit,
+    compactPortrait: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val isExternalMode = state.activeSource == SourceType.EXTERNAL
@@ -467,7 +486,7 @@ private fun PlayerControlColumn(
     val displayTitle = when {
         isExternalMode -> externalNowPlayingTitle.ifBlank { "等待同步外部音乐" }
         track != null -> track.title
-        state.activeSource == SourceType.QQ -> "QQ 音乐插槽"
+        state.activeSource == SourceType.QQ -> "QQ 音乐"
         state.activeSource == SourceType.BILIBILI -> "B站音频"
         state.activeSource == SourceType.LOCAL -> "本地音乐"
         else -> "未选择曲目"
@@ -478,7 +497,7 @@ private fun PlayerControlColumn(
             if (externalNowPlayingArtist.isNotBlank()) append(" · $externalNowPlayingArtist")
         }
         track != null -> "${track.artist} · ${track.sourceType.shortLabel}"
-        state.activeSource == SourceType.QQ -> "后续版本接入，当前不显示其他音源数据"
+        state.activeSource == SourceType.QQ -> "从右侧登录或搜索播放"
         state.activeSource == SourceType.BILIBILI -> "从右侧选择分类或搜索 B站 音频"
         state.activeSource == SourceType.LOCAL -> "从右侧点击本机音频开始播放"
         else -> "从右侧选择歌单、日推或搜索歌曲"
@@ -504,14 +523,14 @@ private fun PlayerControlColumn(
             .clip(RoundedCornerShape(22.dp))
             .background(surfaceBg)
             .border(1.dp, palette.border.copy(alpha = 0.35f), RoundedCornerShape(22.dp))
-            .padding(16.dp),
+            .padding(if (compactPortrait) 12.dp else 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween
     ) {
         // 封面 + 光晕
         Box(
             modifier = Modifier
-                .size(154.dp)
+                .size(if (compactPortrait) 92.dp else 154.dp)
                 .clip(CircleShape)
                 .background(
                     Brush.radialGradient(
@@ -522,7 +541,7 @@ private fun PlayerControlColumn(
         ) {
             Box(
                 modifier = Modifier
-                    .size(134.dp)
+                    .size(if (compactPortrait) 80.dp else 134.dp)
                     .graphicsLayer { rotationZ = effectiveSpin }
                     .clip(CircleShape)
                     .background(if ((!palette.isDark)) Color(0xFFE5EAF1) else Color(0xFF182230))
@@ -538,12 +557,17 @@ private fun PlayerControlColumn(
                         modifier = Modifier.fillMaxSize().clip(CircleShape)
                     )
                 } else {
-                    Text("♪", color = accent, fontSize = 44.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        "♪",
+                        color = accent,
+                        fontSize = if (compactPortrait) 28.sp else 44.sp,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
                 // 中心唱片孔
                 Box(
                     modifier = Modifier
-                        .size(20.dp)
+                        .size(if (compactPortrait) 14.dp else 20.dp)
                         .clip(CircleShape)
                         .background(palette.bgCard)
                         .border(1.dp, accent.copy(alpha = 0.5f), CircleShape)
@@ -648,7 +672,7 @@ private fun PlayerControlColumn(
             )
             Box(
                 modifier = Modifier
-                    .size(58.dp)
+                    .size(if (compactPortrait) 48.dp else 58.dp)
                     .clip(CircleShape)
                     .background(accent)
                     .clickable { if (isExternalMode) onExternalPlayPause() else UnifiedMusicController.togglePlayPause() },
@@ -657,7 +681,7 @@ private fun PlayerControlColumn(
                 Text(
                     text = if (!isExternalMode && state.isBuffering) "…" else if (effectiveIsPlaying) "⏸" else "▶",
                     color = if ((!palette.isDark)) Color.White else Color(0xFF0A121C),
-                    fontSize = 21.sp,
+                    fontSize = if (compactPortrait) 18.sp else 21.sp,
                     fontWeight = FontWeight.Bold
                 )
             }

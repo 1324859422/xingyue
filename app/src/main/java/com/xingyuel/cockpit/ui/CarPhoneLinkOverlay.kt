@@ -93,10 +93,9 @@ fun CarPhoneLinkOverlay(
     LaunchedEffect(Unit) {
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             CarPhoneLinkManager.refreshDevices(context)
-        }
-        if (st.enabled) {
-            kotlinx.coroutines.delay(100L)
-            CarPhoneLinkManager.scanWifiPeers(context)
+            if (st.enabled) {
+                runCatching { CarPhoneLinkManager.scanWifiPeers(context) }
+            }
         }
     }
 
@@ -108,6 +107,7 @@ fun CarPhoneLinkOverlay(
         }
     }
 
+    val isWideCockpit = _linkCfg.screenWidthDp >= 1200
     Dialog(
         onDismissRequest = safeDismiss,
         properties = DialogProperties(
@@ -125,13 +125,13 @@ fun CarPhoneLinkOverlay(
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth(0.94f)
-                .widthIn(max = 980.dp)
-                .fillMaxHeight(0.88f)
+                .fillMaxWidth(if (isWideCockpit) 0.90f else 0.94f)
+                .widthIn(max = if (isWideCockpit) 1480.dp else 980.dp)
+                .fillMaxHeight(if (isWideCockpit) 0.90f else 0.88f)
                 .clip(RoundedCornerShape(22.dp))
                 .background(bgMain)
                 .border(1.2.dp, border, RoundedCornerShape(22.dp))
-                .padding(16.dp),
+                .padding(if (isWideCockpit) 20.dp else 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             val dotColor = when {

@@ -31,6 +31,7 @@ class UnifiedMusicService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
     private var player: ExoPlayer? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    @Volatile private var isForegroundActive = false
 
     @OptIn(UnstableApi::class)
     override fun onCreate() {
@@ -73,14 +74,23 @@ class UnifiedMusicService : MediaSessionService() {
         val st = UnifiedMusicController.state.value
         val title = st.currentTrack?.title ?: "Binz 统一音乐播放器"
         val artist = st.currentTrack?.artist ?: "后台播放服务运行中"
-        promoteForeground(title, artist, st.isPlaying)
+        if (!isForegroundActive) {
+            promoteForeground(title, artist, st.isPlaying)
+        }
         return START_STICKY
     }
 
     fun updatePlaybackNotification(title: String, artist: String, isPlaying: Boolean) {
         if (isPlaying) {
             runCatching { wakeLock?.takeIf { !it.isHeld }?.acquire(4 * 60 * 60 * 1000L) }
-            promoteForeground(title, artist, true)
+            if (!isForegroundActive) {
+                promoteForeground(title, artist, true)
+            } else {
+                runCatching {
+                    val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+                    nm.notify(NOTIF_ID, buildNotification(title, artist, true))
+                }
+            }
         } else {
             runCatching { wakeLock?.takeIf { it.isHeld }?.release() }
             runCatching {
@@ -93,6 +103,7 @@ class UnifiedMusicService : MediaSessionService() {
     private fun promoteForeground(title: String, artist: String, isPlaying: Boolean) {
         runCatching {
             startForeground(NOTIF_ID, buildNotification(title, artist, isPlaying))
+            isForegroundActive = true
         }
     }
 

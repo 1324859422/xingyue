@@ -235,6 +235,35 @@ object UnifiedMusicController {
                     sourceStates = it.sourceStates + srcMap
                 )
             }
+            // 即使未开启自动播放，也在后台预拉取上次曲目的歌词与封面主色调，打开首页和播放器即可看到
+            scope.launch(Dispatchers.IO) {
+                val prov = providerFor(track.sourceType)
+                if (prov != null) {
+                    val lrcList = prov.getLyrics(track).getOrDefault(emptyList())
+                    if (lrcList.isNotEmpty()) {
+                        runOnMain {
+                            val cur = _state.value
+                            if (cur.currentTrack?.uniqueKey == track.uniqueKey) {
+                                val lyricIdx = findLyricIndex(lrcList, cur.positionMs)
+                                _state.update {
+                                    it.copy(lyrics = lrcList, activeLyricIndex = lyricIdx)
+                                }
+                            }
+                        }
+                    }
+                }
+                if (track.coverUrl.isNotBlank()) {
+                    val bmp = fetchCoverBitmap(track.coverUrl)
+                    val argb = bmp?.let { extractAccentArgb(it) } ?: 0
+                    if (argb != 0) {
+                        runOnMain {
+                            if (_state.value.currentTrack?.uniqueKey == track.uniqueKey) {
+                                _state.update { it.copy(coverDominantArgb = argb) }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
