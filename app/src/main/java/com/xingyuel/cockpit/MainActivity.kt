@@ -400,7 +400,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) enableImmersiveFullscreen()
+        if (hasFocus && !com.xingyuel.cockpit.ui.AvmSideDockController.isAvmWindowOpen.value) {
+            enableImmersiveFullscreen()
+        }
     }
 
     private fun enableImmersiveFullscreen() {

@@ -664,6 +664,30 @@ private fun PlayerControlColumn(
                     overflow = TextOverflow.Ellipsis
                 )
             }
+            val playingTrack = state.currentTrack
+            if (!isExternalMode && playingTrack != null && playingTrack.sourceType != state.activeSource) {
+                Spacer(Modifier.height(6.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(accent.copy(alpha = 0.16f))
+                        .border(1.dp, accent.copy(alpha = 0.5f), RoundedCornerShape(999.dp))
+                        .clickable {
+                            UnifiedMusicController.selectSource(playingTrack.sourceType)
+                            UnifiedMusicController.setRightTab(PlayerRightTab.LYRICS)
+                        }
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = "${if (state.isPlaying) "♪ 正在播放" else "已暂停"}：${playingTrack.sourceType.shortLabel} · ${playingTrack.title}",
+                        color = accent,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
         }
 
         // 粗进度条（拖动期间冻结外部回调，松手才 seek）
@@ -769,8 +793,18 @@ private fun PlayerContentColumn(
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    PlayerRightTab.entries.forEach { tab ->
+                    val visibleTabs = when (state.activeSource) {
+                        SourceType.LOCAL -> listOf(PlayerRightTab.DAILY, PlayerRightTab.SEARCH, PlayerRightTab.QUEUE)
+                        SourceType.BILIBILI -> listOf(PlayerRightTab.PLAYLISTS, PlayerRightTab.SEARCH, PlayerRightTab.QUEUE, PlayerRightTab.LYRICS)
+                        else -> PlayerRightTab.entries.toList()
+                    }
+                    visibleTabs.forEach { tab ->
                         val selected = state.rightTab == tab
+                        val tabLabel = if (state.activeSource == SourceType.LOCAL && tab == PlayerRightTab.DAILY) {
+                            "全部"
+                        } else if (state.activeSource == SourceType.BILIBILI && tab == PlayerRightTab.PLAYLISTS) {
+                            "分区"
+                        } else tab.label
                         Box(
                             modifier = Modifier
                                 .height(32.dp)
@@ -786,7 +820,7 @@ private fun PlayerContentColumn(
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = tab.label,
+                                text = tabLabel,
                                 color = if (selected) accent else palette.textSecondary,
                                 fontSize = 12.sp,
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,

@@ -447,11 +447,13 @@ object AdvancedVhalBridge {
             return true
         }
         val vhalOk = setAvm360(context, true)
-        if (vhalOk) return true
-        // V17.12 保守兜底：仅在 VHAL 明确不可用/冷却外时才尝试拉起原车 Activity
-        val now = System.currentTimeMillis()
-        if ((now - lastAvmWriteMs) < AVM_WRITE_COOLDOWN_MS && lastAvmWriteState == true) {
-            return false
+        if (vhalOk) {
+            // V17.15 实车开机后 VHAL setFunction 可能仅返回 IPC 成功但泊车服务未就绪；等待确认一次，未拉起则兜底拉起 Activity
+            runCatching { Thread.sleep(650L) }
+            if (isAvm360Active(context) == true) {
+                com.xingyuel.cockpit.ui.AvmSideDockController.setAvmWindowOpen(true)
+                return true
+            }
         }
         val started = runCatching {
             val intent = Intent().apply {
@@ -464,7 +466,7 @@ object AdvancedVhalBridge {
         if (started) {
             com.xingyuel.cockpit.ui.AvmSideDockController.setAvmWindowOpen(true)
         }
-        return started
+        return started || vhalOk
     }
 
     fun toggleAvm360(context: Context, fallbackCurrentlyOn: Boolean = false): Boolean {

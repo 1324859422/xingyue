@@ -44,7 +44,17 @@ class BootReceiver : BroadcastReceiver() {
                     putExtra("restore_cast_from_boot", true)
                 }
             }
-            runCatching { context.startActivity(launch) }
+            if (isPackageUpdated) {
+                runCatching { context.startActivity(launch) }
+            } else {
+                // V17.15 延迟 4 秒拉起主界面，避免开机抢占窗口焦点导致原车 360/泊车服务未就绪
+                val pending = goAsync()
+                val appCtx = context.applicationContext
+                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                    runCatching { appCtx.startActivity(launch) }
+                    runCatching { pending.finish() }
+                }, 4000L)
+            }
         }
     }
 }

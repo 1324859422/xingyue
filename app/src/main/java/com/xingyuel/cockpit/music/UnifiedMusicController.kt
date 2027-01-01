@@ -496,10 +496,16 @@ object UnifiedMusicController {
     }
 
     fun setRightTab(tab: PlayerRightTab) {
-        _state.update { it.copy(rightTab = tab, selectedPlaylist = null) }
+        _state.update { st ->
+            val prev = st.sourceStates[st.activeSource] ?: SourceTabState()
+            st.copy(
+                rightTab = tab,
+                sourceStates = st.sourceStates + (st.activeSource to prev.copy(rightTab = tab, selectedPlaylist = st.selectedPlaylist))
+            )
+        }
         when (tab) {
-            PlayerRightTab.DAILY -> loadRecommendations()
-            PlayerRightTab.PLAYLISTS -> loadPlaylists()
+            PlayerRightTab.DAILY -> if (_state.value.recommendations.isEmpty()) loadRecommendations()
+            PlayerRightTab.PLAYLISTS -> if (_state.value.playlists.isEmpty()) loadPlaylists()
             else -> Unit
         }
     }
@@ -637,6 +643,10 @@ object UnifiedMusicController {
         val reqSource = _state.value.activeSource
         val provider = providerFor(reqSource) ?: return
         if (reqSource == SourceType.NETEASE && !_state.value.neteaseAccount.isLoggedIn) {
+            _state.update { it.copy(playlists = emptyList(), isLoadingList = false) }
+            return
+        }
+        if (reqSource == SourceType.QQ && !_state.value.qqAccount.isLoggedIn) {
             _state.update { it.copy(playlists = emptyList(), isLoadingList = false) }
             return
         }
