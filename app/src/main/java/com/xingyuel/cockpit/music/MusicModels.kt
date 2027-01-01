@@ -114,6 +114,7 @@ data class ChannelCheckResult(
 )
 
 data class SourceTabState(
+    val rightTab: PlayerRightTab? = null,
     val recommendations: List<TrackItem> = emptyList(),
     val playlists: List<PlaylistItem> = emptyList(),
     val selectedPlaylist: PlaylistItem? = null,

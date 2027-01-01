@@ -494,6 +494,7 @@ object UnifiedMusicController {
 
     private fun saveCurrentIntoSourceMap(st: UnifiedPlayerState): Map<SourceType, SourceTabState> {
         val snap = SourceTabState(
+            rightTab = st.rightTab,
             recommendations = st.recommendations,
             playlists = st.playlists,
             selectedPlaylist = st.selectedPlaylist,
@@ -514,13 +515,13 @@ object UnifiedMusicController {
         }
         val savedMap = saveCurrentIntoSourceMap(cur)
         val restored = savedMap[source] ?: SourceTabState()
-        val nextTab = when {
+        val nextTab = restored.rightTab ?: when {
             source == SourceType.EXTERNAL -> PlayerRightTab.PLAYLISTS
             source == SourceType.LOCAL -> PlayerRightTab.DAILY
             source == SourceType.QQ && !cur.qqAccount.isLoggedIn -> PlayerRightTab.PLAYLISTS
-            source == SourceType.BILIBILI -> if (cur.rightTab == PlayerRightTab.LYRICS) PlayerRightTab.PLAYLISTS else cur.rightTab
+            source == SourceType.BILIBILI -> PlayerRightTab.PLAYLISTS
             source == SourceType.NETEASE && !cur.neteaseAccount.isLoggedIn -> PlayerRightTab.PLAYLISTS
-            else -> cur.rightTab
+            else -> PlayerRightTab.LYRICS
         }
         _state.update {
             it.copy(

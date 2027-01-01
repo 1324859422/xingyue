@@ -113,6 +113,7 @@ class ClusterPresentation(
     }
 
     fun updateSkin(newSkin: ClusterSkin) {
+        if (newSkin.id == skin.id && newSkin.customImagePath == skin.customImagePath && newSkin.bgDrawableRes == skin.bgDrawableRes) return
         val changed = newSkin.id != skin.id
         skin = newSkin
         canvasView?.update(skin, latestSnapshot, triggerIntro = changed)
@@ -164,10 +165,6 @@ class ClusterPresentation(
                 } else {
                     val iv = android.widget.ImageView(context).apply {
                         scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
-                        runCatching {
-                            val bmp = BitmapFactory.decodeFile(activePath)
-                            if (bmp != null) setImageBitmap(bmp)
-                        }
                     }
                     bg.addView(
                         iv,
@@ -176,6 +173,26 @@ class ClusterPresentation(
                             android.widget.FrameLayout.LayoutParams.MATCH_PARENT
                         )
                     )
+                    Thread {
+                        val bmp = runCatching {
+                            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                            BitmapFactory.decodeFile(activePath, bounds)
+                            var sample = 1
+                            while (bounds.outWidth / sample > 1920 || bounds.outHeight / sample > 1080) {
+                                sample *= 2
+                            }
+                            BitmapFactory.decodeFile(
+                                activePath,
+                                BitmapFactory.Options().apply {
+                                    inSampleSize = sample
+                                    inPreferredConfig = Bitmap.Config.RGB_565
+                                }
+                            )
+                        }.getOrNull()
+                        if (bmp != null && currentBgPath == activePath) {
+                            iv.post { iv.setImageBitmap(bmp) }
+                        }
+                    }.start()
                 }
                 bg.alpha = 0.85f
             }
@@ -347,17 +364,54 @@ class ClusterNativeView(context: Context) : View(context) {
         skin = newSkin
         snapshot = newSnapshot
         if (cachedImagePath != newSkin.customImagePath || cachedDrawableRes != newSkin.bgDrawableRes) {
-            cachedImagePath = newSkin.customImagePath
-            cachedDrawableRes = newSkin.bgDrawableRes
-            cachedBitmap = when {
-                newSkin.customImagePath != null -> {
-                    val f = File(newSkin.customImagePath)
-                    if (f.exists()) runCatching { BitmapFactory.decodeFile(newSkin.customImagePath) }.getOrNull() else null
-                }
-                newSkin.bgDrawableRes != null -> {
-                    runCatching { BitmapFactory.decodeResource(resources, newSkin.bgDrawableRes) }.getOrNull()
-                }
-                else -> null
+            val targetPath = newSkin.customImagePath
+            val targetRes = newSkin.bgDrawableRes
+            cachedImagePath = targetPath
+            cachedDrawableRes = targetRes
+            cachedBitmap = null
+            if (targetPath != null || targetRes != null) {
+                val resRef = resources
+                Thread {
+                    val bmp = when {
+                        targetPath != null -> {
+                            val f = File(targetPath)
+                            if (f.exists()) runCatching {
+                                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                                BitmapFactory.decodeFile(targetPath, bounds)
+                                var sample = 1
+                                while (bounds.outWidth / sample > 1920 || bounds.outHeight / sample > 1080) sample *= 2
+                                BitmapFactory.decodeFile(
+                                    targetPath,
+                                    BitmapFactory.Options().apply {
+                                        inSampleSize = sample
+                                        inPreferredConfig = Bitmap.Config.RGB_565
+                                    }
+                                )
+                            }.getOrNull() else null
+                        }
+                        targetRes != null -> runCatching {
+                            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                            BitmapFactory.decodeResource(resRef, targetRes, bounds)
+                            var sample = 1
+                            while (bounds.outWidth / sample > 1920 || bounds.outHeight / sample > 1080) sample *= 2
+                            BitmapFactory.decodeResource(
+                                resRef,
+                                targetRes,
+                                BitmapFactory.Options().apply {
+                                    inSampleSize = sample
+                                    inPreferredConfig = Bitmap.Config.RGB_565
+                                }
+                            )
+                        }.getOrNull()
+                        else -> null
+                    }
+                    post {
+                        if (cachedImagePath == targetPath && cachedDrawableRes == targetRes) {
+                            cachedBitmap = bmp
+                            invalidate()
+                        }
+                    }
+                }.start()
             }
         }
         if (triggerIntro || skinChanged) {

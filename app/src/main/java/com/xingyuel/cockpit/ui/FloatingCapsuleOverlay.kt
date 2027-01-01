@@ -81,6 +81,12 @@ sealed class FloatingCapsuleMenu {
         val onSelectFx: (Int) -> Unit,
         override val autoDismissMs: Long = 10000L
     ) : FloatingCapsuleMenu()
+
+    data class PassengerScreenMenu(
+        val selectedMode: com.xingyuel.cockpit.automation.PassengerScreenMode,
+        val onSelect: (com.xingyuel.cockpit.automation.PassengerScreenMode) -> Unit,
+        override val autoDismissMs: Long = 4000L
+    ) : FloatingCapsuleMenu()
 }
 
 data class FloatingCapsuleMenuState(
@@ -113,7 +119,7 @@ object FloatingCapsuleBus {
 
 /**
  * 根布局最顶层统一的「顶部悬浮灵动胶囊」Overlay：
- * - 层 1（点击外部遮罩）：仅在交互菜单展开时显示
+ * - 层 1（点击外部遮罩）：仅在交互菜单展开时显示（档位/副驾屏快捷胶囊不拦截下方点击，支持连点原地刷新）
  * - 层 2（交互悬浮菜单）：固定锚定 top = 58.dp，绝不受上方状态提示出现/消失影响（0px 位移）
  * - 层 3（单槽位状态提示胶囊）：固定锚定 top = 10.dp，新消息平滑覆盖，禁止叠罗汉
  */
@@ -152,9 +158,13 @@ fun GlobalFloatingCapsuleOverlay(
     val capsulePillBg = if (isDark) Color(0xFF1E293B) else Color(0xFFE2E8F0)
     val capsuleBorder = if (isDark) Color(0xFF334155) else Color(0xFFCBD5E1)
 
+    val blocksOutsideTouch = activeMenu != null &&
+        activeMenu !is FloatingCapsuleMenu.SeatLevelMenu &&
+        activeMenu !is FloatingCapsuleMenu.PassengerScreenMenu
+
     Box(modifier = Modifier.fillMaxSize()) {
-        // 层 1：点击外部收起交互式悬浮胶囊（极轻透明遮罩，避免屏幕发灰）
-        if (activeMenu != null) {
+        // 层 1：点击外部收起交互式悬浮胶囊（档位/副驾屏快捷胶囊不遮挡不拦截，可连续点底栏原地换挡）
+        if (blocksOutsideTouch) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -234,6 +244,98 @@ fun GlobalFloatingCapsuleOverlay(
                                             }
                                         }
                                         .padding(horizontal = 12.dp, vertical = 6.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = lbl,
+                                        color = pillText,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(CircleShape)
+                                    .background(capsulePillBg)
+                                    .noRippleClickable { FloatingCapsuleBus.dismiss() },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("×", color = capsuleTextSecondary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+
+                    is FloatingCapsuleMenu.PassengerScreenMenu -> {
+                        val modeColor: (com.xingyuel.cockpit.automation.PassengerScreenMode) -> Color = { m ->
+                            when (m) {
+                                com.xingyuel.cockpit.automation.PassengerScreenMode.ALWAYS_ON -> Color(0xFFF97316)
+                                com.xingyuel.cockpit.automation.PassengerScreenMode.ALWAYS_OFF -> Color(0xFF64748B)
+                                com.xingyuel.cockpit.automation.PassengerScreenMode.DEFAULT -> accent
+                            }
+                        }
+                        val activeAccent by androidx.compose.animation.animateColorAsState(
+                            targetValue = modeColor(menu.selectedMode),
+                            animationSpec = tween(200),
+                            label = "capsule_pass_accent"
+                        )
+                        Row(
+                            modifier = Modifier
+                                .shadow(10.dp, RoundedCornerShape(999.dp))
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(capsuleBg)
+                                .border(1.3.dp, activeAccent.copy(alpha = 0.72f), RoundedCornerShape(999.dp))
+                                .noRippleClickable {}
+                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "副驾屏",
+                                color = capsuleTextPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(end = 4.dp)
+                            )
+                            listOf(
+                                com.xingyuel.cockpit.automation.PassengerScreenMode.DEFAULT to "默认",
+                                com.xingyuel.cockpit.automation.PassengerScreenMode.ALWAYS_ON to "开",
+                                com.xingyuel.cockpit.automation.PassengerScreenMode.ALWAYS_OFF to "关"
+                            ).forEach { (mode, lbl) ->
+                                val sel = menu.selectedMode == mode
+                                val col = modeColor(mode)
+                                val pillBg by androidx.compose.animation.animateColorAsState(
+                                    targetValue = if (sel) col else capsulePillBg,
+                                    animationSpec = tween(180),
+                                    label = "pass_mode_bg_${mode.name}"
+                                )
+                                val pillBorder by androidx.compose.animation.animateColorAsState(
+                                    targetValue = if (sel) col else capsuleBorder,
+                                    animationSpec = tween(180),
+                                    label = "pass_mode_bd_${mode.name}"
+                                )
+                                val pillText by androidx.compose.animation.animateColorAsState(
+                                    targetValue = if (sel) Color.White else capsuleTextPrimary,
+                                    animationSpec = tween(180),
+                                    label = "pass_mode_tx_${mode.name}"
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(pillBg)
+                                        .border(1.dp, pillBorder, RoundedCornerShape(999.dp))
+                                        .bubbleClickable {
+                                            menu.onSelect(mode)
+                                            FloatingCapsuleBus.updateIfOpen { cur ->
+                                                if (cur is FloatingCapsuleMenu.PassengerScreenMenu) cur.copy(selectedMode = mode) else cur
+                                            }
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 6.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(

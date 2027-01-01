@@ -612,8 +612,11 @@ class MainActivity : ComponentActivity() {
         }
         if (pres == null) {
             if (dimSwitchActive) {
-                GeelyDimProjection.setProjection(false, this)
+                val appCtx = applicationContext
                 dimSwitchActive = false
+                Thread {
+                    runCatching { GeelyDimProjection.setProjection(false, appCtx, 0) }
+                }.start()
             }
             showQuickToast("投射失败：请先在「权限自检」授予悬浮窗权限")
             return false
@@ -7401,22 +7404,57 @@ private fun ControlScreen(
                     hvacHint = if (nextOn) "已开启原厂 360 全景影像" else "已关闭 360 全景影像"
                     CockpitBannerBus.show(hvacHint)
                 }
+                val autoCfgQuick by com.xingyuel.cockpit.automation.AutomationPrefs.config.collectAsState()
+                val curPassMode = autoCfgQuick.passengerScreenMode
                 TactileIconButton(
-                    label = if (quickPassScreenOn) "副驾屏开" else "副驾屏关",
+                    label = when (curPassMode) {
+                        com.xingyuel.cockpit.automation.PassengerScreenMode.ALWAYS_ON -> "副驾屏开"
+                        com.xingyuel.cockpit.automation.PassengerScreenMode.ALWAYS_OFF -> "副驾屏关"
+                        com.xingyuel.cockpit.automation.PassengerScreenMode.DEFAULT -> "副驾默认"
+                    },
                     iconType = CarQuickIconType.PASSENGER_SCREEN,
-                    active = quickPassScreenOn,
-                    activeColor = Color(0xFFF97316),
+                    active = curPassMode != com.xingyuel.cockpit.automation.PassengerScreenMode.ALWAYS_OFF,
+                    activeColor = when (curPassMode) {
+                        com.xingyuel.cockpit.automation.PassengerScreenMode.ALWAYS_ON -> Color(0xFFF97316)
+                        com.xingyuel.cockpit.automation.PassengerScreenMode.ALWAYS_OFF -> Color(0xFF64748B)
+                        com.xingyuel.cockpit.automation.PassengerScreenMode.DEFAULT -> ui.accent
+                    },
                     bgInactive = ui.bgPanel,
                     borderInactive = ui.border,
                     textInactive = ui.textPrimary,
                     modifier = btnMod2
                 ) {
                     floatingSeatTarget = null
-                    val next = !quickPassScreenOn
-                    quickPassScreenOn = next
-                    com.xingyuel.cockpit.automation.AdvancedVhalBridge.setPassengerScreen(context, next)
-                    hvacHint = if (next) "已点亮副驾娱乐屏" else "已关闭副驾娱乐屏"
-                    CockpitBannerBus.show(hvacHint)
+                    val applyPassMode: (com.xingyuel.cockpit.automation.PassengerScreenMode) -> Unit = { mode ->
+                        com.xingyuel.cockpit.automation.AutomationPrefs.update(context) { it.copy(passengerScreenMode = mode) }
+                        when (mode) {
+                            com.xingyuel.cockpit.automation.PassengerScreenMode.ALWAYS_ON -> {
+                                quickPassScreenOn = true
+                                com.xingyuel.cockpit.automation.AdvancedVhalBridge.setPassengerScreen(context, true)
+                                hvacHint = "副驾屏：保持常亮（开）"
+                            }
+                            com.xingyuel.cockpit.automation.PassengerScreenMode.ALWAYS_OFF -> {
+                                quickPassScreenOn = false
+                                com.xingyuel.cockpit.automation.AdvancedVhalBridge.setPassengerScreen(context, false)
+                                hvacHint = "副驾屏：保持关闭（关）"
+                            }
+                            com.xingyuel.cockpit.automation.PassengerScreenMode.DEFAULT -> {
+                                hvacHint = "副驾屏：原厂默认策略"
+                            }
+                        }
+                    }
+                    val nextMode = when (curPassMode) {
+                        com.xingyuel.cockpit.automation.PassengerScreenMode.DEFAULT -> com.xingyuel.cockpit.automation.PassengerScreenMode.ALWAYS_ON
+                        com.xingyuel.cockpit.automation.PassengerScreenMode.ALWAYS_ON -> com.xingyuel.cockpit.automation.PassengerScreenMode.ALWAYS_OFF
+                        com.xingyuel.cockpit.automation.PassengerScreenMode.ALWAYS_OFF -> com.xingyuel.cockpit.automation.PassengerScreenMode.DEFAULT
+                    }
+                    applyPassMode(nextMode)
+                    FloatingCapsuleBus.show(
+                        FloatingCapsuleMenu.PassengerScreenMenu(
+                            selectedMode = nextMode,
+                            onSelect = applyPassMode
+                        )
+                    )
                 }
                 TactileIconButton(
                     label = if (quickNightMode) "黑夜模式" else "白天模式",
@@ -7473,7 +7511,6 @@ private fun ControlScreen(
                     onUpdate(snapshot.copy(driverSeatHeat = next, driverSeatVent = nextVent))
                     floatingSeatTarget = null
                     hvacHint = if (next == 0) "已关闭主驾座椅加热" else "主驾座椅加热：${next}档"
-                    CockpitBannerBus.show(hvacHint)
                     FloatingCapsuleBus.show(
                         FloatingCapsuleMenu.SeatLevelMenu(
                             title = "主驾加热",
@@ -7486,7 +7523,7 @@ private fun ControlScreen(
                                     0
                                 } else snapshot.driverSeatVent
                                 onUpdate(snapshot.copy(driverSeatHeat = lv, driverSeatVent = nv))
-                                CockpitBannerBus.show(if (lv == 0) "已关闭主驾座椅加热" else "主驾座椅加热：${lv}档")
+                                hvacHint = if (lv == 0) "已关闭主驾座椅加热" else "主驾座椅加热：${lv}档"
                             }
                         )
                     )
@@ -7511,7 +7548,6 @@ private fun ControlScreen(
                     onUpdate(snapshot.copy(driverSeatVent = next, driverSeatHeat = nextHeat))
                     floatingSeatTarget = null
                     hvacHint = if (next == 0) "已关闭主驾座椅通风" else "主驾座椅通风：${next}档"
-                    CockpitBannerBus.show(hvacHint)
                     FloatingCapsuleBus.show(
                         FloatingCapsuleMenu.SeatLevelMenu(
                             title = "主驾通风",
@@ -7524,7 +7560,7 @@ private fun ControlScreen(
                                     0
                                 } else snapshot.driverSeatHeat
                                 onUpdate(snapshot.copy(driverSeatVent = lv, driverSeatHeat = nh))
-                                CockpitBannerBus.show(if (lv == 0) "已关闭主驾座椅通风" else "主驾座椅通风：${lv}档")
+                                hvacHint = if (lv == 0) "已关闭主驾座椅通风" else "主驾座椅通风：${lv}档"
                             }
                         )
                     )
@@ -7545,7 +7581,6 @@ private fun ControlScreen(
                     onUpdate(snapshot.copy(passengerSeatHeat = next))
                     floatingSeatTarget = null
                     hvacHint = if (next == 0) "已关闭副驾座椅加热" else "副驾座椅加热：${next}档"
-                    CockpitBannerBus.show(hvacHint)
                     FloatingCapsuleBus.show(
                         FloatingCapsuleMenu.SeatLevelMenu(
                             title = "副驾加热",
@@ -7554,7 +7589,7 @@ private fun ControlScreen(
                             onSelect = { lv ->
                                 onBridge.setSeatLevel(CarProperties.SEAT_HEATING, CarProperties.AREA_SEAT_PASSENGER, lv)
                                 onUpdate(snapshot.copy(passengerSeatHeat = lv))
-                                CockpitBannerBus.show(if (lv == 0) "已关闭副驾座椅加热" else "副驾座椅加热：${lv}档")
+                                hvacHint = if (lv == 0) "已关闭副驾座椅加热" else "副驾座椅加热：${lv}档"
                             }
                         )
                     )
@@ -9764,18 +9799,21 @@ private fun ClusterCastScreen(
             expandedCastMenu = null
         }
     }
-    var liveNaviMode by remember { mutableStateOf(GeelyDimProjection.getStatusInt()) }
+    var liveNaviMode by remember { mutableStateOf<Int?>(null) }
     val dimCtx = LocalContext.current
     val isCompact = LocalCompactLayout.current
-    // V15.53 实时检测当前是否投屏与原车 DIM 档位，同步按钮状态
+    // V17.11 后台 IO 线程轮询原车 DIM 档位，彻底消除主线程同步 Binder IPC 卡顿
     LaunchedEffect(casting) {
         while (true) {
-            kotlinx.coroutines.delay(1500L)
-            liveNaviMode = GeelyDimProjection.getStatusInt()
+            val polled = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { GeelyDimProjection.getStatusInt() }.getOrNull()
+            }
+            liveNaviMode = polled
             if (casting && ClusterOverlayConfig.activePresentation?.get() == null) {
                 onToggleCast()
                 break
             }
+            kotlinx.coroutines.delay(2000L)
         }
     }
     Box(modifier = Modifier.fillMaxSize()) {

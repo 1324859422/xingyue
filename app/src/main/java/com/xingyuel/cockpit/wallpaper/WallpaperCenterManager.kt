@@ -412,10 +412,6 @@ class MediaOverlayPresentation(
             } else {
                 val iv = ImageView(context).apply {
                     scaleType = ImageView.ScaleType.CENTER_CROP
-                    runCatching {
-                        val bmp = BitmapFactory.decodeFile(mediaPath)
-                        if (bmp != null) setImageBitmap(bmp)
-                    }
                 }
                 root.addView(
                     iv,
@@ -424,6 +420,24 @@ class MediaOverlayPresentation(
                         FrameLayout.LayoutParams.MATCH_PARENT
                     )
                 )
+                Thread {
+                    val bmp = runCatching {
+                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        BitmapFactory.decodeFile(mediaPath, bounds)
+                        var sample = 1
+                        while (bounds.outWidth / sample > 1920 || bounds.outHeight / sample > 1080) {
+                            sample *= 2
+                        }
+                        val opts = BitmapFactory.Options().apply {
+                            inSampleSize = sample
+                            inPreferredConfig = android.graphics.Bitmap.Config.RGB_565
+                        }
+                        BitmapFactory.decodeFile(mediaPath, opts)
+                    }.getOrNull()
+                    if (bmp != null) {
+                        iv.post { iv.setImageBitmap(bmp) }
+                    }
+                }.start()
             }
         } else {
             // 默认极简时钟屏保

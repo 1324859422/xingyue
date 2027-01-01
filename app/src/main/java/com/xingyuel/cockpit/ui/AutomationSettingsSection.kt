@@ -234,26 +234,7 @@ fun AutomationSettingsSection(
 
     val rightColumn: @Composable (Modifier) -> Unit = { mod ->
         Column(modifier = mod, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            // 4. 副驾娱乐屏控制
-            SettingsGroupCard(
-                badge = "副",
-                badgeColor = Color(0xFFFF9F0A),
-                title = "副驾娱乐屏控制",
-                subtitle = "熄火后自动交还原厂控制，不耗电瓶",
-                bgPanel = bgPanel,
-                border = border,
-                textPrimary = textPrimary,
-                textSecondary = textSecondary
-            ) {
-                ModePillRow(
-                    label = "行车时副驾屏策略",
-                    options = PassengerScreenMode.values().map { it to it.label },
-                    selected = cfg.passengerScreenMode,
-                    accent = accent, bgCard = bgCard, border = border, textPrimary = textPrimary
-                ) { m -> updateCfg { it.copy(passengerScreenMode = m) } }
-            }
-
-            // 5. 原车高德导航与车况补强
+            // 4. 原车高德导航与车况补强
             SettingsGroupCard(
                 badge = "导",
                 badgeColor = Color(0xFF64D2FF),
