@@ -140,12 +140,18 @@ object SteeringAngle360Controller {
             belowSinceMs = 0L
             if (aboveSinceMs == 0L) aboveSinceMs = now
             else if (now - aboveSinceMs >= OPEN_DEBOUNCE_MS) {
-                openedByUs = true
                 aboveSinceMs = 0L
                 avmActionJob?.cancel()
                 avmActionJob = ioScope.launch {
                     withTimeoutOrNull(ACTION_TIMEOUT_MS) {
-                        runCatching { AdvancedVhalBridge.launchAvm360(appCtx) }
+                        val alreadyOpen = runCatching { AdvancedVhalBridge.isAvm360Active(appCtx) }.getOrNull() == true
+                        if (alreadyOpen) {
+                            // 原车 360（如打转向灯）已处于打开状态，不重复写入、也不抢占关闭权
+                            openedByUs = false
+                        } else {
+                            val ok = runCatching { AdvancedVhalBridge.launchAvm360(appCtx) }.getOrDefault(false)
+                            if (ok) openedByUs = true
+                        }
                     }
                 }
             }
@@ -158,7 +164,10 @@ object SteeringAngle360Controller {
                 avmActionJob?.cancel()
                 avmActionJob = ioScope.launch {
                     withTimeoutOrNull(ACTION_TIMEOUT_MS) {
-                        runCatching { AdvancedVhalBridge.setAvm360(appCtx, false) }
+                        val stillOpen = runCatching { AdvancedVhalBridge.isAvm360Active(appCtx) }.getOrNull() != false
+                        if (stillOpen) {
+                            runCatching { AdvancedVhalBridge.setAvm360(appCtx, false) }
+                        }
                     }
                 }
             }

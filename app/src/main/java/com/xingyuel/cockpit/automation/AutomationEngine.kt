@@ -367,6 +367,10 @@ object AutomationEngine {
         if ((directPD || viaPND) && (now - lastPd360LaunchMs) >= cfg.pdAuto360CooldownSec * 1000L) {
             lastPd360LaunchMs = now
             leftParkAtMs = 0L
+            if (AdvancedVhalBridge.isAvm360Active(ctx) == true) {
+                updateEvent("360 已处于开启状态，跳过重复拉起")
+                return
+            }
             val ok = AdvancedVhalBridge.launchAvm360(ctx)
             updateEvent(if (ok) "P→D 已自动开启 360" else "P→D 尝试开启 360 失败")
         }

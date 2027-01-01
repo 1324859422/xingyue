@@ -638,6 +638,9 @@ class MainActivity : ComponentActivity() {
         val prevHandler = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
             runCatching {
+                com.xingyuel.cockpit.storage.CrashLogStore.recordCrash(appCtx, thread, throwable)
+            }
+            runCatching {
                 val casting = isDimActiveForCrash || ClusterOverlayConfig.activePresentation?.get() != null
                 if (casting) {
                     appCtx.getSharedPreferences("xyl_prefs", Context.MODE_PRIVATE)
@@ -8627,8 +8630,85 @@ private fun ToolsScreen(
                         SmallToggle("开系统更新", false, ui, Modifier.weight(1f)) { onRunAdbAction("恢复系统 OTA 更新") { adbClient.setOtaEnabled(true) } }
                     }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        var showCrashLogModal by remember { mutableStateOf(false) }
+                        var crashLogText by remember { mutableStateOf<String?>(null) }
                         SmallToggle(if (simDriving) "停止试驾模拟" else "开启试驾模拟", simDriving, ui, Modifier.weight(1f), onToggleSimDriving)
                         SmallToggle("接口通道 / 数据字典", false, ui, Modifier.weight(1f), onOpenUnifiedProbe)
+                        SmallToggle("闪退日志", false, ui, Modifier.weight(0.75f)) {
+                            crashLogText = com.xingyuel.cockpit.storage.CrashLogStore.readLatestCrash(context)
+                            showCrashLogModal = true
+                        }
+                        if (showCrashLogModal) {
+                            androidx.compose.ui.window.Dialog(
+                                onDismissRequest = { showCrashLogModal = false },
+                                properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(Color.Black.copy(alpha = 0.65f))
+                                        .noRippleClickable { showCrashLogModal = false }
+                                        .padding(16.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth(0.94f)
+                                            .widthIn(max = 760.dp)
+                                            .fillMaxHeight(0.84f)
+                                            .clip(RoundedCornerShape(22.dp))
+                                            .background(ui.bgPanel)
+                                            .border(1.2.dp, ui.border, RoundedCornerShape(22.dp))
+                                            .noRippleClickable {}
+                                            .padding(16.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text("最近闪退 / 崩溃日志", color = ui.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                if (!crashLogText.isNullOrBlank()) {
+                                                    SmallToggle("复制全文", true, ui, Modifier.width(84.dp)) {
+                                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                                        cm?.setPrimaryClip(android.content.ClipData.newPlainText("BinzCrashLog", crashLogText))
+                                                        CockpitBannerBus.show("已复制闪退日志，可直接粘贴发送")
+                                                    }
+                                                    SmallToggle("清空", false, ui, Modifier.width(60.dp)) {
+                                                        com.xingyuel.cockpit.storage.CrashLogStore.clearLogs(context)
+                                                        crashLogText = null
+                                                        CockpitBannerBus.show("已清空崩溃日志")
+                                                    }
+                                                }
+                                                SmallToggle("关闭", false, ui, Modifier.width(60.dp)) {
+                                                    showCrashLogModal = false
+                                                }
+                                            }
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .weight(1f)
+                                                .clip(RoundedCornerShape(14.dp))
+                                                .background(ui.bgCard)
+                                                .border(1.dp, ui.border, RoundedCornerShape(14.dp))
+                                                .verticalScroll(rememberScrollState())
+                                                .padding(12.dp)
+                                        ) {
+                                            Text(
+                                                text = crashLogText ?: "暂无闪退记录（发生异常崩溃时会自动保存至此及 binzxy/崩溃日志）",
+                                                color = if (crashLogText != null) ui.textPrimary else ui.textSecondary,
+                                                fontSize = 10.5.sp,
+                                                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                                                lineHeight = 15.sp
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                     // V16.83 虚拟车机模拟（双机联调专用）
                     run {

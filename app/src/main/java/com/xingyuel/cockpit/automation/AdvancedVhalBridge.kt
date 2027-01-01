@@ -394,23 +394,45 @@ object AdvancedVhalBridge {
         }
     }
 
+    @Volatile private var lastAvmWriteMs: Long = 0L
+    @Volatile private var lastAvmWriteState: Boolean? = null
+    private const val AVM_WRITE_COOLDOWN_MS = 1200L
+
     fun setAvm360(context: Context, on: Boolean): Boolean {
         ensureInit(context)
+        val activeNow = isAvm360Active(context)
+        if (activeNow == on) {
+            com.xingyuel.cockpit.ui.AvmSideDockController.setAvmWindowOpen(on)
+            if (!on) SteeringAngle360Controller.resetState()
+            return true
+        }
+        val now = System.currentTimeMillis()
+        if (lastAvmWriteState == on && (now - lastAvmWriteMs) < AVM_WRITE_COOLDOWN_MS) {
+            return true
+        }
+        lastAvmWriteMs = now
+        lastAvmWriteState = on
+
         val v = if (on) 1 else 0
+        // 仅在 0 区写入失败时才回退 ZONE_GLOBAL，避免连续双写卡死亿咖通 360 泊车服务
         val ok0 = setFunctionValue(FUNC_AVM_360, v, 0)
-        val okGlobal = setFunctionValue(FUNC_AVM_360, v, ZONE_GLOBAL)
+        val ok = if (ok0) true else setFunctionValue(FUNC_AVM_360, v, ZONE_GLOBAL)
         com.xingyuel.cockpit.ui.AvmSideDockController.setAvmWindowOpen(on)
         if (!on) {
             SteeringAngle360Controller.resetState()
         }
-        return ok0 || okGlobal
+        return ok
     }
 
     fun launchAvm360(context: Context): Boolean {
-        com.xingyuel.cockpit.ui.AvmSideDockController.setAvmWindowOpen(true)
+        // 先检测原车 360（含转向灯自动弹出的 360）是否已经打开；已打开直接跳过，绝不重复写入/拉起
+        if (isAvm360Active(context) == true) {
+            com.xingyuel.cockpit.ui.AvmSideDockController.setAvmWindowOpen(true)
+            return true
+        }
         val vhalOk = setAvm360(context, true)
         if (vhalOk) return true
-        return runCatching {
+        val started = runCatching {
             val intent = Intent().apply {
                 component = ComponentName("com.ecarx.parking", "com.ecarx.parking.MainAvmActivity")
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
@@ -418,6 +440,10 @@ object AdvancedVhalBridge {
             context.startActivity(intent)
             true
         }.getOrDefault(false)
+        if (started) {
+            com.xingyuel.cockpit.ui.AvmSideDockController.setAvmWindowOpen(true)
+        }
+        return started
     }
 
     fun toggleAvm360(context: Context, fallbackCurrentlyOn: Boolean = false): Boolean {
