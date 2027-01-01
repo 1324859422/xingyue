@@ -46,6 +46,15 @@ import kotlin.random.Random
 @OptIn(UnstableApi::class)
 object UnifiedMusicController {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+
+    private fun runOnMain(block: () -> Unit) {
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            runCatching(block)
+        } else {
+            mainHandler.post { runCatching(block) }
+        }
+    }
 
     @Volatile
     private var appContext: Context? = null
@@ -57,6 +66,9 @@ object UnifiedMusicController {
     private var httpFactory: DefaultHttpDataSource.Factory? = null
     private var tickerJob: Job? = null
     private var qrPollJob: Job? = null
+    private var searchJob: Job? = null
+    private var playJob: Job? = null
+    private var wasPlayingBeforeCall = false
     private var retriedCurrentStream = false
 
     private val coverCache = LruCache<String, Bitmap>(24)
@@ -451,7 +463,8 @@ object UnifiedMusicController {
                 lastError = ""
             )
         }
-        scope.launch {
+        searchJob?.cancel()
+        searchJob = scope.launch {
             val res = provider.search(clean, 1)
             val list = res.getOrDefault(emptyList())
             _state.update { st ->
@@ -483,20 +496,23 @@ object UnifiedMusicController {
 
     fun playFromList(list: List<TrackItem>, index: Int) {
         if (list.isEmpty()) return
-        val safeIdx = index.coerceIn(0, list.lastIndex)
-        val track = list[safeIdx]
-        _state.update { st ->
-            val src = track.sourceType
-            val prev = st.sourceStates[src] ?: SourceTabState()
-            st.copy(
-                queue = list,
-                queueIndex = safeIdx,
-                activeSource = src,
-                sourceStates = st.sourceStates + (src to prev.copy(queue = list, queueIndex = safeIdx))
-            )
+        runOnMain {
+            val safeIdx = index.coerceIn(0, list.lastIndex)
+            val track = list[safeIdx]
+            _state.update { st ->
+                val src = track.sourceType
+                val prev = st.sourceStates[src] ?: SourceTabState()
+                st.copy(
+                    queue = list,
+                    queueIndex = safeIdx,
+                    activeSource = src,
+                    sourceStates = st.sourceStates + (src to prev.copy(queue = list, queueIndex = safeIdx))
+                )
+            }
+            retriedCurrentStream = false
+            playJob?.cancel()
+            playJob = scope.launch { playTrackInternal(track, keepQueue = true, isRetry = false) }
         }
-        retriedCurrentStream = false
-        scope.launch { playTrackInternal(track, keepQueue = true, isRetry = false) }
     }
 
     private suspend fun playTrackInternal(track: TrackItem, keepQueue: Boolean, isRetry: Boolean) {
@@ -598,81 +614,118 @@ object UnifiedMusicController {
     }
 
     fun togglePlayPause() {
-        val exo = player ?: run {
-            val cur = _state.value.currentTrack
-            if (cur != null) scope.launch { playTrackInternal(cur, keepQueue = true, isRetry = false) }
-            return
-        }
-        if (exo.isPlaying) {
-            exo.pause()
-        } else {
-            exo.play()
+        runOnMain {
+            val exo = player ?: run {
+                val cur = _state.value.currentTrack
+                if (cur != null) {
+                    playJob?.cancel()
+                    playJob = scope.launch { playTrackInternal(cur, keepQueue = true, isRetry = false) }
+                }
+                return@runOnMain
+            }
+            if (exo.isPlaying) exo.pause() else exo.play()
         }
     }
 
     fun pause() {
-        player?.pause()
+        runOnMain {
+            playJob?.cancel()
+            player?.pause()
+        }
     }
 
     fun resume() {
-        player?.play()
+        runOnMain { player?.play() }
+    }
+
+    fun onVoiceCallStarted() {
+        runOnMain {
+            val exo = player ?: return@runOnMain
+            wasPlayingBeforeCall = exo.isPlaying
+            if (exo.isPlaying) {
+                exo.pause()
+                _state.update { it.copy(statusMessage = "通话中已自动暂停音乐") }
+            }
+        }
+    }
+
+    fun onVoiceCallEnded() {
+        runOnMain {
+            if (wasPlayingBeforeCall) {
+                wasPlayingBeforeCall = false
+                player?.play()
+                _state.update { it.copy(statusMessage = "") }
+            }
+        }
     }
 
     fun seekTo(positionMs: Long) {
-        val exo = player ?: return
-        exo.seekTo(positionMs.coerceAtLeast(0L))
-        _state.update { it.copy(positionMs = positionMs.coerceAtLeast(0L)) }
+        val safePos = positionMs.coerceAtLeast(0L)
+        runOnMain {
+            player?.seekTo(safePos)
+            _state.update { it.copy(positionMs = safePos) }
+        }
     }
 
     fun playNext(autoEnded: Boolean = false) {
-        val st = _state.value
-        val q = st.queue
-        if (q.isEmpty()) return
-        val nextIdx = when (st.playMode) {
-            PlayMode.SINGLE -> if (autoEnded) st.queueIndex else (st.queueIndex + 1) % q.size
-            PlayMode.SHUFFLE -> if (q.size > 1) Random.nextInt(q.size) else 0
-            PlayMode.ORDER -> (st.queueIndex + 1) % q.size
+        runOnMain {
+            val st = _state.value
+            val q = st.queue
+            if (q.isEmpty()) return@runOnMain
+            val nextIdx = when (st.playMode) {
+                PlayMode.SINGLE -> if (autoEnded) st.queueIndex else (st.queueIndex + 1) % q.size
+                PlayMode.SHUFFLE -> if (q.size > 1) Random.nextInt(q.size) else 0
+                PlayMode.ORDER -> (st.queueIndex + 1) % q.size
+            }
+            playFromList(q, nextIdx)
         }
-        playFromList(q, nextIdx)
     }
 
     fun playPrev() {
-        val st = _state.value
-        val q = st.queue
-        if (q.isEmpty()) return
-        val prevIdx = if (st.queueIndex <= 0) q.lastIndex else st.queueIndex - 1
-        playFromList(q, prevIdx)
+        runOnMain {
+            val st = _state.value
+            val q = st.queue
+            if (q.isEmpty()) return@runOnMain
+            val prevIdx = if (st.queueIndex <= 0) q.lastIndex else st.queueIndex - 1
+            playFromList(q, prevIdx)
+        }
     }
 
     fun cyclePlayMode() {
-        _state.update { it.copy(playMode = it.playMode.next()) }
+        runOnMain { _state.update { it.copy(playMode = it.playMode.next()) } }
     }
 
     fun setPlayMode(mode: PlayMode) {
-        _state.update { it.copy(playMode = mode) }
+        runOnMain { _state.update { it.copy(playMode = mode) } }
     }
 
     fun cyclePlaybackSpeed() {
-        val speeds = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
-        val cur = _state.value.playbackSpeed
-        val idx = speeds.indexOfFirst { abs(it - cur) < 0.05f }
-        val next = speeds[(idx + 1) % speeds.size]
-        setPlaybackSpeed(next)
+        runOnMain {
+            val speeds = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+            val cur = _state.value.playbackSpeed
+            val idx = speeds.indexOfFirst { abs(it - cur) < 0.05f }
+            val next = speeds[(idx + 1) % speeds.size]
+            setPlaybackSpeed(next)
+        }
     }
 
     fun setPlaybackSpeed(speed: Float) {
         val clamped = speed.coerceIn(0.5f, 2.0f)
-        player?.playbackParameters = PlaybackParameters(clamped)
-        _state.update { it.copy(playbackSpeed = clamped) }
+        runOnMain {
+            player?.playbackParameters = PlaybackParameters(clamped)
+            _state.update { it.copy(playbackSpeed = clamped) }
+        }
     }
 
     /**
      * 车机场景联动：360 全景 / 倒车时柔和压低音乐音量，切回后平滑恢复
      */
     fun setSceneDuck(ducked: Boolean) {
-        if (_state.value.sceneDucked == ducked) return
-        _state.update { it.copy(sceneDucked = ducked) }
-        player?.volume = if (ducked) 0.28f else 1.0f
+        runOnMain {
+            if (_state.value.sceneDucked == ducked) return@runOnMain
+            _state.update { it.copy(sceneDucked = ducked) }
+            player?.volume = if (ducked) 0.28f else 1.0f
+        }
     }
 
     fun toggleLikeCurrent() {
@@ -887,53 +940,64 @@ object UnifiedMusicController {
      * 返回简短中文反馈，可直接朗读/展示
      */
     fun executeAiAction(action: String, arg: String = ""): String {
-        return when (action.lowercase()) {
-            "next" -> { playNext(); "已切换下一首" }
-            "prev" -> { playPrev(); "已切换上一首" }
-            "pause" -> { pause(); "已暂停播放" }
-            "resume" -> { resume(); "已继续播放" }
-            "mode_single" -> { setPlayMode(PlayMode.SINGLE); "已切换为单曲循环" }
-            "mode_shuffle" -> { setPlayMode(PlayMode.SHUFFLE); "已切换为随机播放" }
-            "mode_order" -> { setPlayMode(PlayMode.ORDER); "已切换为顺序循环" }
-            "like" -> { toggleLikeCurrent(); "已切换红心喜欢状态" }
-            "daily" -> {
-                openFullPlayer(SourceType.NETEASE)
-                setRightTab(PlayerRightTab.DAILY)
-                loadRecommendations()
-                "已为你打开每日推荐"
-            }
-            "favorites" -> {
-                openFullPlayer(SourceType.NETEASE)
-                setRightTab(PlayerRightTab.PLAYLISTS)
-                loadPlaylists()
-                "已为你打开我的歌单"
-            }
-            "open_full" -> {
-                val src = if (arg.isNotBlank()) SourceType.fromId(arg) else null
-                openFullPlayer(src)
-                "已打开内置播放器"
-            }
-            "open_mini" -> {
-                minimizeToMiniCard()
-                "已缩为迷你音乐卡片"
-            }
-            "hide" -> {
-                hideOverlay()
-                "已收起播放器"
-            }
-            "switch_source" -> {
-                val src = SourceType.fromId(arg)
-                openFullPlayer(src)
-                "已切换音源到 ${src.label}"
-            }
+        val act = action.lowercase()
+        val msg = when (act) {
+            "next" -> "已切换下一首"
+            "prev" -> "已切换上一首"
+            "pause" -> "已暂停播放"
+            "resume" -> "已继续播放"
+            "mode_single" -> "已切换为单曲循环"
+            "mode_shuffle" -> "已切换为随机播放"
+            "mode_order" -> "已切换为顺序循环"
+            "like" -> "已切换红心喜欢状态"
+            "daily" -> "已为你打开每日推荐"
+            "favorites" -> "已为你打开我的歌单"
+            "open_full" -> "已打开内置播放器"
+            "open_mini" -> "已缩为迷你音乐卡片"
+            "hide" -> "已收起播放器"
+            "switch_source" -> "已切换音源到 ${SourceType.fromId(arg).label}"
             "search_play" -> {
                 val src = if (arg.startsWith("bili::")) SourceType.BILIBILI else SourceType.NETEASE
                 val kw = arg.removePrefix("bili::").trim()
-                openFullPlayer(src)
-                search(kw, src, autoPlayFirst = true)
                 "正在${src.shortLabel}搜索并播放「$kw」"
             }
-            else -> "未识别的音乐指令: $action"
+            else -> return "未识别的音乐指令: $action"
         }
+        runOnMain {
+            when (act) {
+                "next" -> playNext()
+                "prev" -> playPrev()
+                "pause" -> pause()
+                "resume" -> resume()
+                "mode_single" -> setPlayMode(PlayMode.SINGLE)
+                "mode_shuffle" -> setPlayMode(PlayMode.SHUFFLE)
+                "mode_order" -> setPlayMode(PlayMode.ORDER)
+                "like" -> toggleLikeCurrent()
+                "daily" -> {
+                    openFullPlayer(SourceType.NETEASE)
+                    setRightTab(PlayerRightTab.DAILY)
+                    loadRecommendations()
+                }
+                "favorites" -> {
+                    openFullPlayer(SourceType.NETEASE)
+                    setRightTab(PlayerRightTab.PLAYLISTS)
+                    loadPlaylists()
+                }
+                "open_full" -> {
+                    val src = if (arg.isNotBlank()) SourceType.fromId(arg) else null
+                    openFullPlayer(src)
+                }
+                "open_mini" -> minimizeToMiniCard()
+                "hide" -> hideOverlay()
+                "switch_source" -> openFullPlayer(SourceType.fromId(arg))
+                "search_play" -> {
+                    val src = if (arg.startsWith("bili::")) SourceType.BILIBILI else SourceType.NETEASE
+                    val kw = arg.removePrefix("bili::").trim()
+                    openFullPlayer(src)
+                    search(kw, src, autoPlayFirst = true)
+                }
+            }
+        }
+        return msg
     }
 }

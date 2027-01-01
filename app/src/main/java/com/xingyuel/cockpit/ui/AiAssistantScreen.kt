@@ -349,15 +349,18 @@ fun AiAssistantScreen(
                 val res = AiAssistantClient.sendChat(config, workingHistory, nextPrompt, snapshot, knowledgeBlock)
                 if (res.isFailure) {
                     val errMsg = res.exceptionOrNull()?.message ?: "请求失败，请检查网络或 API Key"
-                    AiVoiceSessionManager.appendMessage(context, AiChatMessage(
-                        id = System.currentTimeMillis() + round,
-                        isUser = false,
-                        content = "调用失败：$errMsg"
-                    ))
+                    android.util.Log.w("AiAssistant", "AI request failed: $errMsg")
+                    val shortHint = when {
+                        errMsg.contains("API Key") -> "请先在 AI 设置中填写 API Key"
+                        errMsg.contains("401") || errMsg.contains("403") -> "API Key 无效或无权限"
+                        errMsg.contains("429") -> "请求过于频繁，请稍后重试"
+                        else -> "AI 请求失败，请检查网络后重试"
+                    }
+                    CockpitBannerBus.show(shortHint)
                     continuousActive = false
                     aecEngine.stopBargeInMonitor()
                     aecEngine.exitCommunicationMode()
-                    voiceStatusHint = "调用失败"
+                    voiceStatusHint = shortHint
                     break
                 }
                 val reply = res.getOrThrow()

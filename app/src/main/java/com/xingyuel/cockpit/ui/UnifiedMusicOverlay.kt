@@ -418,24 +418,42 @@ private fun PlayerControlColumn(
     modifier: Modifier = Modifier
 ) {
     val isExternalMode = state.activeSource == SourceType.EXTERNAL
-    val track = if (isExternalMode) null else state.currentTrack
+    val isSourceTrackMatch = !isExternalMode && state.currentTrack?.sourceType == state.activeSource
+    val track = if (isSourceTrackMatch) state.currentTrack else null
     val liked = track != null && state.likedIds.contains(track.uniqueKey)
-    val effectiveIsPlaying = if (isExternalMode) externalIsPlaying else state.isPlaying
-    val effectivePosMs = if (isExternalMode) externalPositionMs else state.positionMs
-    val effectiveDurMs = if (isExternalMode) externalDurationMs else state.durationMs
-    val displayTitle = if (isExternalMode) {
-        externalNowPlayingTitle.ifBlank { "等待同步外部音乐" }
-    } else {
-        track?.title ?: "未选择曲目"
+    val effectiveIsPlaying = when {
+        isExternalMode -> externalIsPlaying
+        isSourceTrackMatch -> state.isPlaying
+        else -> false
     }
-    val displaySubtitle = if (isExternalMode) {
-        buildString {
+    val effectivePosMs = when {
+        isExternalMode -> externalPositionMs
+        isSourceTrackMatch -> state.positionMs
+        else -> 0L
+    }
+    val effectiveDurMs = when {
+        isExternalMode -> externalDurationMs
+        isSourceTrackMatch -> state.durationMs
+        else -> 0L
+    }
+    val displayTitle = when {
+        isExternalMode -> externalNowPlayingTitle.ifBlank { "等待同步外部音乐" }
+        track != null -> track.title
+        state.activeSource == SourceType.QQ -> "QQ 音乐插槽"
+        state.activeSource == SourceType.BILIBILI -> "B站音频"
+        state.activeSource == SourceType.LOCAL -> "本地音乐"
+        else -> "未选择曲目"
+    }
+    val displaySubtitle = when {
+        isExternalMode -> buildString {
             append(state.selectedExternalLabel.ifBlank { "外部 App" })
             if (externalNowPlayingArtist.isNotBlank()) append(" · $externalNowPlayingArtist")
         }
-    } else {
-        track?.let { "${it.artist} · ${it.sourceType.shortLabel}" }
-            ?: "从右侧选择歌单、日推或搜索歌曲"
+        track != null -> "${track.artist} · ${track.sourceType.shortLabel}"
+        state.activeSource == SourceType.QQ -> "后续版本接入，当前不显示其他音源数据"
+        state.activeSource == SourceType.BILIBILI -> "从右侧选择分类或搜索 B站 音频"
+        state.activeSource == SourceType.LOCAL -> "从右侧点击本机音频开始播放"
+        else -> "从右侧选择歌单、日推或搜索歌曲"
     }
     var coverBitmap by remember(track?.coverUrl) { mutableStateOf<Bitmap?>(null) }
 

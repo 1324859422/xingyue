@@ -68,7 +68,7 @@ data class MediaNowPlaying(
     val artist: String = "",
     val lyricPrev: String = "",
     val lyricCurrent: String = "♪ 开启播放器通知/桌面歌词后自动同步",
-    val lyricNext: String = "点击左上角可切换车机播放器",
+    val lyricNext: String = "点击卡片打开统一内置播放器",
     val fromNotification: Boolean = false,
     val lastLyricAtMs: Long = 0L,
     val positionMs: Long = 0L,
