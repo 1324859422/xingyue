@@ -208,9 +208,9 @@ fun DualSeatModelingSection(
             LaunchedEffect(animAxis, animDir) {
                 while (animAxis != null && animDir != 0) {
                     when (animAxis) {
-                        SeatAxis.HEIGHT -> heightLevel = (heightLevel + animDir * 0.04f).coerceIn(0f, 1f)
-                        SeatAxis.RECLINE -> reclineLevel = (reclineLevel - animDir * 0.04f).coerceIn(0f, 1f)
-                        SeatAxis.CUSHION -> cushionLevel = (cushionLevel + animDir * 0.04f).coerceIn(0f, 1f)
+                        SeatAxis.HEIGHT -> heightLevel = (heightLevel + animDir * 0.008f).coerceIn(0f, 1f)
+                        SeatAxis.RECLINE -> reclineLevel = (reclineLevel - animDir * 0.008f).coerceIn(0f, 1f)
+                        SeatAxis.CUSHION -> cushionLevel = (cushionLevel + animDir * 0.008f).coerceIn(0f, 1f)
                         else -> {}
                     }
                     kotlinx.coroutines.delay(50L)
@@ -339,15 +339,34 @@ fun DualSeatModelingSection(
                             isAdjusting = animAxis != null,
                             modifier = Modifier.fillMaxSize()
                         )
-                        Text(
-                            text = "3D · 拖动旋转",
-                            color = textSecondary.copy(alpha = 0.65f),
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Medium,
+                        val stageHudText = when (animAxis) {
+                            SeatAxis.HEIGHT -> "高度 ${(heightLevel * 100).toInt()}%"
+                            SeatAxis.RECLINE -> "靠背 ${(98 + reclineLevel * 44).toInt()}°"
+                            SeatAxis.CUSHION -> "腿托 ${(cushionLevel * 18).toInt()}°"
+                            SeatAxis.SLIDE -> "滑轨 ${((1f - slideProgress) * 100).toInt()}% 前移"
+                            null -> "3D · 拖动旋转"
+                        }
+                        Box(
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
-                                .padding(top = 2.dp)
-                        )
+                                .padding(top = 3.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(if (animAxis != null) accent.copy(alpha = 0.16f) else Color.Transparent)
+                                .border(
+                                    width = if (animAxis != null) 0.9.dp else 0.dp,
+                                    color = if (animAxis != null) accent.copy(alpha = 0.55f) else Color.Transparent,
+                                    shape = RoundedCornerShape(999.dp)
+                                )
+                                .padding(horizontal = 9.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = stageHudText,
+                                color = if (animAxis != null) accent else textSecondary.copy(alpha = 0.65f),
+                                fontSize = if (animAxis != null) 10.5.sp else 9.sp,
+                                fontWeight = if (animAxis != null) FontWeight.ExtraBold else FontWeight.Medium,
+                                style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum")
+                            )
+                        }
                     }
 
                     // 右侧控制列：↖立 / ↘仰
@@ -2291,8 +2310,8 @@ private fun InteractiveSeat3DCanvas(
         addBox(-0.94f, -0.89f, -0.57f, -0.485f, -0.33f, -0.225f, railCap, 0.18f)
         addBox(0.89f, 0.94f, -0.57f, -0.485f, -0.33f, -0.225f, railCap, 0.18f)
 
-        // 地面柔和投影
-        val slideX = (0.5f - slide) * 0.44f
+        // 地面柔和投影（修正前后方向：slide=0 为前/左，slide=1 为后/右，与真实车机按键及刻度尺完全一致）
+        val slideX = (slide - 0.5f) * 0.46f
         val shadowCenter = project(transformCam(Vec3(slideX, -0.585f, 0f)))
         drawOval(
             color = if (isDark) Color.Black.copy(alpha = 0.40f) else textSecondary.copy(alpha = 0.18f),
@@ -2303,6 +2322,20 @@ private fun InteractiveSeat3DCanvas(
         // 2. 座椅整体随滑轨 X 与高度 Y 移动
         val liftY = (height - 0.42f) * 0.18f
         val baseXform: (Vec3) -> Vec3 = { p -> Vec3(p.x + slideX, p.y + liftY, p.z) }
+
+        // 调节时绘制水平参考基准线（类小米尾翼/悬挂水平标，直观感知升降与前后位移）
+        if (isAdjusting) {
+            val refLeft = project(transformCam(Vec3(-0.96f, -0.26f + liftY, 0.39f)))
+            val refRight = project(transformCam(Vec3(0.96f, -0.26f + liftY, 0.39f)))
+            drawLine(
+                color = accent.copy(alpha = 0.58f),
+                start = refLeft,
+                end = refRight,
+                strokeWidth = 1.6.dp.toPx()
+            )
+            val tickCenter = project(transformCam(Vec3(slideX, -0.26f + liftY, 0.39f)))
+            drawCircle(color = accent, radius = 3.5.dp.toPx(), center = tickCenter)
+        }
 
         // 底部电动滑台支架与横梁
         addBox(-0.36f, 0.36f, -0.495f, -0.43f, -0.31f, 0.31f, railCap, 0.18f, 0f, baseXform)

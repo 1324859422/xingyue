@@ -58,7 +58,7 @@ object SeatMotorController {
     private const val MIN_VALID_HOLD_MS = 150L
     private const val STALL_DETECT_MS = 600L
     private const val HOME_HARD_TIMEOUT_MS = 7_500L
-    private const val FULL_SLIDE_TRAVEL_MS = 6_500f
+    private const val FULL_SLIDE_TRAVEL_MS = 9_500f
     private const val WELCOME_COOLDOWN_MS = 8_000L
 
     private val mainHandler = Handler(Looper.getMainLooper())
