@@ -94,10 +94,51 @@ class QqMusicProvider(context: Context) : MusicSourceProvider {
 
     // ---------- QQ 扫码登录 ----------
 
-    data class QqQrSession(val pngBytes: ByteArray, val qrsig: String)
+    data class QqQrSession(
+        val pngBytes: ByteArray,
+        val qrsig: String,
+        val loginSig: String = "",
+        val sessionCookies: Map<String, String> = emptyMap()
+    )
+
+    private fun parseSetCookiesInto(conn: HttpURLConnection, jar: MutableMap<String, String>) {
+        conn.headerFields
+            .filterKeys { it != null && it.equals("Set-Cookie", ignoreCase = true) }
+            .values.flatten()
+            .forEach { header ->
+                val kv = header.substringBefore(';')
+                val idx = kv.indexOf('=')
+                if (idx > 0) {
+                    val k = kv.substring(0, idx).trim()
+                    val v = kv.substring(idx + 1).trim()
+                    if (v.isNotEmpty()) jar[k] = v
+                }
+            }
+    }
+
+    private fun formatCookieHeader(jar: Map<String, String>): String =
+        jar.entries.joinToString("; ") { "${it.key}=${it.value}" }
 
     suspend fun createQqQrCode(): Result<QqQrSession> = withContext(Dispatchers.IO) {
         runCatching {
+            val jar = linkedMapOf<String, String>()
+            // 1. 先访问 xlogin 获取 pt_login_sig 及完整会话 Cookie（缺此步会导致 ptqrlogin 返回 HTTP 403）
+            val xloginUrl = "https://xui.ptlogin2.qq.com/cgi-bin/xlogin?appid=716027609&daid=383&style=33&login_text=%E7%99%BB%E5%BD%95&hide_title_bar=1&hide_border=1&target=self&s_url=https%3A%2F%2Fgraph.qq.com%2Foauth2.0%2Flogin_jump&pt_3rd_aid=100497308&pt_feedback_link=https%3A%2F%2Fsupport.qq.com%2Fproducts%2F77942"
+            val xConn = (URL(xloginUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 8000
+                readTimeout = 8000
+                setRequestProperty("User-Agent", DESKTOP_UA)
+            }
+            try {
+                xConn.inputStream.use { it.readBytes() }
+                parseSetCookiesInto(xConn, jar)
+            } finally {
+                xConn.disconnect()
+            }
+            val loginSig = jar["pt_login_sig"].orEmpty()
+
+            // 2. 拉取二维码图片与 qrsig
             val t = Math.random()
             val url = "https://ssl.ptlogin2.qq.com/ptqrshow?appid=716027609&e=2&l=M&s=3&d=72&v=4&t=$t&daid=383&pt_3rd_aid=100497308"
             val conn = (URL(url).openConnection() as HttpURLConnection).apply {
@@ -106,39 +147,44 @@ class QqMusicProvider(context: Context) : MusicSourceProvider {
                 readTimeout = 8000
                 setRequestProperty("Referer", "https://xui.ptlogin2.qq.com/")
                 setRequestProperty("User-Agent", DESKTOP_UA)
+                if (jar.isNotEmpty()) setRequestProperty("Cookie", formatCookieHeader(jar))
             }
             try {
-                val qrsig = conn.headerFields
-                    .filterKeys { it != null && it.equals("Set-Cookie", ignoreCase = true) }
-                    .values.flatten()
-                    .firstOrNull { it.contains("qrsig=") }
-                    ?.substringAfter("qrsig=")
-                    ?.substringBefore(";")
-                    .orEmpty()
+                parseSetCookiesInto(conn, jar)
+                val qrsig = jar["qrsig"].orEmpty()
                 require(qrsig.isNotBlank()) { "未获取到 QQ 二维码 qrsig" }
                 val bytes = conn.inputStream.use { it.readBytes() }
                 require(bytes.isNotEmpty()) { "QQ 二维码图片为空" }
-                QqQrSession(bytes, qrsig)
+                QqQrSession(bytes, qrsig, loginSig, jar)
             } finally {
                 conn.disconnect()
             }
         }
     }
 
-    suspend fun pollQqQrCode(qrsig: String): Result<Pair<Int, String>> = withContext(Dispatchers.IO) {
+    suspend fun pollQqQrCode(session: QqQrSession): Result<Pair<Int, String>> = withContext(Dispatchers.IO) {
         runCatching {
-            val ptqrtoken = computePtqrtoken(qrsig)
-            val url = "https://ssl.ptlogin2.qq.com/ptqrlogin?u1=https%3A%2F%2Fy.qq.com%2Fportal%2Fwx_redirect.html&ptqrtoken=$ptqrtoken&ptredirect=0&h=1&t=1&g=1&from_ui=1&ptlang=2052&action=0-0-${System.currentTimeMillis()}&js_ver=23090115&js_type=1&login_sig=&pt_uistyle=40&aid=716027609&daid=383&pt_3rd_aid=100497308"
+            val ptqrtoken = computePtqrtoken(session.qrsig)
+            val url = "https://ssl.ptlogin2.qq.com/ptqrlogin?u1=https%3A%2F%2Fgraph.qq.com%2Foauth2.0%2Flogin_jump&ptqrtoken=$ptqrtoken&ptredirect=0&h=1&t=1&g=1&from_ui=1&ptlang=2052&action=0-0-${System.currentTimeMillis()}&js_ver=23090115&js_type=1&login_sig=${URLEncoder.encode(session.loginSig, "UTF-8")}&pt_uistyle=40&aid=716027609&daid=383&pt_3rd_aid=100497308"
+            val pollCookies = LinkedHashMap(session.sessionCookies).apply {
+                put("qrsig", session.qrsig)
+            }
             val conn = (URL(url).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 8000
                 readTimeout = 8000
                 setRequestProperty("Referer", "https://xui.ptlogin2.qq.com/")
                 setRequestProperty("User-Agent", DESKTOP_UA)
-                setRequestProperty("Cookie", "qrsig=$qrsig")
+                setRequestProperty("Cookie", formatCookieHeader(pollCookies))
             }
             val text = try {
-                conn.inputStream.use { BufferedReader(InputStreamReader(it, Charsets.UTF_8)).readText() }
+                val httpCode = conn.responseCode
+                val stream = if (httpCode in 200..299) conn.inputStream else conn.errorStream
+                val body = stream?.use { BufferedReader(InputStreamReader(it, Charsets.UTF_8)).readText() }.orEmpty()
+                if (httpCode !in 200..299) {
+                    throw IllegalStateException("QQ 轮询返回 HTTP $httpCode")
+                }
+                body
             } finally {
                 conn.disconnect()
             }
@@ -148,10 +194,14 @@ class QqMusicProvider(context: Context) : MusicSourceProvider {
             val redirectUrl = parts.getOrNull(2).orEmpty()
             val msg = parts.getOrNull(4).orEmpty()
             val nickname = parts.getOrNull(5).orEmpty()
-            if (code == 0 && redirectUrl.isNotBlank()) {
-                val cookies = followRedirectForCookies(redirectUrl)
+            if (code == 0) {
+                val cookies = if (redirectUrl.isNotBlank()) {
+                    followRedirectForCookies(redirectUrl, session.sessionCookies)
+                } else {
+                    LinkedHashMap(session.sessionCookies)
+                }
                 val uin = extractUin(cookies)
-                val mergedCookie = cookies.entries.joinToString("; ") { "${it.key}=${it.value}" }
+                val mergedCookie = formatCookieHeader(cookies)
                 saveAccount(
                     QqAccount(
                         uin = uin,
@@ -165,36 +215,29 @@ class QqMusicProvider(context: Context) : MusicSourceProvider {
         }
     }
 
-    private fun followRedirectForCookies(startUrl: String): Map<String, String> {
-        val jar = linkedMapOf<String, String>()
+    private fun followRedirectForCookies(
+        startUrl: String,
+        initialCookies: Map<String, String> = emptyMap()
+    ): Map<String, String> {
+        val jar = LinkedHashMap(initialCookies)
         var current = startUrl
-        repeat(4) {
+        repeat(6) {
             val conn = (URL(current).openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = false
                 requestMethod = "GET"
                 connectTimeout = 8000
                 readTimeout = 8000
                 setRequestProperty("User-Agent", DESKTOP_UA)
+                setRequestProperty("Referer", "https://xui.ptlogin2.qq.com/")
                 if (jar.isNotEmpty()) {
-                    setRequestProperty("Cookie", jar.entries.joinToString("; ") { "${it.key}=${it.value}" })
+                    setRequestProperty("Cookie", formatCookieHeader(jar))
                 }
             }
             try {
                 conn.responseCode
-                conn.headerFields
-                    .filterKeys { it != null && it.equals("Set-Cookie", ignoreCase = true) }
-                    .values.flatten()
-                    .forEach { header ->
-                        val kv = header.substringBefore(';')
-                        val idx = kv.indexOf('=')
-                        if (idx > 0) {
-                            val k = kv.substring(0, idx).trim()
-                            val v = kv.substring(idx + 1).trim()
-                            if (v.isNotEmpty()) jar[k] = v
-                        }
-                    }
+                parseSetCookiesInto(conn, jar)
                 val loc = conn.getHeaderField("Location") ?: return jar
-                current = loc
+                current = if (loc.startsWith("http")) loc else URL(URL(current), loc).toString()
             } finally {
                 conn.disconnect()
             }

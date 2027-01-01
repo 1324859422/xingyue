@@ -320,17 +320,53 @@ object UnifiedMusicController {
         httpFactory = null
     }
 
+    fun currentUsageConst(ctx: Context? = appContext): Int {
+        val prefs = ctx?.applicationContext?.getSharedPreferences("binz_music_audio_prefs", Context.MODE_PRIVATE)
+        val ch = MusicAudioChannel.fromId(prefs?.getString("audio_channel", null))
+        return usageForChannel(ch)
+    }
+
+    private fun usageForChannel(ch: MusicAudioChannel): Int = when (ch) {
+        MusicAudioChannel.MEDIA -> C.USAGE_MEDIA
+        MusicAudioChannel.NAVI -> C.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE
+        MusicAudioChannel.ASSISTANT -> C.USAGE_ASSISTANT
+        MusicAudioChannel.NOTIFICATION -> C.USAGE_NOTIFICATION
+    }
+
+    fun setAudioChannel(ch: MusicAudioChannel) {
+        val ctx = appContext
+        ctx?.getSharedPreferences("binz_music_audio_prefs", Context.MODE_PRIVATE)
+            ?.edit()
+            ?.putString("audio_channel", ch.id)
+            ?.apply()
+        _state.update { it.copy(audioChannel = ch, statusMessage = "播放通道已切至：${ch.label}") }
+        runOnMain {
+            val attrs = AudioAttributes.Builder()
+                .setUsage(usageForChannel(ch))
+                .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+                .build()
+            player?.setAudioAttributes(attrs, true)
+        }
+    }
+
     private fun ensurePlayer(): ExoPlayer? {
         appContext?.let { ensureServiceStarted(it) }
         player?.let { return it }
         val ctx = appContext ?: return null
+        val savedCh = MusicAudioChannel.fromId(
+            ctx.getSharedPreferences("binz_music_audio_prefs", Context.MODE_PRIVATE)
+                .getString("audio_channel", null)
+        )
+        if (_state.value.audioChannel != savedCh) {
+            _state.update { it.copy(audioChannel = savedCh) }
+        }
         val factory = DefaultHttpDataSource.Factory()
             .setAllowCrossProtocolRedirects(true)
             .setConnectTimeoutMs(12_000)
             .setReadTimeoutMs(20_000)
             .setUserAgent(NeteaseMusicProvider.DESKTOP_UA)
         val audioAttrs = AudioAttributes.Builder()
-            .setUsage(C.USAGE_MEDIA)
+            .setUsage(usageForChannel(savedCh))
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
         val exo = ExoPlayer.Builder(ctx)
@@ -1081,7 +1117,10 @@ object UnifiedMusicController {
         }
     }
 
-    fun startQqQrLogin(method: QqLoginMethod = _state.value.qqQrLoginState.method) {
+    fun startQqQrLogin(
+        method: QqLoginMethod = _state.value.qqQrLoginState.method,
+        autoRefreshRemaining: Int = 3
+    ) {
         val provider = qqProvider ?: return
         qqQrPollJob?.cancel()
         _state.update {
@@ -1115,24 +1154,44 @@ object UnifiedMusicController {
                             method = method,
                             stage = QrLoginStage.WAITING_SCAN,
                             qrPngBytes = session.pngBytes,
-                            message = "请使用手机 QQ 扫码登录"
+                            message = "请使用手机 QQ 扫码登录（过期自动刷新）"
                         )
                     )
                 }
                 while (isActive) {
-                    delay(2200L)
-                    val poll = provider.pollQqQrCode(session.qrsig).getOrNull() ?: continue
-                    val (code, msg) = poll
+                    delay(2000L)
+                    val pollRes = provider.pollQqQrCode(session)
+                    if (pollRes.isFailure) {
+                        val err = pollRes.exceptionOrNull()?.message?.take(40).orEmpty()
+                        if (err.isNotBlank()) {
+                            _state.update { it.copy(qqQrLoginState = it.qqQrLoginState.copy(message = err)) }
+                        }
+                        continue
+                    }
+                    val (code, msg) = pollRes.getOrThrow()
                     when (code) {
                         65 -> {
-                            _state.update {
-                                it.copy(
-                                    qqQrLoginState = QqQrLoginState(
-                                        method = method,
-                                        stage = QrLoginStage.EXPIRED,
-                                        message = "二维码已过期，点击重新生成"
+                            if (autoRefreshRemaining > 0) {
+                                _state.update {
+                                    it.copy(
+                                        qqQrLoginState = it.qqQrLoginState.copy(
+                                            stage = QrLoginStage.LOADING,
+                                            message = "二维码已过期，正在自动刷新…"
+                                        )
                                     )
-                                )
+                                }
+                                delay(600L)
+                                startQqQrLogin(method, autoRefreshRemaining - 1)
+                            } else {
+                                _state.update {
+                                    it.copy(
+                                        qqQrLoginState = QqQrLoginState(
+                                            method = method,
+                                            stage = QrLoginStage.EXPIRED,
+                                            message = "二维码已过期，点击重新生成"
+                                        )
+                                    )
+                                }
                             }
                             break
                         }
@@ -1182,26 +1241,44 @@ object UnifiedMusicController {
                             method = method,
                             stage = QrLoginStage.WAITING_SCAN,
                             qrPngBytes = session.pngBytes,
-                            message = "请使用手机微信扫码登录"
+                            message = "请使用手机微信扫码登录（过期自动刷新）"
                         )
                     )
                 }
                 while (isActive) {
-                    val poll = provider.pollWechatQrCode(session.uuid).getOrNull() ?: run {
+                    val pollRes = provider.pollWechatQrCode(session.uuid)
+                    if (pollRes.isFailure) {
+                        val err = pollRes.exceptionOrNull()?.message?.take(40).orEmpty()
+                        if (err.isNotBlank()) {
+                            _state.update { it.copy(qqQrLoginState = it.qqQrLoginState.copy(message = err)) }
+                        }
                         delay(1500L)
                         continue
                     }
-                    val (code, msg) = poll
+                    val (code, msg) = pollRes.getOrThrow()
                     when (code) {
                         402, 403 -> {
-                            _state.update {
-                                it.copy(
-                                    qqQrLoginState = QqQrLoginState(
-                                        method = method,
-                                        stage = QrLoginStage.EXPIRED,
-                                        message = msg
+                            if (autoRefreshRemaining > 0) {
+                                _state.update {
+                                    it.copy(
+                                        qqQrLoginState = it.qqQrLoginState.copy(
+                                            stage = QrLoginStage.LOADING,
+                                            message = "二维码已过期，正在自动刷新…"
+                                        )
                                     )
-                                )
+                                }
+                                delay(600L)
+                                startQqQrLogin(method, autoRefreshRemaining - 1)
+                            } else {
+                                _state.update {
+                                    it.copy(
+                                        qqQrLoginState = QqQrLoginState(
+                                            method = method,
+                                            stage = QrLoginStage.EXPIRED,
+                                            message = msg
+                                        )
+                                    )
+                                }
                             }
                             break
                         }

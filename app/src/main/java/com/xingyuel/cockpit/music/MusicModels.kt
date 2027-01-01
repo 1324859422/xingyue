@@ -190,7 +190,20 @@ data class UnifiedPlayerState(
     val selectedExternalLabel: String = "原车蓝牙音乐",
     val isLoadingList: Boolean = false,
     val connectivityResults: List<ChannelCheckResult> = emptyList(),
-    val isCheckingConnectivity: Boolean = false
+    val isCheckingConnectivity: Boolean = false,
+    val audioChannel: MusicAudioChannel = MusicAudioChannel.MEDIA
 ) {
     fun tabStateFor(src: SourceType): SourceTabState = sourceStates[src] ?: SourceTabState()
+}
+
+enum class MusicAudioChannel(val id: String, val label: String) {
+    MEDIA("media", "媒体"),
+    NAVI("navi", "导航"),
+    ASSISTANT("assistant", "语音"),
+    NOTIFICATION("notification", "提示");
+
+    companion object {
+        fun fromId(id: String?): MusicAudioChannel =
+            entries.firstOrNull { it.id == id } ?: MEDIA
+    }
 }

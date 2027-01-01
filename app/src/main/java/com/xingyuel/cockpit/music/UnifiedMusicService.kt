@@ -46,7 +46,7 @@ class UnifiedMusicService : MediaSessionService() {
         val dataSourceFactory = DefaultDataSource.Factory(this, httpFactory)
 
         val audioAttrs = AudioAttributes.Builder()
-            .setUsage(C.USAGE_MEDIA)
+            .setUsage(UnifiedMusicController.currentUsageConst(this))
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
 

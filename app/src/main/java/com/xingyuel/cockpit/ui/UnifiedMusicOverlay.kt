@@ -161,6 +161,15 @@ private fun FullUnifiedPlayerModal(
     val surfaceBg = if ((!palette.isDark)) Color.Black.copy(alpha = 0.045f) else Color.White.copy(alpha = 0.055f)
     val borderColor = palette.border.copy(alpha = 0.72f)
 
+    val qrLoginActive = (state.activeSource == SourceType.QQ && (
+        state.qqQrLoginState.stage == QrLoginStage.LOADING ||
+            state.qqQrLoginState.stage == QrLoginStage.WAITING_SCAN ||
+            state.qqQrLoginState.stage == QrLoginStage.WAITING_CONFIRM
+        )) || (state.activeSource == SourceType.NETEASE && (
+        state.qrLoginState.stage == QrLoginStage.LOADING ||
+            state.qrLoginState.stage == QrLoginStage.WAITING_SCAN ||
+            state.qrLoginState.stage == QrLoginStage.WAITING_CONFIRM
+        ))
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
@@ -168,7 +177,11 @@ private fun FullUnifiedPlayerModal(
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
-                onClick = { UnifiedMusicController.hideOverlay() }
+                onClick = {
+                    if (!qrLoginActive) {
+                        UnifiedMusicController.hideOverlay()
+                    }
+                }
             ),
         contentAlignment = Alignment.Center
     ) {
@@ -241,6 +254,7 @@ private fun FullUnifiedPlayerModal(
 
                 val actionPillsRow: @Composable () -> Unit = {
                     Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(7.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -254,6 +268,26 @@ private fun FullUnifiedPlayerModal(
                                 onClick = { UnifiedMusicController.cyclePlaybackSpeed() }
                             )
                         }
+                        HeaderPillButton(
+                            text = "通道:${state.audioChannel.label}",
+                            active = state.audioChannel != com.xingyuel.cockpit.music.MusicAudioChannel.MEDIA,
+                            accent = accent,
+                            palette = palette,
+                            surfaceBg = surfaceBg,
+                            onClick = {
+                                FloatingCapsuleBus.show(
+                                    FloatingCapsuleMenu.AudioChannelMenu(
+                                        selectedId = state.audioChannel.id,
+                                        options = com.xingyuel.cockpit.music.MusicAudioChannel.entries.map { it.id to "${it.label}通道" },
+                                        onSelectId = { id ->
+                                            val ch = com.xingyuel.cockpit.music.MusicAudioChannel.fromId(id)
+                                            UnifiedMusicController.setAudioChannel(ch)
+                                            CockpitBannerBus.show("已切换内置音乐播放通道：${ch.label}")
+                                        }
+                                    )
+                                )
+                            }
+                        )
                         HeaderPillButton(
                             text = if (autoResumeOn) "上车续播: 开" else "上车续播: 关",
                             active = autoResumeOn,
