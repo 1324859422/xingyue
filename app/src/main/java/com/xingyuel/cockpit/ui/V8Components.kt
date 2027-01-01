@@ -739,12 +739,12 @@ fun RedesignedMediaCard(
                             .background(
                                 Brush.horizontalGradient(
                                     listOf(
-                                        palette.mediaLyricActive.copy(alpha = 0.14f),
-                                        mediaPanelBg
+                                        palette.mediaLyricActive.copy(alpha = if (palette.isDark) 0.16f else 0.08f),
+                                        if (palette.isDark) mediaPanelBg else Color.White.copy(alpha = 0.62f)
                                     )
                                 )
                             )
-                            .border(1.dp, palette.mediaLyricActive.copy(alpha = if (hasLiveLyric) 0.34f else 0.16f), RoundedCornerShape(12.dp))
+                            .border(1.dp, palette.mediaLyricActive.copy(alpha = if (hasLiveLyric) 0.28f else 0.14f), RoundedCornerShape(12.dp))
                             .padding(horizontal = 10.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(9.dp)

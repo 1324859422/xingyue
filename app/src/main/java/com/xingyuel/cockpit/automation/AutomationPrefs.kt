@@ -37,6 +37,7 @@ enum class ModeKeyAction(val label: String) {
 
 enum class MusicAutoPlayTarget(val label: String) {
     AUTO("自动识别"),
+    BUILTIN("内置续播"),
     NETEASE_IOT("网易云 IoT"),
     KUGOU_AUTO("酷狗车机"),
     STREAM_MUSIC("StreamMusic")

@@ -463,6 +463,14 @@ object AutomationEngine {
 
     fun resumeMusic(ctx: Context, target: MusicAutoPlayTarget) {
         val ok = when (target) {
+            MusicAutoPlayTarget.BUILTIN -> runCatching {
+                val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                am?.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE))
+                am?.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE))
+                com.xingyuel.cockpit.music.UnifiedMusicController.init(ctx)
+                com.xingyuel.cockpit.music.UnifiedMusicController.autoResumeLastTrack()
+                true
+            }.getOrDefault(false)
             MusicAutoPlayTarget.NETEASE_IOT -> runCatching {
                 val i = Intent(Intent.ACTION_VIEW, Uri.parse("player://netease.audioplayer/openPlayer")).apply {
                     setPackage("com.netease.cloudmusic.iot")

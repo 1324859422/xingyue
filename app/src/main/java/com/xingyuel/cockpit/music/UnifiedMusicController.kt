@@ -78,10 +78,19 @@ object UnifiedMusicController {
     private val _state = MutableStateFlow(UnifiedPlayerState())
     val state: StateFlow<UnifiedPlayerState> = _state.asStateFlow()
 
-    // 迷你卡片停靠位置记忆
+    // 迷你卡片停靠位置 & 上次播放断点记忆
     private const val PREFS_UI = "binz_music_ui"
     private const val KEY_MINI_X = "mini_offset_x"
     private const val KEY_MINI_Y = "mini_offset_y"
+    private const val PREFS_LAST = "binz_music_last_state"
+    private const val KEY_LAST_SRC = "last_src"
+    private const val KEY_LAST_TRACK = "last_track"
+    private const val KEY_LAST_QUEUE = "last_queue"
+    private const val KEY_LAST_IDX = "last_idx"
+    private const val KEY_LAST_POS = "last_pos_ms"
+
+    @Volatile
+    private var lastPersistMs = 0L
 
     fun init(context: Context) {
         if (appContext != null) return
@@ -93,7 +102,131 @@ object UnifiedMusicController {
         _state.update {
             it.copy(neteaseAccount = neteaseProvider?.getCachedAccount() ?: NeteaseAccount())
         }
+        restoreLastPlaybackState(app)
         ensureServiceStarted(app)
+    }
+
+    private fun trackToJson(t: TrackItem): org.json.JSONObject = org.json.JSONObject().apply {
+        put("id", t.id)
+        put("title", t.title)
+        put("artist", t.artist)
+        put("album", t.album)
+        put("coverUrl", t.coverUrl)
+        put("durationMs", t.durationMs)
+        put("source", t.sourceType.id)
+        put("isVip", t.isVip)
+        if (t.extra.isNotEmpty()) {
+            val ex = org.json.JSONObject()
+            t.extra.forEach { (k, v) -> ex.put(k, v) }
+            put("extra", ex)
+        }
+    }
+
+    private fun jsonToTrack(j: org.json.JSONObject): TrackItem? {
+        val id = j.optString("id")
+        val title = j.optString("title")
+        if (id.isBlank() || title.isBlank()) return null
+        val exObj = j.optJSONObject("extra")
+        val exMap = buildMap {
+            if (exObj != null) {
+                val keys = exObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    put(k, exObj.optString(k))
+                }
+            }
+        }
+        return TrackItem(
+            id = id,
+            title = title,
+            artist = j.optString("artist"),
+            album = j.optString("album"),
+            coverUrl = j.optString("coverUrl"),
+            durationMs = j.optLong("durationMs", 0L),
+            sourceType = SourceType.fromId(j.optString("source")),
+            isVip = j.optBoolean("isVip", false),
+            extra = exMap
+        )
+    }
+
+    fun persistLastPlaybackState(force: Boolean = false) {
+        val ctx = appContext ?: return
+        val now = System.currentTimeMillis()
+        if (!force && now - lastPersistMs < 4500L) return
+        lastPersistMs = now
+        val st = _state.value
+        val cur = st.currentTrack ?: return
+        if (cur.sourceType == SourceType.EXTERNAL) return
+        runCatching {
+            val qArr = org.json.JSONArray()
+            st.queue.take(30).forEach { qArr.put(trackToJson(it)) }
+            val pos = (player?.currentPosition ?: st.positionMs).coerceAtLeast(0L)
+            ctx.getSharedPreferences(PREFS_LAST, Context.MODE_PRIVATE).edit()
+                .putString(KEY_LAST_SRC, cur.sourceType.id)
+                .putString(KEY_LAST_TRACK, trackToJson(cur).toString())
+                .putString(KEY_LAST_QUEUE, qArr.toString())
+                .putInt(KEY_LAST_IDX, st.queueIndex.coerceAtLeast(0))
+                .putLong(KEY_LAST_POS, pos)
+                .apply()
+        }
+    }
+
+    private fun restoreLastPlaybackState(ctx: Context) {
+        runCatching {
+            val prefs = ctx.getSharedPreferences(PREFS_LAST, Context.MODE_PRIVATE)
+            val trackStr = prefs.getString(KEY_LAST_TRACK, null) ?: return
+            val track = jsonToTrack(org.json.JSONObject(trackStr)) ?: return
+            val src = SourceType.fromId(prefs.getString(KEY_LAST_SRC, track.sourceType.id))
+            val qStr = prefs.getString(KEY_LAST_QUEUE, null)
+            val restoredQueue = if (!qStr.isNullOrBlank()) {
+                val arr = org.json.JSONArray(qStr)
+                buildList {
+                    for (i in 0 until arr.length()) {
+                        arr.optJSONObject(i)?.let { jsonToTrack(it)?.let(::add) }
+                    }
+                }
+            } else emptyList()
+            val idx = prefs.getInt(KEY_LAST_IDX, 0).coerceIn(0, (restoredQueue.size - 1).coerceAtLeast(0))
+            val pos = prefs.getLong(KEY_LAST_POS, 0L).coerceAtLeast(0L)
+            val srcMap = mapOf(
+                src to SourceTabState(
+                    queue = if (restoredQueue.isNotEmpty()) restoredQueue else listOf(track),
+                    queueIndex = idx
+                )
+            )
+            _state.update {
+                it.copy(
+                    activeSource = src,
+                    currentTrack = track,
+                    queue = if (restoredQueue.isNotEmpty()) restoredQueue else listOf(track),
+                    queueIndex = idx,
+                    positionMs = pos,
+                    durationMs = track.durationMs,
+                    sourceStates = it.sourceStates + srcMap
+                )
+            }
+        }
+    }
+
+    /**
+     * 打开软件自动续播：若记忆了上次内置曲目，则从上次断点恢复播放（并在外部调用处暂停原车/外部音乐防双声道）
+     */
+    fun autoResumeLastTrack() {
+        runOnMain {
+            val st = _state.value
+            val track = st.currentTrack ?: return@runOnMain
+            if (track.sourceType == SourceType.EXTERNAL) return@runOnMain
+            if (st.isPlaying) return@runOnMain
+            playJob?.cancel()
+            playJob = scope.launch {
+                playTrackInternal(track, keepQueue = true, isRetry = false)
+                val targetPos = st.positionMs
+                if (targetPos > 2_000L && (track.durationMs <= 0L || targetPos < track.durationMs - 5_000L)) {
+                    delay(450L)
+                    seekTo(targetPos)
+                }
+            }
+        }
     }
 
     private fun ensureServiceStarted(ctx: Context) {
@@ -163,6 +296,7 @@ object UnifiedMusicController {
                     appContext?.let { ensureServiceStarted(it) }
                 } else {
                     persistCurrentBiliPosition()
+                    persistLastPlaybackState(force = true)
                 }
                 serviceRef?.updatePlaybackNotification(
                     title = cur?.title.orEmpty(),
@@ -225,6 +359,9 @@ object UnifiedMusicController {
                                 activeLyricIndex = lyricIdx
                             )
                         }
+                    }
+                    if (st.isPlaying) {
+                        persistLastPlaybackState(force = false)
                     }
                 }
                 delay(350L)

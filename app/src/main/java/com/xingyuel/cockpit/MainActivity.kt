@@ -1462,6 +1462,17 @@ private fun CockpitApp(
             CockpitBannerBus.show("已唤起 AI 语音助手")
         }
         com.xingyuel.cockpit.music.UnifiedMusicController.init(context)
+        val autoMusicCfg = AutomationPrefs.config.value
+        if (autoMusicCfg.autoPlayMusicEnabled && autoMusicCfg.autoPlayMusicTarget == MusicAutoPlayTarget.BUILTIN) {
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    val am = context.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+                    am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE))
+                    am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE))
+                }
+            }
+            com.xingyuel.cockpit.music.UnifiedMusicController.autoResumeLastTrack()
+        }
         FloatingBallActions.onOpenMusicPlayer = {
             com.xingyuel.cockpit.music.UnifiedMusicController.openFullPlayer()
         }
@@ -6068,23 +6079,67 @@ private fun HomeScreenV9(
 
             "media" -> {
                 val mediaSeekCtx = LocalContext.current
+                val uState by com.xingyuel.cockpit.music.UnifiedMusicController.state.collectAsState()
+                val useBuiltin = uState.activeSource != com.xingyuel.cockpit.music.SourceType.EXTERNAL && uState.currentTrack != null
+                val effectiveNowPlaying = if (useBuiltin) {
+                    val t = uState.currentTrack!!
+                    val prevL = uState.lyrics.getOrNull(uState.activeLyricIndex - 1)?.text?.trim().orEmpty()
+                    val curL = uState.lyrics.getOrNull(uState.activeLyricIndex)?.text?.trim()
+                        ?.ifBlank { "♪ ${t.sourceType.shortLabel} 正在播放" }
+                        ?: "♪ ${t.sourceType.shortLabel} · 点击展开歌词与歌单"
+                    val nextL = uState.lyrics.getOrNull(uState.activeLyricIndex + 1)?.text?.trim()
+                        ?: "点击卡片打开统一内置播放器"
+                    com.xingyuel.cockpit.bridge.MediaNowPlaying(
+                        sourceName = t.sourceType.label,
+                        packageName = "",
+                        title = t.title,
+                        artist = t.artist,
+                        lyricPrev = prevL,
+                        lyricCurrent = curL,
+                        lyricNext = nextL,
+                        fromNotification = true,
+                        lastLyricAtMs = System.currentTimeMillis(),
+                        positionMs = uState.positionMs,
+                        durationMs = uState.durationMs.coerceAtLeast(t.durationMs),
+                        updatedAtMs = System.currentTimeMillis()
+                    )
+                } else {
+                    nowPlaying
+                }
+                val effectivePlaying = if (useBuiltin) uState.isPlaying else isPlaying
+                val effectiveSourceLabel = if (useBuiltin) uState.currentTrack!!.sourceType.label else selectedSource
                 RedesignedMediaCard(
-                palette = palette,
-                nowPlaying = nowPlaying,
-                isPlaying = isPlaying,
-                volumePercent = volumePercent,
-                selectedSource = selectedSource,
-                musicApps = musicApps,
-                onSelectSource = onSelectMusicSource,
-                onPrev = onMediaPrev,
-                onPlayPause = onMediaPlayPause,
-                onNext = onMediaNext,
-                onVolumeStep = onVolumeStep,
-                onVolumeSet = onVolumeSet,
-                onPickerOpenChange = { mediaPickerOpen = it },
-                onExpandDetail = onExpandMusicDetail,
-                onSeekTo = { posMs -> MediaNotificationStore.seekActiveMediaSession(mediaSeekCtx, posMs) },
-                modifier = Modifier.fillMaxSize()
+                    palette = palette,
+                    nowPlaying = effectiveNowPlaying,
+                    isPlaying = effectivePlaying,
+                    volumePercent = volumePercent,
+                    selectedSource = effectiveSourceLabel,
+                    musicApps = musicApps,
+                    onSelectSource = onSelectMusicSource,
+                    onPrev = {
+                        if (useBuiltin) com.xingyuel.cockpit.music.UnifiedMusicController.playPrev()
+                        else onMediaPrev()
+                    },
+                    onPlayPause = {
+                        if (useBuiltin) com.xingyuel.cockpit.music.UnifiedMusicController.togglePlayPause()
+                        else onMediaPlayPause()
+                    },
+                    onNext = {
+                        if (useBuiltin) com.xingyuel.cockpit.music.UnifiedMusicController.playNext()
+                        else onMediaNext()
+                    },
+                    onVolumeStep = onVolumeStep,
+                    onVolumeSet = onVolumeSet,
+                    onPickerOpenChange = { mediaPickerOpen = it },
+                    onExpandDetail = onExpandMusicDetail,
+                    onSeekTo = { posMs ->
+                        if (useBuiltin) {
+                            com.xingyuel.cockpit.music.UnifiedMusicController.seekTo(posMs)
+                        } else {
+                            MediaNotificationStore.seekActiveMediaSession(mediaSeekCtx, posMs)
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
                 )
             }
 
@@ -8562,14 +8617,15 @@ private fun ToolsScreen(
                     }
                     if (autoCfg.autoPlayMusicEnabled) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             MusicAutoPlayTarget.values().forEach { target ->
                                 val isSel = autoCfg.autoPlayMusicTarget == target
                                 Box(
                                     modifier = Modifier
-                                        .weight(1f)
                                         .clip(RoundedCornerShape(50))
                                         .background(if (isSel) ui.accent else ui.bgPanel)
                                         .border(1.dp, if (isSel) ui.accent else ui.border, RoundedCornerShape(50))
@@ -8577,7 +8633,7 @@ private fun ToolsScreen(
                                             AutomationPrefs.update(context) { it.copy(autoPlayMusicTarget = target) }
                                             AutomationEngine.syncSubServices(context)
                                         }
-                                        .padding(vertical = 5.dp),
+                                        .padding(horizontal = 12.dp, vertical = 5.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
@@ -8585,7 +8641,8 @@ private fun ToolsScreen(
                                         color = if (isSel) Color.White else ui.textPrimary,
                                         fontSize = 10.sp,
                                         fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
-                                        maxLines = 1
+                                        maxLines = 1,
+                                        softWrap = false
                                     )
                                 }
                             }
