@@ -23,6 +23,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -84,7 +85,17 @@ import kotlin.math.abs
 @Composable
 fun UnifiedMusicOverlay(
     palette: CockpitPalette,
-    onOpenExternalMusic: () -> Unit
+    externalNowPlayingTitle: String = "",
+    externalNowPlayingArtist: String = "",
+    externalNowPlayingLyric: String = "",
+    externalIsPlaying: Boolean = false,
+    externalPositionMs: Long = 0L,
+    externalDurationMs: Long = 0L,
+    onSelectExternalApp: (label: String, pkg: String) -> Unit = { _, _ -> },
+    onExternalPrev: () -> Unit = {},
+    onExternalPlayPause: () -> Unit = {},
+    onExternalNext: () -> Unit = {},
+    onExternalSeekTo: (Long) -> Unit = {}
 ) {
     val state by UnifiedMusicController.state.collectAsState()
 
@@ -103,7 +114,17 @@ fun UnifiedMusicOverlay(
             PlayerOverlayMode.FULL -> FullUnifiedPlayerModal(
                 palette = palette,
                 state = state,
-                onOpenExternalMusic = onOpenExternalMusic
+                externalNowPlayingTitle = externalNowPlayingTitle,
+                externalNowPlayingArtist = externalNowPlayingArtist,
+                externalNowPlayingLyric = externalNowPlayingLyric,
+                externalIsPlaying = externalIsPlaying,
+                externalPositionMs = externalPositionMs,
+                externalDurationMs = externalDurationMs,
+                onSelectExternalApp = onSelectExternalApp,
+                onExternalPrev = onExternalPrev,
+                onExternalPlayPause = onExternalPlayPause,
+                onExternalNext = onExternalNext,
+                onExternalSeekTo = onExternalSeekTo
             )
             PlayerOverlayMode.MINI -> MagneticMiniMusicCard(
                 palette = palette,
@@ -117,10 +138,20 @@ fun UnifiedMusicOverlay(
 private fun FullUnifiedPlayerModal(
     palette: CockpitPalette,
     state: UnifiedPlayerState,
-    onOpenExternalMusic: () -> Unit
+    externalNowPlayingTitle: String,
+    externalNowPlayingArtist: String,
+    externalNowPlayingLyric: String,
+    externalIsPlaying: Boolean,
+    externalPositionMs: Long,
+    externalDurationMs: Long,
+    onSelectExternalApp: (label: String, pkg: String) -> Unit,
+    onExternalPrev: () -> Unit,
+    onExternalPlayPause: () -> Unit,
+    onExternalNext: () -> Unit,
+    onExternalSeekTo: (Long) -> Unit
 ) {
-    val accent = remember(state.coverDominantArgb, palette.accent) {
-        if (state.coverDominantArgb != 0) {
+    val accent = remember(state.coverDominantArgb, palette.accent, state.activeSource) {
+        if (state.activeSource != SourceType.EXTERNAL && state.activeSource != SourceType.QQ && state.coverDominantArgb != 0) {
             blendColors(Color(state.coverDominantArgb), palette.accent, 0.42f)
         } else {
             palette.accent
@@ -167,7 +198,7 @@ private fun FullUnifiedPlayerModal(
                 .padding(horizontal = 18.dp, vertical = 14.dp)
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
-                // 顶部栏：音源胶囊 + 驾驶歌词 + 缩小 + 关闭
+                // 顶部栏：音源胶囊 + B站专属倍速 + 驾驶歌词 + 缩小 + 关闭
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
@@ -191,12 +222,7 @@ private fun FullUnifiedPlayerModal(
                                     .background(pillBg)
                                     .border(1.dp, pillBorder, RoundedCornerShape(999.dp))
                                     .clickable {
-                                        if (src == SourceType.EXTERNAL) {
-                                            UnifiedMusicController.hideOverlay()
-                                            onOpenExternalMusic()
-                                        } else {
-                                            UnifiedMusicController.selectSource(src)
-                                        }
+                                        UnifiedMusicController.selectSource(src)
                                     }
                                     .padding(horizontal = 14.dp),
                                 contentAlignment = Alignment.Center
@@ -213,6 +239,19 @@ private fun FullUnifiedPlayerModal(
                     }
 
                     Spacer(Modifier.width(10.dp))
+
+                    // B站音频专属紧凑倍速胶囊
+                    if (state.activeSource == SourceType.BILIBILI) {
+                        HeaderPillButton(
+                            text = formatSpeed(state.playbackSpeed),
+                            active = state.playbackSpeed != 1.0f,
+                            accent = accent,
+                            palette = palette,
+                            surfaceBg = surfaceBg,
+                            onClick = { UnifiedMusicController.cyclePlaybackSpeed() }
+                        )
+                        Spacer(Modifier.width(8.dp))
+                    }
 
                     // 驾驶歌词模式开关
                     HeaderPillButton(
@@ -268,6 +307,15 @@ private fun FullUnifiedPlayerModal(
                             accent = accent,
                             surfaceBg = surfaceBg,
                             state = state,
+                            externalNowPlayingTitle = externalNowPlayingTitle,
+                            externalNowPlayingArtist = externalNowPlayingArtist,
+                            externalIsPlaying = externalIsPlaying,
+                            externalPositionMs = externalPositionMs,
+                            externalDurationMs = externalDurationMs,
+                            onExternalPrev = onExternalPrev,
+                            onExternalPlayPause = onExternalPlayPause,
+                            onExternalNext = onExternalNext,
+                            onExternalSeekTo = onExternalSeekTo,
                             modifier = Modifier.weight(0.42f).fillMaxHeight()
                         )
                         PlayerContentColumn(
@@ -276,6 +324,8 @@ private fun FullUnifiedPlayerModal(
                             surfaceBg = surfaceBg,
                             borderColor = borderColor,
                             state = state,
+                            externalNowPlayingLyric = externalNowPlayingLyric,
+                            onSelectExternalApp = onSelectExternalApp,
                             modifier = Modifier.weight(0.58f).fillMaxHeight()
                         )
                     }
@@ -289,6 +339,15 @@ private fun FullUnifiedPlayerModal(
                             accent = accent,
                             surfaceBg = surfaceBg,
                             state = state,
+                            externalNowPlayingTitle = externalNowPlayingTitle,
+                            externalNowPlayingArtist = externalNowPlayingArtist,
+                            externalIsPlaying = externalIsPlaying,
+                            externalPositionMs = externalPositionMs,
+                            externalDurationMs = externalDurationMs,
+                            onExternalPrev = onExternalPrev,
+                            onExternalPlayPause = onExternalPlayPause,
+                            onExternalNext = onExternalNext,
+                            onExternalSeekTo = onExternalSeekTo,
                             modifier = Modifier.fillMaxWidth().weight(0.46f)
                         )
                         PlayerContentColumn(
@@ -297,6 +356,8 @@ private fun FullUnifiedPlayerModal(
                             surfaceBg = surfaceBg,
                             borderColor = borderColor,
                             state = state,
+                            externalNowPlayingLyric = externalNowPlayingLyric,
+                            onSelectExternalApp = onSelectExternalApp,
                             modifier = Modifier.fillMaxWidth().weight(0.54f)
                         )
                     }
@@ -345,10 +406,37 @@ private fun PlayerControlColumn(
     accent: Color,
     surfaceBg: Color,
     state: UnifiedPlayerState,
+    externalNowPlayingTitle: String,
+    externalNowPlayingArtist: String,
+    externalIsPlaying: Boolean,
+    externalPositionMs: Long,
+    externalDurationMs: Long,
+    onExternalPrev: () -> Unit,
+    onExternalPlayPause: () -> Unit,
+    onExternalNext: () -> Unit,
+    onExternalSeekTo: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val track = state.currentTrack
+    val isExternalMode = state.activeSource == SourceType.EXTERNAL
+    val track = if (isExternalMode) null else state.currentTrack
     val liked = track != null && state.likedIds.contains(track.uniqueKey)
+    val effectiveIsPlaying = if (isExternalMode) externalIsPlaying else state.isPlaying
+    val effectivePosMs = if (isExternalMode) externalPositionMs else state.positionMs
+    val effectiveDurMs = if (isExternalMode) externalDurationMs else state.durationMs
+    val displayTitle = if (isExternalMode) {
+        externalNowPlayingTitle.ifBlank { "等待同步外部音乐" }
+    } else {
+        track?.title ?: "未选择曲目"
+    }
+    val displaySubtitle = if (isExternalMode) {
+        buildString {
+            append(state.selectedExternalLabel.ifBlank { "外部 App" })
+            if (externalNowPlayingArtist.isNotBlank()) append(" · $externalNowPlayingArtist")
+        }
+    } else {
+        track?.let { "${it.artist} · ${it.sourceType.shortLabel}" }
+            ?: "从右侧选择歌单、日推或搜索歌曲"
+    }
     var coverBitmap by remember(track?.coverUrl) { mutableStateOf<Bitmap?>(null) }
 
     LaunchedEffect(track?.coverUrl) {
@@ -363,7 +451,7 @@ private fun PlayerControlColumn(
         animationSpec = infiniteRepeatable(tween(18_000, easing = LinearEasing), RepeatMode.Restart),
         label = "spin_deg"
     )
-    val effectiveSpin = if (state.isPlaying) spinDeg else 0f
+    val effectiveSpin = if (effectiveIsPlaying) spinDeg else 0f
 
     Column(
         modifier = modifier
@@ -425,7 +513,7 @@ private fun PlayerControlColumn(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = track?.title ?: "未选择曲目",
+                    text = displayTitle,
                     color = palette.textPrimary,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -433,7 +521,7 @@ private fun PlayerControlColumn(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false)
                 )
-                if (state.isTrialStream || track?.isVip == true) {
+                if (!isExternalMode && (state.isTrialStream || track?.isVip == true)) {
                     Spacer(Modifier.width(6.dp))
                     Text(
                         text = if (state.isTrialStream) "试听" else "VIP",
@@ -449,19 +537,24 @@ private fun PlayerControlColumn(
             }
             Spacer(Modifier.height(4.dp))
             Text(
-                text = track?.let { "${it.artist} · ${it.sourceType.shortLabel}" }
-                    ?: "从右侧选择歌单、日推或搜索歌曲",
+                text = displaySubtitle,
                 color = palette.textSecondary,
                 fontSize = 12.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            val feedback = state.lastError.ifBlank { state.statusMessage }
+            val feedback = if (isExternalMode) {
+                if (state.sceneDucked) "360 全景已自动压低音量" else ""
+            } else {
+                state.lastError.ifBlank { state.statusMessage }.ifBlank {
+                    if (state.sceneDucked) "360 全景已自动压低音量" else ""
+                }
+            }
             if (feedback.isNotBlank()) {
                 Spacer(Modifier.height(4.dp))
                 Text(
                     text = feedback,
-                    color = if (state.lastError.isNotBlank()) palette.danger else accent,
+                    color = if (!isExternalMode && state.lastError.isNotBlank()) palette.danger else accent,
                     fontSize = 11.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -469,19 +562,23 @@ private fun PlayerControlColumn(
             }
         }
 
-        // 粗进度条
+        // 粗进度条（拖动期间冻结外部回调，松手才 seek）
         UnifiedProgressBar(
-            positionMs = state.positionMs,
-            durationMs = state.durationMs,
+            positionMs = effectivePosMs,
+            durationMs = effectiveDurMs,
             accent = accent,
             trackColor = palette.border.copy(alpha = 0.45f),
             textColor = palette.textSecondary,
-            onSeekTo = { UnifiedMusicController.seekTo(it) }
+            onSeekTo = { target ->
+                if (isExternalMode) onExternalSeekTo(target) else UnifiedMusicController.seekTo(target)
+            }
         )
 
-        // 主播控按钮行
+        // 主播控按钮行（纯净 5 键：循环 / 上一首 / 播放暂停 / 下一首 / 红心）
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 4.dp, bottom = 2.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -491,30 +588,30 @@ private fun PlayerControlColumn(
                     PlayMode.SHUFFLE -> "⇄"
                     PlayMode.SINGLE -> "①"
                 },
-                active = state.playMode != PlayMode.ORDER,
+                active = !isExternalMode && state.playMode != PlayMode.ORDER,
                 accent = accent,
                 palette = palette,
-                onClick = { UnifiedMusicController.cyclePlayMode() }
+                onClick = { if (!isExternalMode) UnifiedMusicController.cyclePlayMode() }
             )
             SmallControlPill(
                 label = "⏮",
                 active = false,
                 accent = accent,
                 palette = palette,
-                onClick = { UnifiedMusicController.playPrev() }
+                onClick = { if (isExternalMode) onExternalPrev() else UnifiedMusicController.playPrev() }
             )
             Box(
                 modifier = Modifier
-                    .size(54.dp)
+                    .size(58.dp)
                     .clip(CircleShape)
                     .background(accent)
-                    .clickable { UnifiedMusicController.togglePlayPause() },
+                    .clickable { if (isExternalMode) onExternalPlayPause() else UnifiedMusicController.togglePlayPause() },
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = if (state.isBuffering) "…" else if (state.isPlaying) "⏸" else "▶",
+                    text = if (!isExternalMode && state.isBuffering) "…" else if (effectiveIsPlaying) "⏸" else "▶",
                     color = if ((!palette.isDark)) Color.White else Color(0xFF0A121C),
-                    fontSize = 20.sp,
+                    fontSize = 21.sp,
                     fontWeight = FontWeight.Bold
                 )
             }
@@ -523,46 +620,15 @@ private fun PlayerControlColumn(
                 active = false,
                 accent = accent,
                 palette = palette,
-                onClick = { UnifiedMusicController.playNext() }
+                onClick = { if (isExternalMode) onExternalNext() else UnifiedMusicController.playNext() }
             )
             SmallControlPill(
                 label = if (liked) "♥" else "♡",
                 active = liked,
                 accent = if (liked) palette.danger else accent,
                 palette = palette,
-                onClick = { UnifiedMusicController.toggleLikeCurrent() }
+                onClick = { if (!isExternalMode) UnifiedMusicController.toggleLikeCurrent() }
             )
-        }
-
-        // 底部辅助胶囊：倍速 & 连通性自检
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            MiniActionChip(
-                text = "倍速 ${formatSpeed(state.playbackSpeed)}",
-                accent = accent,
-                palette = palette,
-                onClick = { UnifiedMusicController.cyclePlaybackSpeed() }
-            )
-            MiniActionChip(
-                text = if (state.isCheckingConnectivity) "检测中…" else "音源自检",
-                accent = accent,
-                palette = palette,
-                onClick = { UnifiedMusicController.testAllSourcesConnectivity() }
-            )
-            if (state.sceneDucked) {
-                Text(
-                    text = "360压低",
-                    color = accent,
-                    fontSize = 10.sp,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(accent.copy(alpha = 0.16f))
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                )
-            }
         }
     }
 }
@@ -574,8 +640,12 @@ private fun PlayerContentColumn(
     surfaceBg: Color,
     borderColor: Color,
     state: UnifiedPlayerState,
+    externalNowPlayingLyric: String,
+    onSelectExternalApp: (label: String, pkg: String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val isExternal = state.activeSource == SourceType.EXTERNAL
+    val isQq = state.activeSource == SourceType.QQ
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(22.dp))
@@ -583,41 +653,77 @@ private fun PlayerContentColumn(
             .border(1.dp, borderColor.copy(alpha = 0.35f), RoundedCornerShape(22.dp))
             .padding(14.dp)
     ) {
-        // Tab 胶囊栏
+        // Tab 胶囊栏 + 右侧可点击状态测速胶囊
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            PlayerRightTab.entries.forEach { tab ->
-                val selected = state.rightTab == tab
-                Box(
+            if (!isExternal && !isQq) {
+                Row(
                     modifier = Modifier
-                        .height(32.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(if (selected) accent.copy(alpha = 0.22f) else Color.Transparent)
-                        .border(
-                            1.dp,
-                            if (selected) accent.copy(alpha = 0.6f) else borderColor.copy(alpha = 0.4f),
-                            RoundedCornerShape(999.dp)
-                        )
-                        .clickable { UnifiedMusicController.setRightTab(tab) }
-                        .padding(horizontal = 14.dp),
-                    contentAlignment = Alignment.Center
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(
-                        text = tab.label,
-                        color = if (selected) accent else palette.textSecondary,
-                        fontSize = 12.sp,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                        maxLines = 1
-                    )
+                    PlayerRightTab.entries.forEach { tab ->
+                        val selected = state.rightTab == tab
+                        Box(
+                            modifier = Modifier
+                                .height(32.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(if (selected) accent.copy(alpha = 0.22f) else Color.Transparent)
+                                .border(
+                                    1.dp,
+                                    if (selected) accent.copy(alpha = 0.6f) else borderColor.copy(alpha = 0.4f),
+                                    RoundedCornerShape(999.dp)
+                                )
+                                .clickable { UnifiedMusicController.setRightTab(tab) }
+                                .padding(horizontal = 14.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = tab.label,
+                                color = if (selected) accent else palette.textSecondary,
+                                fontSize = 12.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                maxLines = 1
+                            )
+                        }
+                    }
                 }
+            } else {
+                Text(
+                    text = if (isExternal) "已安装外部播放器（当前弹窗内直控）" else "QQ 音乐插槽",
+                    color = palette.textSecondary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            // 右上角轻巧自检触发胶囊（点击即可重新测速）
+            Box(
+                modifier = Modifier
+                    .height(28.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(palette.bgCard.copy(alpha = 0.55f))
+                    .border(1.dp, borderColor.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+                    .clickable { UnifiedMusicController.testAllSourcesConnectivity() }
+                    .padding(horizontal = 10.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = if (state.isCheckingConnectivity) "测速中…" else "↻ 测速",
+                    color = palette.textSecondary,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1
+                )
             }
         }
 
-        // 若有连通性自检结果，展示紧凑横条
+        // 连通性状态小字（点击即可重新触发测速）
         if (state.connectivityResults.isNotEmpty()) {
             Spacer(Modifier.height(8.dp))
             Row(
@@ -625,6 +731,7 @@ private fun PlayerContentColumn(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(10.dp))
                     .background(palette.bgCard.copy(alpha = 0.55f))
+                    .clickable { UnifiedMusicController.testAllSourcesConnectivity() }
                     .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 10.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -644,11 +751,18 @@ private fun PlayerContentColumn(
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when {
-                state.activeSource == SourceType.QQ -> EmptyHintCard(
+                isQq -> EmptyHintCard(
                     palette = palette,
                     accent = accent,
                     title = "QQ 音乐插槽已预留",
-                    subtitle = "当前版本已打通「网易云音乐」「B站音频」「本地音乐」共用内核，QQ 音乐将在后续版本按同一插槽接入。"
+                    subtitle = "当前版本已打通「网易云音乐」「B站音频」「本地音乐」及「外部 App」，QQ 音乐将在后续版本按同一插槽接入。"
+                )
+                isExternal -> ExternalAppsInlinePane(
+                    palette = palette,
+                    accent = accent,
+                    state = state,
+                    externalLyric = externalNowPlayingLyric,
+                    onSelectApp = onSelectExternalApp
                 )
                 state.activeSource == SourceType.NETEASE &&
                     !state.neteaseAccount.isLoggedIn &&
@@ -658,8 +772,8 @@ private fun PlayerContentColumn(
                 state.rightTab == PlayerRightTab.LYRICS -> LyricsScrollPane(
                     palette = palette,
                     accent = accent,
-                    lyrics = state.lyrics,
-                    activeIndex = state.activeLyricIndex
+                    lyrics = if (state.currentTrack?.sourceType == state.activeSource) state.lyrics else emptyList(),
+                    activeIndex = if (state.currentTrack?.sourceType == state.activeSource) state.activeLyricIndex else -1
                 )
                 state.rightTab == PlayerRightTab.DAILY -> TrackListPane(
                     palette = palette,
@@ -667,7 +781,11 @@ private fun PlayerContentColumn(
                     tracks = state.recommendations,
                     currentKey = state.currentTrack?.uniqueKey,
                     isLoading = state.isLoadingList,
-                    emptyText = "暂无推荐，点击顶部切换或先登录网易云",
+                    emptyText = when (state.activeSource) {
+                        SourceType.LOCAL -> "未扫描到符合条件的本地音乐（已过滤微信录音/短音频）"
+                        SourceType.BILIBILI -> "暂无推荐，请切换到「歌单」或「搜索」"
+                        else -> "暂无推荐，点击刷新或先登录网易云"
+                    },
                     onPick = { idx -> UnifiedMusicController.playFromList(state.recommendations, idx) }
                 )
                 state.rightTab == PlayerRightTab.PLAYLISTS -> PlaylistsPane(
@@ -686,9 +804,114 @@ private fun PlayerContentColumn(
                     tracks = state.queue,
                     currentKey = state.currentTrack?.uniqueKey,
                     isLoading = false,
-                    emptyText = "播放队列为空",
+                    emptyText = "${state.activeSource.shortLabel} 播放队列为空",
                     onPick = { idx -> UnifiedMusicController.playFromList(state.queue, idx) }
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExternalAppsInlinePane(
+    palette: CockpitPalette,
+    accent: Color,
+    state: UnifiedPlayerState,
+    externalLyric: String,
+    onSelectApp: (label: String, pkg: String) -> Unit
+) {
+    val apps = state.externalApps
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        if (externalLyric.isNotBlank()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(accent.copy(alpha = 0.12f))
+                    .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+            ) {
+                Text(
+                    text = "♪ $externalLyric",
+                    color = accent,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        if (apps.isEmpty()) {
+            EmptyHintCard(
+                palette = palette,
+                accent = accent,
+                title = "未检测到其他外部音乐 App",
+                subtitle = "请确保车机已安装网易云、QQ音乐、汽水音乐等，或直接使用「原车蓝牙音乐」。"
+            )
+        } else {
+            LazyColumn(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                itemsIndexed(apps.chunked(2)) { _, pair ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        pair.forEach { app ->
+                            val selected = app.label == state.selectedExternalLabel &&
+                                (app.packageName == state.selectedExternalPkg || app.packageName.isBlank())
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(54.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(
+                                        if (selected) accent.copy(alpha = 0.22f)
+                                        else palette.bgCard.copy(alpha = 0.65f)
+                                    )
+                                    .border(
+                                        1.2.dp,
+                                        if (selected) accent else palette.border.copy(alpha = 0.5f),
+                                        RoundedCornerShape(999.dp)
+                                    )
+                                    .clickable {
+                                        UnifiedMusicController.selectExternalApp(app.label, app.packageName)
+                                        onSelectApp(app.label, app.packageName)
+                                    }
+                                    .padding(horizontal = 16.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = if (selected) "●" else "♪",
+                                        color = if (selected) accent else palette.textSecondary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = app.label,
+                                        color = if (selected) accent else palette.textPrimary,
+                                        fontSize = 14.sp,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                        if (pair.size == 1) Spacer(Modifier.weight(1f))
+                    }
+                }
             }
         }
     }
@@ -1506,25 +1729,62 @@ private fun UnifiedProgressBar(
     textColor: Color,
     onSeekTo: (Long) -> Unit
 ) {
-    val safeDur = if (durationMs > 0L) durationMs else 1L
-    val frac = (positionMs.toFloat() / safeDur.toFloat()).coerceIn(0f, 1f)
+    var isDragging by remember { mutableStateOf(false) }
+    var dragProgressMs by remember { mutableLongStateOf(positionMs) }
+    var holdUntilMs by remember { mutableLongStateOf(0L) }
     var widthPx by remember { mutableIntStateOf(300) }
+
+    val displayPosMs = if (isDragging || System.currentTimeMillis() < holdUntilMs) dragProgressMs else positionMs
+    val safeDur = if (durationMs > 0L) durationMs else 1L
+    val frac = (displayPosMs.toFloat() / safeDur.toFloat()).coerceIn(0f, 1f)
+
     Column(modifier = Modifier.fillMaxWidth()) {
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(16.dp)
+                .height(26.dp)
                 .onSizeChanged { widthPx = it.width.coerceAtLeast(1) }
                 .pointerInput(durationMs) {
                     detectTapGestures { offset ->
                         if (durationMs > 0L) {
                             val ratio = (offset.x / widthPx.toFloat()).coerceIn(0f, 1f)
-                            onSeekTo((ratio * durationMs).toLong())
+                            val target = (ratio * durationMs).toLong()
+                            dragProgressMs = target
+                            holdUntilMs = System.currentTimeMillis() + 650L
+                            onSeekTo(target)
                         }
                     }
                 }
+                .pointerInput(durationMs) {
+                    detectHorizontalDragGestures(
+                        onDragStart = { offset ->
+                            if (durationMs > 0L) {
+                                isDragging = true
+                                val ratio = (offset.x / widthPx.toFloat()).coerceIn(0f, 1f)
+                                dragProgressMs = (ratio * durationMs).toLong()
+                            }
+                        },
+                        onHorizontalDrag = { change, _ ->
+                            if (durationMs > 0L) {
+                                change.consume()
+                                val ratio = (change.position.x / widthPx.toFloat()).coerceIn(0f, 1f)
+                                dragProgressMs = (ratio * durationMs).toLong()
+                            }
+                        },
+                        onDragEnd = {
+                            if (isDragging && durationMs > 0L) {
+                                holdUntilMs = System.currentTimeMillis() + 650L
+                                onSeekTo(dragProgressMs)
+                            }
+                            isDragging = false
+                        },
+                        onDragCancel = {
+                            isDragging = false
+                        }
+                    )
+                }
         ) {
-            val barH = 6.dp.toPx()
+            val barH = if (isDragging) 8.dp.toPx() else 6.dp.toPx()
             val y = (size.height - barH) / 2f
             drawRoundRect(
                 color = trackColor,
@@ -1541,14 +1801,20 @@ private fun UnifiedProgressBar(
                     cornerRadius = CornerRadius(barH / 2f, barH / 2f)
                 )
             }
+            val thumbR = if (isDragging) 9.dp.toPx() else 7.dp.toPx()
             drawCircle(
                 color = accent,
-                radius = 7.dp.toPx(),
-                center = Offset(fillW.coerceIn(7.dp.toPx(), size.width - 7.dp.toPx()), size.height / 2f)
+                radius = thumbR,
+                center = Offset(fillW.coerceIn(thumbR, size.width - thumbR), size.height / 2f)
             )
         }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(formatTimeMs(positionMs), color = textColor, fontSize = 11.sp)
+            Text(
+                formatTimeMs(displayPosMs),
+                color = if (isDragging) accent else textColor,
+                fontSize = 11.sp,
+                fontWeight = if (isDragging) FontWeight.SemiBold else FontWeight.Normal
+            )
             Text(if (durationMs > 0L) formatTimeMs(durationMs) else "--:--", color = textColor, fontSize = 11.sp)
         }
     }

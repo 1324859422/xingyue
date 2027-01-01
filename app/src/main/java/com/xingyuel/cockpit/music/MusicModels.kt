@@ -113,6 +113,22 @@ data class ChannelCheckResult(
     val detail: String
 )
 
+data class SourceTabState(
+    val recommendations: List<TrackItem> = emptyList(),
+    val playlists: List<PlaylistItem> = emptyList(),
+    val selectedPlaylist: PlaylistItem? = null,
+    val playlistTracks: List<TrackItem> = emptyList(),
+    val searchQuery: String = "",
+    val searchResults: List<TrackItem> = emptyList(),
+    val queue: List<TrackItem> = emptyList(),
+    val queueIndex: Int = -1
+)
+
+data class ExternalMusicAppInfo(
+    val label: String,
+    val packageName: String
+)
+
 data class UnifiedPlayerState(
     val overlayMode: PlayerOverlayMode = PlayerOverlayMode.HIDDEN,
     val activeSource: SourceType = SourceType.NETEASE,
@@ -143,7 +159,13 @@ data class UnifiedPlayerState(
     val playlistTracks: List<TrackItem> = emptyList(),
     val searchQuery: String = "",
     val searchResults: List<TrackItem> = emptyList(),
+    val sourceStates: Map<SourceType, SourceTabState> = emptyMap(),
+    val externalApps: List<ExternalMusicAppInfo> = emptyList(),
+    val selectedExternalPkg: String = "",
+    val selectedExternalLabel: String = "原车蓝牙音乐",
     val isLoadingList: Boolean = false,
     val connectivityResults: List<ChannelCheckResult> = emptyList(),
     val isCheckingConnectivity: Boolean = false
-)
+) {
+    fun tabStateFor(src: SourceType): SourceTabState = sourceStates[src] ?: SourceTabState()
+}

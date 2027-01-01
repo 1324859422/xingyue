@@ -608,7 +608,7 @@ fun RedesignedMediaCard(
                 .then(if (isCompactMedia) Modifier else Modifier.fillMaxHeight()),
             verticalArrangement = if (isCompactMedia) Arrangement.spacedBy(10.dp) else Arrangement.SpaceBetween
         ) {
-            // 顶栏：播放器切换胶囊 + 状态指示
+            // 顶栏：纯净音源小徽章（无下拉菜单，点击打开统一内置播放器） + 状态指示
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -618,29 +618,21 @@ fun RedesignedMediaCard(
             ) {
                 Row(
                     modifier = Modifier
-                        .height(28.dp)
+                        .height(26.dp)
                         .clip(RoundedCornerShape(999.dp))
-                        .background(
-                            if (sourcePickerOpen) palette.accent
-                            else mediaChipBg
-                        )
-                        .border(
-                            1.dp,
-                            if (sourcePickerOpen) palette.accent else mediaOutline,
-                            RoundedCornerShape(999.dp)
-                        )
-                        .bubbleClickable { sourcePickerOpen = !sourcePickerOpen }
+                        .background(mediaChipBg)
+                        .border(1.dp, mediaOutline, RoundedCornerShape(999.dp))
+                        .bubbleClickable { onExpandDetail() }
                         .padding(horizontal = 9.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    AppMiniIcon(icon = currentAppEntry?.icon, sizeDp = 16)
+                    Text("♪", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = palette.mediaLyricActive)
                     Text(
-                        text = if (sourcePickerOpen) "收起列表 ▴"
-                        else "${currentAppEntry?.label ?: selectedSource} ▾",
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (sourcePickerOpen) Color.White else palette.mediaTextPrimary,
+                        text = currentAppEntry?.label ?: selectedSource,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.mediaTextPrimary,
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis
@@ -661,13 +653,13 @@ fun RedesignedMediaCard(
                         modifier = Modifier
                             .size(6.dp)
                             .clip(CircleShape)
-                            .background(if (isPlaying) Color(0xFF34C759) else palette.mediaTextSecondary.copy(alpha = 0.5f))
+                            .background(if (isPlaying) palette.green else palette.mediaTextSecondary.copy(alpha = 0.5f))
                     )
                     Text(
                         text = when {
-                            hasLiveLyric && isPlaying -> "歌词同步中"
+                            hasLiveLyric && isPlaying -> "歌词同步"
                             isPlaying -> "正在播放"
-                            else -> "已暂停"
+                            else -> "暂停"
                         },
                         fontSize = 10.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -676,70 +668,8 @@ fun RedesignedMediaCard(
                 }
             }
 
-            if (sourcePickerOpen) {
-                // ===== 卡内播放器直选列表（100% 响应，彻底告别无反应的下拉弹窗） =====
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .padding(top = 6.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(mediaPanelBg)
-                        .border(1.dp, mediaOutline, RoundedCornerShape(12.dp))
-                        .verticalScroll(rememberScrollState())
-                        .padding(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Text(
-                        text = "选择车机音乐播放器（共 ${musicApps.size} 个）",
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = palette.mediaTextSecondary,
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
-                    )
-                    musicApps.forEach { app ->
-                        val isSel = app.label == selectedSource
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(9.dp))
-                                .background(
-                                    if (isSel) palette.accent.copy(alpha = 0.24f)
-                                    else Color.Transparent
-                                )
-                                .border(
-                                    width = if (isSel) 1.dp else 0.dp,
-                                    color = if (isSel) palette.accent.copy(alpha = 0.7f) else Color.Transparent,
-                                    shape = RoundedCornerShape(9.dp)
-                                )
-                                .clickable {
-                                    sourcePickerOpen = false
-                                    onSelectSource(app.label, app.packageName)
-                                }
-                                .padding(horizontal = 8.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            AppMiniIcon(icon = app.icon, sizeDp = 20)
-                            Text(
-                                text = app.label,
-                                fontSize = 12.sp,
-                                fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
-                                color = palette.mediaTextPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            if (isSel) {
-                                Text("当前 ✓", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = palette.mediaLyricActive)
-                            } else {
-                                Text("切换", fontSize = 10.sp, color = palette.mediaTextSecondary)
-                            }
-                        }
-                    }
-                }
-            } else {
-                // ===== 精致唱片封面 + 歌名 + 双行高亮歌词 + 进度条（V15.9.0 修复手机竖屏 weight(1f) 塌陷导致看不到歌名/歌词） =====
+            run {
+                // ===== 精致唱片封面 + 歌名 + 双行高亮歌词 + 进度条（点击打开统一内置播放器二级大弹窗） =====
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()

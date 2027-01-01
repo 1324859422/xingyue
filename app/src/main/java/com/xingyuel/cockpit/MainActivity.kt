@@ -2708,36 +2708,127 @@ private fun CockpitApp(
                             )
                             Text(uiStyle.label, color = ui.textPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
                         }
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(if (darkMode) ui.accentSoft else ui.bgCard)
-                                .border(
-                                    1.dp,
-                                    if (darkMode) ui.accent.copy(alpha = 0.55f) else ui.border,
-                                    RoundedCornerShape(999.dp)
+                        var showDayNightPopover by remember { mutableStateOf(false) }
+                        val autoCfgDayNight by com.xingyuel.cockpit.automation.AutomationPrefs.config.collectAsState()
+                        Box {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(if (darkMode) ui.accent.copy(alpha = 0.22f) else ui.bgCard)
+                                    .border(1.dp, if (darkMode) ui.accent.copy(alpha = 0.65f) else ui.border, RoundedCornerShape(50))
+                                    .bubbleClickable { showDayNightPopover = !showDayNightPopover }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                CarQuickVectorIcon(
+                                    type = CarQuickIconType.DAY_NIGHT,
+                                    tint = if (darkMode) ui.accent else ui.textPrimary,
+                                    isAltState = darkMode,
+                                    modifier = Modifier.size(13.dp)
                                 )
-                                .bubbleClickable {
-                                    darkMode = !darkMode
-                                    prefs.edit().putBoolean("dark_mode", darkMode).apply()
-                                    AutomationEngine.notifyManualDayNight(darkMode, "top_bar")
+                                Text(
+                                    text = if (darkMode) "夜间" else "日间",
+                                    color = if (darkMode) ui.accent else ui.textPrimary,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            androidx.compose.material3.DropdownMenu(
+                                expanded = showDayNightPopover,
+                                onDismissRequest = { showDayNightPopover = false },
+                                modifier = Modifier
+                                    .width(216.dp)
+                                    .background(ui.bgCard)
+                                    .border(1.dp, ui.border, RoundedCornerShape(14.dp))
+                                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        val dayActive = !darkMode
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(34.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(if (dayActive) ui.accent.copy(alpha = 0.18f) else ui.bgPanel)
+                                                .border(1.dp, if (dayActive) ui.accent else ui.border, RoundedCornerShape(10.dp))
+                                                .bubbleClickable {
+                                                    darkMode = false
+                                                    prefs.edit().putBoolean("dark_mode", false).apply()
+                                                    AutomationEngine.notifyManualDayNight(false, "top_bar")
+                                                },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                "☀ 日间",
+                                                color = if (dayActive) ui.accent else ui.textPrimary,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                        val nightActive = darkMode
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(34.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(if (nightActive) ui.accent.copy(alpha = 0.18f) else ui.bgPanel)
+                                                .border(1.dp, if (nightActive) ui.accent else ui.border, RoundedCornerShape(10.dp))
+                                                .bubbleClickable {
+                                                    darkMode = true
+                                                    prefs.edit().putBoolean("dark_mode", true).apply()
+                                                    AutomationEngine.notifyManualDayNight(true, "top_bar")
+                                                },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                "☾ 夜间",
+                                                color = if (nightActive) ui.accent else ui.textPrimary,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                    }
+                                    HorizontalDivider(color = ui.border.copy(alpha = 0.6f), thickness = 1.dp)
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(ui.bgPanel)
+                                            .bubbleClickable {
+                                                val next = !autoCfgDayNight.dayNightEnabled
+                                                com.xingyuel.cockpit.automation.AutomationPrefs.update(context) {
+                                                    it.copy(dayNightEnabled = next)
+                                                }
+                                                CockpitBannerBus.show(
+                                                    if (next) "已开启车内日夜同步" else "已关闭车内日夜同步"
+                                                )
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text("同步车内日夜", color = ui.textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                                            Text("车内界面跟随当前昼夜", color = ui.textSecondary, fontSize = 9.5.sp)
+                                        }
+                                        Text(
+                                            text = if (autoCfgDayNight.dayNightEnabled) "开" else "关",
+                                            color = if (autoCfgDayNight.dayNightEnabled) ui.accent else ui.textSecondary,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .background(if (autoCfgDayNight.dayNightEnabled) ui.accent.copy(alpha = 0.16f) else ui.bgCard)
+                                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
+                                    }
                                 }
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            CarQuickVectorIcon(
-                                type = CarQuickIconType.DAY_NIGHT,
-                                tint = if (darkMode) ui.accent else ui.textPrimary,
-                                isAltState = darkMode,
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Text(
-                                text = if (darkMode) "夜间" else "日间",
-                                color = if (darkMode) ui.accent else ui.textPrimary,
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.Bold
-                            )
+                            }
                         }
                     }
                 }
@@ -4209,105 +4300,90 @@ private fun CockpitApp(
             )
         }
 
-        if (showMusicDetailOverlay) {
-            val overlayMusicApps = remember(installedApps) {
-                val known = setOf(
-                    "com.netease.cloudmusic", "com.netease.cloudmusic.iot",
-                    "com.tencent.qqmusic", "com.tencent.qqmusiccar", "com.flyme.auto.music",
-                    "com.kugou.android", "com.kugou.android.auto", "cn.kuwo.player", "cn.kuwo.kwmusiccar",
-                    "com.luna.music", "com.ximalaya.ting.android", "com.ximalaya.ting.android.car",
-                    "com.ecarx.multimedia", "com.ecarx.radio", "com.spotify.music",
-                    "com.apple.android.music", "com.qingting.qtradio"
-                )
-                val found = installedApps.filter { app ->
-                    val p = app.packageName.lowercase(Locale.ROOT)
-                    val l = app.label.lowercase(Locale.ROOT)
-                    p in known || p.contains("music") || p.contains("audio") || p.contains("kugou") ||
-                        p.contains("kuwo") || p.contains("ximalaya") || p.contains("luna") ||
-                        l.contains("音乐") || l.contains("网易云") || l.contains("汽水") || l.contains("酷狗") || l.contains("酷我")
-                }.map { MusicAppEntry(it.label, it.packageName, it.icon) }
-                val fb = MusicAppEntry("原车蓝牙音乐", "", null)
-                if (found.any { it.label == fb.label }) found else found + fb
-            }
-            MusicDetailOverlay(
-                palette = v8Palette,
-                nowPlaying = nowPlaying,
-                isPlaying = isMusicPlaying,
-                volumePercent = volumePercent,
-                selectedSource = selectedMusicSource,
-                musicApps = overlayMusicApps,
-                onSelectSource = { name, pkg ->
-                    selectedMusicSource = name
-                    MediaNotificationStore.preferredPackage = pkg
-                    prefs.edit().putString("music_src", name).putString("music_pkg", pkg).apply()
-                    if (pkg.isNotBlank()) {
-                        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                            val wokenViaSession = runCatching {
-                                MediaNotificationStore.controlMediaSessionForPackage(context, pkg, KeyEvent.KEYCODE_MEDIA_PLAY)
-                            }.getOrDefault(false)
-                            if (wokenViaSession) {
-                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                                    isMusicPlaying = true
-                                    onToast("已直接切换到 $name 播放")
-                                }
-                                return@launch
-                            }
-                            if (adbConnected) {
-                                val ok = kotlinx.coroutines.withTimeoutOrNull(3500L) {
-                                    adbClient.launchAppInBackground(pkg, context.packageName)
-                                } ?: false
-                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                                    onToast(
-                                        if (ok) "已在后台唤醒 $name（若未自动播放，请先点播一首建立通道）"
-                                        else "唤醒 $name 超时，请手动打开并点播一首"
-                                    )
-                                }
-                            } else {
-                                val launch = context.packageManager.getLaunchIntentForPackage(pkg)
-                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                                    if (launch != null) {
-                                        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                        runCatching { context.startActivity(launch) }
-                                        onToast("已打开 $name（开始播放后切回即可同步）")
-                                    } else {
-                                        onToast("已切换音源为 $name")
-                                    }
-                                }
-                            }
-                        }
-                    } else onToast("已切换音源为 $name")
-                },
-                onPrev = { sendMediaKeySmart(KeyEvent.KEYCODE_MEDIA_PREVIOUS) },
-                onPlayPause = {
-                    val nowClick = System.currentTimeMillis()
-                    if (nowClick - lastMediaKeyDispatchMs >= 280L) {
-                        isMusicPlaying = !isMusicPlaying
-                        sendMediaKeySmart(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
-                    }
-                },
-                onNext = { sendMediaKeySmart(KeyEvent.KEYCODE_MEDIA_NEXT) },
-                onVolumeStep = { deltaPct ->
-                    val next = (volumePercent + deltaPct).coerceIn(0, 100)
-                    volumePercent = next
-                    onSetVolumePercent(next)
-                },
-                onVolumeSet = { targetPct ->
-                    lastLocalVolTouchMs = System.currentTimeMillis()
-                    volumePercent = targetPct.coerceIn(0, 100)
-                    onSetVolumePercent(volumePercent)
-                },
-                onSeekTo = { posMs ->
-                    scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                        runCatching { MediaNotificationStore.seekActiveMediaSession(context, posMs) }
-                    }
-                },
-                onDismiss = { showMusicDetailOverlay = false }
+        val inlineExternalApps = remember(installedApps) {
+            val known = setOf(
+                "com.netease.cloudmusic", "com.netease.cloudmusic.iot",
+                "com.tencent.qqmusic", "com.tencent.qqmusiccar", "com.flyme.auto.music",
+                "com.kugou.android", "com.kugou.android.auto", "cn.kuwo.player", "cn.kuwo.kwmusiccar",
+                "com.luna.music", "com.ximalaya.ting.android", "com.ximalaya.ting.android.car",
+                "com.ecarx.multimedia", "com.ecarx.radio", "com.spotify.music",
+                "com.apple.android.music", "com.qingting.qtradio"
+            )
+            val found = installedApps.filter { app ->
+                val p = app.packageName.lowercase(Locale.ROOT)
+                val l = app.label.lowercase(Locale.ROOT)
+                p in known || p.contains("music") || p.contains("audio") || p.contains("kugou") ||
+                    p.contains("kuwo") || p.contains("ximalaya") || p.contains("luna") ||
+                    l.contains("音乐") || l.contains("网易云") || l.contains("汽水") || l.contains("酷狗") || l.contains("酷我")
+            }.map { com.xingyuel.cockpit.music.ExternalMusicAppInfo(it.label, it.packageName) }
+            val fb = com.xingyuel.cockpit.music.ExternalMusicAppInfo("原车蓝牙音乐", "")
+            if (found.any { it.label == fb.label }) found else found + fb
+        }
+        LaunchedEffect(inlineExternalApps, selectedMusicSource) {
+            val pkg = inlineExternalApps.firstOrNull { it.label == selectedMusicSource }?.packageName.orEmpty()
+            com.xingyuel.cockpit.music.UnifiedMusicController.setExternalApps(
+                apps = inlineExternalApps,
+                selectedLabel = selectedMusicSource,
+                selectedPkg = pkg
             )
         }
 
         com.xingyuel.cockpit.ui.UnifiedMusicOverlay(
             palette = v8Palette,
-            onOpenExternalMusic = { showMusicDetailOverlay = true }
+            externalNowPlayingTitle = nowPlaying.title,
+            externalNowPlayingArtist = nowPlaying.artist,
+            externalNowPlayingLyric = nowPlaying.lyricCurrent,
+            externalIsPlaying = isMusicPlaying,
+            externalPositionMs = nowPlaying.positionMs,
+            externalDurationMs = nowPlaying.durationMs,
+            onSelectExternalApp = { name, pkg ->
+                selectedMusicSource = name
+                MediaNotificationStore.preferredPackage = pkg
+                prefs.edit().putString("music_src", name).putString("music_pkg", pkg).apply()
+                if (pkg.isNotBlank()) {
+                    scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                        val wokenViaSession = runCatching {
+                            MediaNotificationStore.controlMediaSessionForPackage(context, pkg, KeyEvent.KEYCODE_MEDIA_PLAY)
+                        }.getOrDefault(false)
+                        if (wokenViaSession) {
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                isMusicPlaying = true
+                                onToast("已直接切换到 $name 播放")
+                            }
+                            return@launch
+                        }
+                        if (adbConnected) {
+                            val ok = kotlinx.coroutines.withTimeoutOrNull(3500L) {
+                                adbClient.launchAppInBackground(pkg, context.packageName)
+                            } ?: false
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                onToast(
+                                    if (ok) "已在后台唤醒 $name"
+                                    else "唤醒 $name 超时，请手动打开并点播一首"
+                                )
+                            }
+                        } else {
+                            onToast("已切换外部音源为 $name")
+                        }
+                    }
+                } else {
+                    onToast("已切换外部音源为 $name")
+                }
+            },
+            onExternalPrev = { sendMediaKeySmart(KeyEvent.KEYCODE_MEDIA_PREVIOUS) },
+            onExternalPlayPause = {
+                val nowClick = System.currentTimeMillis()
+                if (nowClick - lastMediaKeyDispatchMs >= 280L) {
+                    isMusicPlaying = !isMusicPlaying
+                    sendMediaKeySmart(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+                }
+            },
+            onExternalNext = { sendMediaKeySmart(KeyEvent.KEYCODE_MEDIA_NEXT) },
+            onExternalSeekTo = { posMs ->
+                scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    runCatching { MediaNotificationStore.seekActiveMediaSession(context, posMs) }
+                }
+            }
         )
 
         if (showUiStylePicker) {
@@ -8176,7 +8252,8 @@ private fun ToolsScreen(
 
     val autoCfg by AutomationPrefs.config.collectAsState()
     var permExpanded by remember { mutableStateOf(false) }
-    var advancedExpanded by remember { mutableStateOf(false) }
+    val settingsUiPrefs = remember { context.getSharedPreferences("binz_settings_ui", android.content.Context.MODE_PRIVATE) }
+    var advancedExpanded by remember { mutableStateOf(settingsUiPrefs.getBoolean("more_adv_expanded", false)) }
     var adbConnectingTick by remember { mutableStateOf(0) }
     LaunchedEffect(adbConnected) {
         if (adbConnected && adbConnectingTick > 0) adbConnectingTick = 0
@@ -8554,7 +8631,10 @@ private fun ToolsScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .bubbleClickable { advancedExpanded = !advancedExpanded },
+                        .bubbleClickable {
+                            advancedExpanded = !advancedExpanded
+                            settingsUiPrefs.edit().putBoolean("more_adv_expanded", advancedExpanded).apply()
+                        },
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -8571,7 +8651,7 @@ private fun ToolsScreen(
                         }
                         Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                             Text("更多高级功能（老玩家展开）", color = ui.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
-                            Text("状态栏隐藏、原厂工程模式、仪表防遮挡与系统只读备份", color = ui.textSecondary, fontSize = 10.sp)
+                            Text("状态栏隐藏、原厂工程模式、仪表防遮挡与日志工具", color = ui.textSecondary, fontSize = 10.sp)
                         }
                     }
                     Text(if (advancedExpanded) "▴" else "▾", color = ui.textSecondary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
@@ -8847,15 +8927,6 @@ private fun ToolsScreen(
                             )
                         }
                     }
-                    QnxBackupToolsSection(
-                        bgPanel = ui.bgPanel,
-                        bgCard = ui.bgCard,
-                        border = ui.border,
-                        textPrimary = ui.textPrimary,
-                        textSecondary = ui.textSecondary,
-                        accent = ui.accent,
-                        isCompact = isCompact
-                    )
                 }
             }
         }
@@ -8884,6 +8955,21 @@ private fun ToolsScreen(
                         fontWeight = if (active) FontWeight.ExtraBold else FontWeight.SemiBold
                     )
                 }
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(ui.bgPanel)
+                    .border(1.dp, ui.border, RoundedCornerShape(50))
+                    .bubbleClickable { onOpenUnifiedProbe() }
+                    .padding(horizontal = 16.dp, vertical = 7.dp)
+            ) {
+                Text(
+                    text = "④ 接口中心",
+                    color = ui.textPrimary,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
             }
         }
         AnimatedContent(

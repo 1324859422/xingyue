@@ -243,19 +243,72 @@ object UnifiedMusicController {
         _state.update { it.copy(drivingLyricMode = !it.drivingLyricMode) }
     }
 
+    fun setExternalApps(apps: List<ExternalMusicAppInfo>, selectedLabel: String, selectedPkg: String) {
+        _state.update {
+            it.copy(
+                externalApps = apps,
+                selectedExternalLabel = selectedLabel,
+                selectedExternalPkg = selectedPkg
+            )
+        }
+    }
+
+    fun selectExternalApp(label: String, pkg: String) {
+        _state.update {
+            it.copy(
+                selectedExternalLabel = label,
+                selectedExternalPkg = pkg,
+                statusMessage = "已切换至外部音源：$label"
+            )
+        }
+    }
+
+    private fun saveCurrentIntoSourceMap(st: UnifiedPlayerState): Map<SourceType, SourceTabState> {
+        val snap = SourceTabState(
+            recommendations = st.recommendations,
+            playlists = st.playlists,
+            selectedPlaylist = st.selectedPlaylist,
+            playlistTracks = st.playlistTracks,
+            searchQuery = st.searchQuery,
+            searchResults = st.searchResults,
+            queue = st.queue,
+            queueIndex = st.queueIndex
+        )
+        return st.sourceStates + (st.activeSource to snap)
+    }
+
     fun selectSource(source: SourceType) {
+        val cur = _state.value
+        if (cur.activeSource == source) {
+            refreshActiveSourceListsIfNeeded()
+            return
+        }
+        val savedMap = saveCurrentIntoSourceMap(cur)
+        val restored = savedMap[source] ?: SourceTabState()
         val nextTab = when {
             source == SourceType.QQ -> PlayerRightTab.SEARCH
-            source == SourceType.NETEASE && !_state.value.neteaseAccount.isLoggedIn -> PlayerRightTab.PLAYLISTS
-            else -> _state.value.rightTab
+            source == SourceType.EXTERNAL -> PlayerRightTab.PLAYLISTS
+            source == SourceType.LOCAL -> PlayerRightTab.DAILY
+            source == SourceType.BILIBILI -> if (cur.rightTab == PlayerRightTab.LYRICS) PlayerRightTab.PLAYLISTS else cur.rightTab
+            source == SourceType.NETEASE && !cur.neteaseAccount.isLoggedIn -> PlayerRightTab.PLAYLISTS
+            else -> cur.rightTab
         }
         _state.update {
             it.copy(
                 activeSource = source,
                 rightTab = nextTab,
-                selectedPlaylist = null,
-                playlistTracks = emptyList(),
-                lastError = if (source == SourceType.QQ) "QQ音乐插槽已预留，敬请期待" else ""
+                sourceStates = savedMap,
+                recommendations = restored.recommendations,
+                playlists = restored.playlists,
+                selectedPlaylist = restored.selectedPlaylist,
+                playlistTracks = restored.playlistTracks,
+                searchQuery = restored.searchQuery,
+                searchResults = restored.searchResults,
+                queue = restored.queue,
+                queueIndex = restored.queueIndex,
+                isLoadingList = false,
+                lastError = if (source == SourceType.QQ) "QQ音乐插槽已预留，敬请期待" else "",
+                statusMessage = ""
             )
         }
         refreshActiveSourceListsIfNeeded()
@@ -274,7 +327,9 @@ object UnifiedMusicController {
         when (_state.value.rightTab) {
             PlayerRightTab.DAILY -> loadRecommendations()
             PlayerRightTab.PLAYLISTS -> loadPlaylists()
-            else -> Unit
+            else -> if (src == SourceType.LOCAL && _state.value.recommendations.isEmpty()) {
+                loadRecommendations()
+            }
         }
     }
 
@@ -286,15 +341,23 @@ object UnifiedMusicController {
     }
 
     fun loadRecommendations() {
-        val provider = providerFor(_state.value.activeSource) ?: return
+        val reqSource = _state.value.activeSource
+        val provider = providerFor(reqSource) ?: return
         _state.update { it.copy(isLoadingList = true, lastError = "") }
         scope.launch {
             val res = provider.getRecommendations()
-            _state.update {
-                if (res.isSuccess) {
-                    it.copy(recommendations = res.getOrDefault(emptyList()), isLoadingList = false)
+            _state.update { st ->
+                val list = res.getOrDefault(emptyList())
+                val updatedMap = if (res.isSuccess) {
+                    val prev = st.sourceStates[reqSource] ?: SourceTabState()
+                    st.sourceStates + (reqSource to prev.copy(recommendations = list))
+                } else st.sourceStates
+                if (st.activeSource != reqSource) {
+                    st.copy(sourceStates = updatedMap)
+                } else if (res.isSuccess) {
+                    st.copy(recommendations = list, sourceStates = updatedMap, isLoadingList = false)
                 } else {
-                    it.copy(
+                    st.copy(
                         isLoadingList = false,
                         lastError = res.exceptionOrNull()?.message?.take(60) ?: "加载推荐失败"
                     )
@@ -304,19 +367,27 @@ object UnifiedMusicController {
     }
 
     fun loadPlaylists() {
-        val provider = providerFor(_state.value.activeSource) ?: return
-        if (_state.value.activeSource == SourceType.NETEASE && !_state.value.neteaseAccount.isLoggedIn) {
+        val reqSource = _state.value.activeSource
+        val provider = providerFor(reqSource) ?: return
+        if (reqSource == SourceType.NETEASE && !_state.value.neteaseAccount.isLoggedIn) {
             _state.update { it.copy(playlists = emptyList(), isLoadingList = false) }
             return
         }
         _state.update { it.copy(isLoadingList = true, lastError = "") }
         scope.launch {
             val res = provider.getUserPlaylists()
-            _state.update {
-                if (res.isSuccess) {
-                    it.copy(playlists = res.getOrDefault(emptyList()), isLoadingList = false)
+            _state.update { st ->
+                val list = res.getOrDefault(emptyList())
+                val updatedMap = if (res.isSuccess) {
+                    val prev = st.sourceStates[reqSource] ?: SourceTabState()
+                    st.sourceStates + (reqSource to prev.copy(playlists = list))
+                } else st.sourceStates
+                if (st.activeSource != reqSource) {
+                    st.copy(sourceStates = updatedMap)
+                } else if (res.isSuccess) {
+                    st.copy(playlists = list, sourceStates = updatedMap, isLoadingList = false)
                 } else {
-                    it.copy(
+                    st.copy(
                         isLoadingList = false,
                         lastError = res.exceptionOrNull()?.message?.take(60) ?: "加载歌单失败"
                     )
@@ -326,15 +397,23 @@ object UnifiedMusicController {
     }
 
     fun openPlaylist(playlist: PlaylistItem) {
-        val provider = providerFor(playlist.sourceType) ?: return
+        val reqSource = playlist.sourceType
+        val provider = providerFor(reqSource) ?: return
         _state.update { it.copy(selectedPlaylist = playlist, isLoadingList = true, lastError = "") }
         scope.launch {
             val res = provider.getPlaylistTracks(playlist.id)
-            _state.update {
-                if (res.isSuccess) {
-                    it.copy(playlistTracks = res.getOrDefault(emptyList()), isLoadingList = false)
+            _state.update { st ->
+                val list = res.getOrDefault(emptyList())
+                val updatedMap = if (res.isSuccess) {
+                    val prev = st.sourceStates[reqSource] ?: SourceTabState()
+                    st.sourceStates + (reqSource to prev.copy(selectedPlaylist = playlist, playlistTracks = list))
+                } else st.sourceStates
+                if (st.activeSource != reqSource) {
+                    st.copy(sourceStates = updatedMap)
+                } else if (res.isSuccess) {
+                    st.copy(playlistTracks = list, sourceStates = updatedMap, isLoadingList = false)
                 } else {
-                    it.copy(
+                    st.copy(
                         isLoadingList = false,
                         lastError = res.exceptionOrNull()?.message?.take(60) ?: "加载曲目失败"
                     )
@@ -344,7 +423,14 @@ object UnifiedMusicController {
     }
 
     fun closeSelectedPlaylist() {
-        _state.update { it.copy(selectedPlaylist = null, playlistTracks = emptyList()) }
+        _state.update { st ->
+            val prev = st.sourceStates[st.activeSource] ?: SourceTabState()
+            st.copy(
+                selectedPlaylist = null,
+                playlistTracks = emptyList(),
+                sourceStates = st.sourceStates + (st.activeSource to prev.copy(selectedPlaylist = null, playlistTracks = emptyList()))
+            )
+        }
     }
 
     fun search(keyword: String, source: SourceType = _state.value.activeSource, autoPlayFirst: Boolean = false) {
@@ -354,11 +440,13 @@ object UnifiedMusicController {
             _state.update { it.copy(lastError = "${source.label} 暂未接入搜索") }
             return
         }
+        val savedMap = saveCurrentIntoSourceMap(_state.value)
         _state.update {
             it.copy(
                 activeSource = source,
                 rightTab = PlayerRightTab.SEARCH,
                 searchQuery = clean,
+                sourceStates = savedMap,
                 isLoadingList = true,
                 lastError = ""
             )
@@ -366,15 +454,22 @@ object UnifiedMusicController {
         scope.launch {
             val res = provider.search(clean, 1)
             val list = res.getOrDefault(emptyList())
-            _state.update {
-                if (res.isSuccess) {
-                    it.copy(
+            _state.update { st ->
+                val updatedMap = if (res.isSuccess) {
+                    val prev = st.sourceStates[source] ?: SourceTabState()
+                    st.sourceStates + (source to prev.copy(searchQuery = clean, searchResults = list))
+                } else st.sourceStates
+                if (st.activeSource != source) {
+                    st.copy(sourceStates = updatedMap)
+                } else if (res.isSuccess) {
+                    st.copy(
                         searchResults = list,
+                        sourceStates = updatedMap,
                         isLoadingList = false,
                         statusMessage = if (list.isEmpty()) "未找到相关结果" else "找到 ${list.size} 条结果"
                     )
                 } else {
-                    it.copy(
+                    st.copy(
                         isLoadingList = false,
                         lastError = res.exceptionOrNull()?.message?.take(60) ?: "搜索失败"
                     )
@@ -390,7 +485,16 @@ object UnifiedMusicController {
         if (list.isEmpty()) return
         val safeIdx = index.coerceIn(0, list.lastIndex)
         val track = list[safeIdx]
-        _state.update { it.copy(queue = list, queueIndex = safeIdx, activeSource = track.sourceType) }
+        _state.update { st ->
+            val src = track.sourceType
+            val prev = st.sourceStates[src] ?: SourceTabState()
+            st.copy(
+                queue = list,
+                queueIndex = safeIdx,
+                activeSource = src,
+                sourceStates = st.sourceStates + (src to prev.copy(queue = list, queueIndex = safeIdx))
+            )
+        }
         retriedCurrentStream = false
         scope.launch { playTrackInternal(track, keepQueue = true, isRetry = false) }
     }

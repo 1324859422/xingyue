@@ -23,7 +23,8 @@ class LocalMusicProvider(private val context: Context) : MusicSourceProvider {
             MediaStore.Audio.Media.TITLE,
             MediaStore.Audio.Media.ARTIST,
             MediaStore.Audio.Media.ALBUM,
-            MediaStore.Audio.Media.DURATION
+            MediaStore.Audio.Media.DURATION,
+            MediaStore.Audio.Media.DATA
         )
         val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0"
         runCatching {
@@ -39,10 +40,20 @@ class LocalMusicProvider(private val context: Context) : MusicSourceProvider {
                 val artistCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
                 val albumCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM)
                 val durCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
+                val dataCol = cursor.getColumnIndex(MediaStore.Audio.Media.DATA)
                 while (cursor.moveToNext() && list.size < 200) {
                     val id = cursor.getLong(idCol)
                     val dur = cursor.getLong(durCol)
-                    if (dur < 5_000L) continue
+                    if (dur < 15_000L) continue
+                    val pathLower = if (dataCol >= 0) cursor.getString(dataCol).orEmpty().lowercase() else ""
+                    if (pathLower.contains("micromsg") ||
+                        pathLower.contains("wechat") ||
+                        pathLower.contains("call_rec") ||
+                        pathLower.contains("sound_recorder") ||
+                        pathLower.contains("voicerecorder") ||
+                        pathLower.contains("ringtones") ||
+                        pathLower.contains("notifications")
+                    ) continue
                     val uri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id)
                     list.add(
                         TrackItem(
