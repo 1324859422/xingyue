@@ -129,6 +129,28 @@ data class ExternalMusicAppInfo(
     val packageName: String
 )
 
+enum class QqLoginMethod(val label: String) {
+    QQ_QR("QQ 扫码"),
+    WECHAT_QR("微信扫码")
+}
+
+data class QqAccount(
+    val uin: String = "",
+    val nickname: String = "",
+    val cookie: String = "",
+    val method: QqLoginMethod = QqLoginMethod.QQ_QR
+) {
+    val isLoggedIn: Boolean
+        get() = cookie.isNotBlank() && (cookie.contains("qqmusic_key=") || cookie.contains("qm_keyst="))
+}
+
+data class QqQrLoginState(
+    val method: QqLoginMethod = QqLoginMethod.QQ_QR,
+    val stage: QrLoginStage = QrLoginStage.IDLE,
+    val qrPngBytes: ByteArray? = null,
+    val message: String = "请选择 QQ 或微信扫码登录"
+)
+
 data class UnifiedPlayerState(
     val overlayMode: PlayerOverlayMode = PlayerOverlayMode.HIDDEN,
     val activeSource: SourceType = SourceType.NETEASE,
@@ -153,6 +175,8 @@ data class UnifiedPlayerState(
     val lastError: String = "",
     val neteaseAccount: NeteaseAccount = NeteaseAccount(),
     val qrLoginState: QrLoginState = QrLoginState(),
+    val qqAccount: QqAccount = QqAccount(),
+    val qqQrLoginState: QqQrLoginState = QqQrLoginState(),
     val recommendations: List<TrackItem> = emptyList(),
     val playlists: List<PlaylistItem> = emptyList(),
     val selectedPlaylist: PlaylistItem? = null,

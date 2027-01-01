@@ -55,8 +55,18 @@ class NeteaseMusicProvider(context: Context) : MusicSourceProvider {
             .apply()
     }
 
+    @Volatile
+    var onAuthExpired: ((reason: String) -> Unit)? = null
+
     fun logout() {
         saveAccount(NeteaseAccount())
+    }
+
+    private fun checkAuthExpired(code: Int) {
+        if (code == 301 && cachedAccount.isLoggedIn) {
+            logout()
+            onAuthExpired?.invoke("网易云登录已失效，请重新扫码登录")
+        }
     }
 
     private fun baseCookie(): String {
@@ -299,6 +309,7 @@ class NeteaseMusicProvider(context: Context) : MusicSourceProvider {
             val req = JSONObject().apply { put("csrf_token", extractCsrf()) }
             val (raw, _) = postWeapi("/weapi/v3/discovery/recommend/songs", req)
             val json = JSONObject(raw)
+            checkAuthExpired(json.optInt("code", 0))
             val arr = json.optJSONObject("data")?.optJSONArray("dailySongs")
                 ?: json.optJSONArray("recommend")
                 ?: JSONArray()
@@ -318,7 +329,9 @@ class NeteaseMusicProvider(context: Context) : MusicSourceProvider {
                 put("csrf_token", extractCsrf())
             }
             val (raw, _) = postWeapi("/weapi/user/playlist", req)
-            val list = JSONObject(raw).optJSONArray("playlist") ?: JSONArray()
+            val json = JSONObject(raw)
+            checkAuthExpired(json.optInt("code", 0))
+            val list = json.optJSONArray("playlist") ?: JSONArray()
             buildList {
                 for (i in 0 until list.length()) {
                     val p = list.optJSONObject(i) ?: continue

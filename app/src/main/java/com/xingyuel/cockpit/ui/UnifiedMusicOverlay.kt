@@ -253,6 +253,34 @@ private fun FullUnifiedPlayerModal(
                         Spacer(Modifier.width(8.dp))
                     }
 
+                    // 上车/启动自动续播开关（与系统设置双向同步）
+                    val ctxOverlay = androidx.compose.ui.platform.LocalContext.current
+                    val autoCfgMusic by com.xingyuel.cockpit.automation.AutomationPrefs.config.collectAsState()
+                    val autoResumeOn = autoCfgMusic.autoPlayMusicEnabled &&
+                        autoCfgMusic.autoPlayMusicTarget == com.xingyuel.cockpit.automation.MusicAutoPlayTarget.BUILTIN
+                    HeaderPillButton(
+                        text = if (autoResumeOn) "上车续播: 开" else "上车续播: 关",
+                        active = autoResumeOn,
+                        accent = accent,
+                        palette = palette,
+                        surfaceBg = surfaceBg,
+                        onClick = {
+                            val next = !autoResumeOn
+                            com.xingyuel.cockpit.automation.AutomationPrefs.update(ctxOverlay) {
+                                if (next) it.copy(
+                                    autoPlayMusicEnabled = true,
+                                    autoPlayMusicTarget = com.xingyuel.cockpit.automation.MusicAutoPlayTarget.BUILTIN
+                                ) else it.copy(autoPlayMusicEnabled = false)
+                            }
+                            com.xingyuel.cockpit.automation.AutomationEngine.syncSubServices(ctxOverlay)
+                            CockpitBannerBus.show(
+                                if (next) "已开启：下次启动/上车自动续播内置音乐"
+                                else "已关闭上车自动续播"
+                            )
+                        }
+                    )
+                    Spacer(Modifier.width(8.dp))
+
                     // 驾驶歌词模式开关
                     HeaderPillButton(
                         text = if (state.drivingLyricMode) "退出驾驶词" else "驾驶歌词",
@@ -663,7 +691,6 @@ private fun PlayerContentColumn(
     modifier: Modifier = Modifier
 ) {
     val isExternal = state.activeSource == SourceType.EXTERNAL
-    val isQq = state.activeSource == SourceType.QQ
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(22.dp))
@@ -677,7 +704,7 @@ private fun PlayerContentColumn(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            if (!isExternal && !isQq) {
+            if (!isExternal) {
                 Row(
                     modifier = Modifier
                         .weight(1f)
@@ -712,7 +739,7 @@ private fun PlayerContentColumn(
                 }
             } else {
                 Text(
-                    text = if (isExternal) "已安装外部播放器（当前弹窗内直控）" else "QQ 音乐插槽",
+                    text = "已安装外部播放器（当前弹窗内直控）",
                     color = palette.textSecondary,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
@@ -769,12 +796,6 @@ private fun PlayerContentColumn(
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when {
-                isQq -> EmptyHintCard(
-                    palette = palette,
-                    accent = accent,
-                    title = "QQ 音乐插槽已预留",
-                    subtitle = "当前版本已打通「网易云音乐」「B站音频」「本地音乐」及「外部 App」，QQ 音乐将在后续版本按同一插槽接入。"
-                )
                 isExternal -> ExternalAppsInlinePane(
                     palette = palette,
                     accent = accent,
@@ -782,6 +803,11 @@ private fun PlayerContentColumn(
                     externalLyric = externalNowPlayingLyric,
                     onSelectApp = onSelectExternalApp
                 )
+                state.activeSource == SourceType.QQ &&
+                    !state.qqAccount.isLoggedIn &&
+                    state.rightTab == PlayerRightTab.PLAYLISTS -> {
+                    QqQrLoginCard(palette = palette, accent = accent, state = state)
+                }
                 state.activeSource == SourceType.NETEASE &&
                     !state.neteaseAccount.isLoggedIn &&
                     (state.rightTab == PlayerRightTab.DAILY || state.rightTab == PlayerRightTab.PLAYLISTS) -> {
@@ -932,6 +958,110 @@ private fun ExternalAppsInlinePane(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun QqQrLoginCard(
+    palette: CockpitPalette,
+    accent: Color,
+    state: UnifiedPlayerState
+) {
+    val qr = state.qqQrLoginState
+    val qrBitmap = remember(qr.qrPngBytes) {
+        val bytes = qr.qrPngBytes
+        if (bytes != null && bytes.isNotEmpty()) {
+            runCatching { android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()
+        } else null
+    }
+    Column(
+        modifier = Modifier.fillMaxSize(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Text(
+            text = "选择 QQ 音乐登录方式",
+            color = palette.textPrimary,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            com.xingyuel.cockpit.music.QqLoginMethod.entries.forEach { method ->
+                val selected = qr.method == method
+                Box(
+                    modifier = Modifier
+                        .height(34.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(if (selected) accent.copy(alpha = 0.22f) else palette.bgCard.copy(alpha = 0.65f))
+                        .border(1.dp, if (selected) accent else palette.border.copy(alpha = 0.5f), RoundedCornerShape(999.dp))
+                        .clickable {
+                            UnifiedMusicController.selectQqLoginMethod(method)
+                            UnifiedMusicController.startQqQrLogin(method)
+                        }
+                        .padding(horizontal = 16.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = method.label,
+                        color = if (selected) accent else palette.textPrimary,
+                        fontSize = 12.5.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = qr.message,
+            color = if (qr.stage == QrLoginStage.ERROR || qr.stage == QrLoginStage.EXPIRED) palette.danger else palette.textSecondary,
+            fontSize = 12.sp,
+            textAlign = TextAlign.Center
+        )
+        Spacer(Modifier.height(12.dp))
+        if (qrBitmap != null && qr.stage != QrLoginStage.EXPIRED) {
+            Box(
+                modifier = Modifier
+                    .size(164.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color.White)
+                    .padding(10.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Image(
+                    bitmap = qrBitmap.asImageBitmap(),
+                    contentDescription = "QQ音乐登录二维码",
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+        }
+        Box(
+            modifier = Modifier
+                .height(36.dp)
+                .clip(RoundedCornerShape(999.dp))
+                .background(accent)
+                .clickable { UnifiedMusicController.startQqQrLogin(qr.method) }
+                .padding(horizontal = 20.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = when (qr.stage) {
+                    QrLoginStage.LOADING -> "获取中…"
+                    QrLoginStage.WAITING_SCAN, QrLoginStage.WAITING_CONFIRM -> "刷新二维码"
+                    else -> "生成${qr.method.label}二维码"
+                },
+                color = if ((!palette.isDark)) Color.White else Color(0xFF0A121C),
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = "也可直接点上方「日推 / 搜索」免登录听榜单与公开歌曲",
+            color = palette.textSecondary.copy(alpha = 0.78f),
+            fontSize = 11.sp
+        )
     }
 }
 
@@ -1190,6 +1320,25 @@ private fun PlaylistsPane(
                     color = palette.textSecondary,
                     fontSize = 11.sp,
                     modifier = Modifier.clickable { UnifiedMusicController.logoutNetease() }.padding(4.dp)
+                )
+            }
+        } else if (state.activeSource == SourceType.QQ && state.qqAccount.isLoggedIn) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "已登录(${state.qqAccount.method.label})：${state.qqAccount.nickname.ifBlank { "QQ音乐用户" }}",
+                    color = accent,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                Text(
+                    text = "退出登录",
+                    color = palette.textSecondary,
+                    fontSize = 11.sp,
+                    modifier = Modifier.clickable { UnifiedMusicController.logoutQq() }.padding(4.dp)
                 )
             }
         }
