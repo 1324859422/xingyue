@@ -31,8 +31,10 @@ data class SteeringAngle360Config(
  */
 object SteeringAngle360Controller {
     private const val PREFS = "xyl_steer_360_prefs"
-    private const val OPEN_DEBOUNCE_MS = 60L
-    private const val CLOSE_DEBOUNCE_MS = 350L
+    private const val OPEN_DEBOUNCE_MS = 650L
+    private const val CLOSE_DEBOUNCE_MS = 1200L
+    private const val MIN_ACTION_INTERVAL_MS = 3500L
+    private const val FAIL_BACKOFF_MS = 8000L
     private const val PROBE_TIMEOUT_MS = 450L
     private const val ACTION_TIMEOUT_MS = 1800L
 
@@ -53,6 +55,8 @@ object SteeringAngle360Controller {
     private var openedByUs = false
     private var aboveSinceMs = 0L
     private var belowSinceMs = 0L
+    @Volatile private var lastActionMs = 0L
+    @Volatile private var failBackoffUntilMs = 0L
 
     fun resetState() {
         openedByUs = false
@@ -138,9 +142,11 @@ object SteeringAngle360Controller {
 
         if (!openedByUs && lowSpeedOk && deg >= cfg.triggerAngleDeg) {
             belowSinceMs = 0L
+            if (now < failBackoffUntilMs || (now - lastActionMs) < MIN_ACTION_INTERVAL_MS) return
             if (aboveSinceMs == 0L) aboveSinceMs = now
             else if (now - aboveSinceMs >= OPEN_DEBOUNCE_MS) {
                 aboveSinceMs = 0L
+                lastActionMs = now
                 avmActionJob?.cancel()
                 avmActionJob = ioScope.launch {
                     withTimeoutOrNull(ACTION_TIMEOUT_MS) {
@@ -150,17 +156,23 @@ object SteeringAngle360Controller {
                             openedByUs = false
                         } else {
                             val ok = runCatching { AdvancedVhalBridge.launchAvm360(appCtx) }.getOrDefault(false)
-                            if (ok) openedByUs = true
+                            if (ok) {
+                                openedByUs = true
+                            } else {
+                                failBackoffUntilMs = System.currentTimeMillis() + FAIL_BACKOFF_MS
+                            }
                         }
                     }
                 }
             }
         } else if (openedByUs && deg <= closeThreshold) {
             aboveSinceMs = 0L
+            if ((now - lastActionMs) < MIN_ACTION_INTERVAL_MS) return
             if (belowSinceMs == 0L) belowSinceMs = now
             else if (now - belowSinceMs >= CLOSE_DEBOUNCE_MS) {
                 openedByUs = false
                 belowSinceMs = 0L
+                lastActionMs = now
                 avmActionJob?.cancel()
                 avmActionJob = ioScope.launch {
                     withTimeoutOrNull(ACTION_TIMEOUT_MS) {

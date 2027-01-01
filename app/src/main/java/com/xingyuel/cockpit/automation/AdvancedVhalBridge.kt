@@ -396,7 +396,8 @@ object AdvancedVhalBridge {
 
     @Volatile private var lastAvmWriteMs: Long = 0L
     @Volatile private var lastAvmWriteState: Boolean? = null
-    private const val AVM_WRITE_COOLDOWN_MS = 1200L
+    @Volatile private var workingAvmZone: Int? = null
+    private const val AVM_WRITE_COOLDOWN_MS = 2500L
 
     fun setAvm360(context: Context, on: Boolean): Boolean {
         ensureInit(context)
@@ -408,16 +409,31 @@ object AdvancedVhalBridge {
         }
         val now = System.currentTimeMillis()
         if (lastAvmWriteState == on && (now - lastAvmWriteMs) < AVM_WRITE_COOLDOWN_MS) {
-            return true
+            return false
         }
         lastAvmWriteMs = now
         lastAvmWriteState = on
 
         val v = if (on) 1 else 0
-        // 仅在 0 区写入失败时才回退 ZONE_GLOBAL，避免连续双写卡死亿咖通 360 泊车服务
-        val ok0 = setFunctionValue(FUNC_AVM_360, v, 0)
-        val ok = if (ok0) true else setFunctionValue(FUNC_AVM_360, v, ZONE_GLOBAL)
-        com.xingyuel.cockpit.ui.AvmSideDockController.setAvmWindowOpen(on)
+        // V17.12 保守单写策略：记住上次成功的 zone，避免双写卡死亿咖通 360 泊车服务
+        val preferredZone = workingAvmZone ?: 0
+        val ok = if (setFunctionValue(FUNC_AVM_360, v, preferredZone)) {
+            workingAvmZone = preferredZone
+            true
+        } else if (workingAvmZone == null) {
+            val altZone = if (preferredZone == 0) ZONE_GLOBAL else 0
+            if (setFunctionValue(FUNC_AVM_360, v, altZone)) {
+                workingAvmZone = altZone
+                true
+            } else false
+        } else false
+
+        if (ok) {
+            com.xingyuel.cockpit.ui.AvmSideDockController.setAvmWindowOpen(on)
+        } else if (!on) {
+            // 即使底层写失败，用户明确请求关闭时也清理本地状态，避免永远卡在「360中」
+            com.xingyuel.cockpit.ui.AvmSideDockController.setAvmWindowOpen(false)
+        }
         if (!on) {
             SteeringAngle360Controller.resetState()
         }
@@ -432,6 +448,11 @@ object AdvancedVhalBridge {
         }
         val vhalOk = setAvm360(context, true)
         if (vhalOk) return true
+        // V17.12 保守兜底：仅在 VHAL 明确不可用/冷却外时才尝试拉起原车 Activity
+        val now = System.currentTimeMillis()
+        if ((now - lastAvmWriteMs) < AVM_WRITE_COOLDOWN_MS && lastAvmWriteState == true) {
+            return false
+        }
         val started = runCatching {
             val intent = Intent().apply {
                 component = ComponentName("com.ecarx.parking", "com.ecarx.parking.MainAvmActivity")
@@ -453,7 +474,6 @@ object AdvancedVhalBridge {
             false
         } else {
             launchAvm360(context)
-            true
         }
     }
 

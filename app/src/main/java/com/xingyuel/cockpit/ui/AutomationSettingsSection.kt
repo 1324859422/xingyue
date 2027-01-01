@@ -179,36 +179,6 @@ fun AutomationSettingsSection(
                     ) { sec -> updateCfg { it.copy(autoRecoverClusterDelaySec = sec) } }
                 }
 
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(bgCard)
-                        .border(1.dp, border, RoundedCornerShape(12.dp))
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("360 左侧窄条宽度微调", color = textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        Text("${cfg.avmLeftStripWidthDp} dp", color = accent, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
-                    }
-                    Text("适配 2021 款原车 360 左侧露出区域（默认 74dp，可调 56~110dp）", color = textSecondary, fontSize = 10.sp)
-                    Slider(
-                        value = cfg.avmLeftStripWidthDp.toFloat(),
-                        onValueChange = { v -> updateCfg { it.copy(avmLeftStripWidthDp = v.toInt().coerceIn(56, 110)) } },
-                        valueRange = 56f..110f,
-                        colors = SliderDefaults.colors(
-                            thumbColor = accent,
-                            activeTrackColor = accent,
-                            inactiveTrackColor = border
-                        )
-                    )
-                }
-
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     ActionPillButton(
                         text = "测试打开 360",
