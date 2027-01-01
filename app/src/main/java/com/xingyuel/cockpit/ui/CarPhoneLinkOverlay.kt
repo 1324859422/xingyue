@@ -91,6 +91,8 @@ fun CarPhoneLinkOverlay(
     }
 
     LaunchedEffect(Unit) {
+        // 先让弹窗首帧瞬时渲染出来，再异步拉取设备列表，消除首次打开「通道」卡顿
+        kotlinx.coroutines.delay(220L)
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             CarPhoneLinkManager.refreshDevices(context)
             if (st.enabled) {
@@ -108,6 +110,15 @@ fun CarPhoneLinkOverlay(
     }
 
     val isWideCockpit = _linkCfg.screenWidthDp >= 1200
+    val baseDensity = androidx.compose.ui.platform.LocalDensity.current
+    val innerDensity = remember(baseDensity, isWideCockpit) {
+        if (isWideCockpit) {
+            androidx.compose.ui.unit.Density(
+                density = baseDensity.density * 1.28f,
+                fontScale = baseDensity.fontScale * 1.05f
+            )
+        } else baseDensity
+    }
     Dialog(
         onDismissRequest = safeDismiss,
         properties = DialogProperties(
@@ -123,15 +134,18 @@ fun CarPhoneLinkOverlay(
             .noRippleClickable {},
         contentAlignment = Alignment.Center
     ) {
+        androidx.compose.runtime.CompositionLocalProvider(
+            androidx.compose.ui.platform.LocalDensity provides innerDensity
+        ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth(if (isWideCockpit) 0.90f else 0.94f)
-                .widthIn(max = if (isWideCockpit) 1480.dp else 980.dp)
+                .fillMaxWidth(if (isWideCockpit) 0.92f else 0.94f)
+                .widthIn(max = if (isWideCockpit) 1560.dp else 980.dp)
                 .fillMaxHeight(if (isWideCockpit) 0.90f else 0.88f)
                 .clip(RoundedCornerShape(22.dp))
                 .background(bgMain)
                 .border(1.2.dp, border, RoundedCornerShape(22.dp))
-                .padding(if (isWideCockpit) 20.dp else 16.dp),
+                .padding(if (isWideCockpit) 18.dp else 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             val dotColor = when {
@@ -1150,5 +1164,6 @@ fun CarPhoneLinkOverlay(
             }
         }
     }
+        }
     }
 }
