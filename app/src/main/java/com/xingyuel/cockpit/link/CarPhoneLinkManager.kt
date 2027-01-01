@@ -180,7 +180,11 @@ data class ReceivedTelemetryView(
     val doorRlOpen: Boolean? = null,
     val doorRrOpen: Boolean? = null,
     val trunkOpen: Boolean? = null,
-    val fuelNoData: Boolean = false
+    val fuelNoData: Boolean = false,
+    val driverSeatHeat: Int? = null,
+    val driverSeatVent: Int? = null,
+    val passSeatHeat: Int? = null,
+    val passSeatVent: Int? = null
 )
 
 data class LinkUiState(
@@ -255,6 +259,36 @@ object CarPhoneLinkManager {
     private var btServer: BluetoothServerSocket? = null
     @Volatile private var btSocket: BluetoothSocket? = null
     @Volatile private var telemetryClientSocket: Socket? = null
+    @Volatile var onRemoteControlCommand: ((cmd: String, value: String) -> Unit)? = null
+
+    fun sendControlCommand(cmd: String, value: String) {
+        if (cmd.isBlank()) return
+        val payload = JSONObject()
+            .put("ctrlCmd", cmd)
+            .put("ctrlVal", value)
+            .put("ts", System.currentTimeMillis())
+            .toString()
+        Thread({
+            // 优先通过蓝牙直传（低延迟无锁冲突）
+            val sentBt = writeBtLine(payload)
+            // 同时尝试 WiFi HTTP POST /api/control
+            val peerIp = _state.value.targetIp.trim().ifBlank { telemetryClientIp.trim() }
+            if (!sentBt && peerIp.isNotBlank()) {
+                runCatching {
+                    val conn = (URL("http://$peerIp:$HTTP_PORT/api/control").openConnection() as HttpURLConnection).apply {
+                        requestMethod = "POST"
+                        connectTimeout = 2000
+                        readTimeout = 2000
+                        doOutput = true
+                        setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                    }
+                    conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+                    conn.responseCode
+                    conn.disconnect()
+                }
+            }
+        }, "BinzLink-CtrlCmd").start()
+    }
     @Volatile private var telemetryClientWriter: BufferedOutputStream? = null
     @Volatile private var telemetryClientIp: String = ""
     @Volatile private var tcpBackoffUntilMs: Long = 0L
@@ -1493,6 +1527,19 @@ object CarPhoneLinkManager {
                         parseAndStoreTelemetry(txt, "WiFi")
                         writeHttpResponse(out, 200, "application/json; charset=utf-8", """{"ok":true}""".toByteArray(Charsets.UTF_8))
                     }
+                    method == "POST" && path == "/api/control" -> {
+                        val buf = ByteArrayOutputStream()
+                        copyExactBytes(ins, buf, contentLength.coerceAtMost(16 * 1024L))
+                        val j = runCatching { JSONObject(buf.toString("UTF-8")) }.getOrNull()
+                        val cmd = j?.optString("ctrlCmd").orEmpty()
+                        val value = j?.optString("ctrlVal").orEmpty()
+                        if (cmd.isNotBlank()) {
+                            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                                runCatching { onRemoteControlCommand?.invoke(cmd, value) }
+                            }
+                        }
+                        writeHttpResponse(out, 200, "application/json; charset=utf-8", """{"ok":true}""".toByteArray(Charsets.UTF_8))
+                    }
                     method == "GET" && path == "/api/files" -> {
                         val ctx = appCtx
                         val arr = JSONArray()
@@ -1807,6 +1854,10 @@ object CarPhoneLinkManager {
                 j.put("doorRl", snap.doorRlOpen)
                 j.put("doorRr", snap.doorRrOpen)
                 j.put("trunkOpen", snap.trunkOpen)
+                j.put("seatHd", snap.driverSeatHeat.coerceIn(0, 3))
+                j.put("seatVd", snap.driverSeatVent.coerceIn(0, 3))
+                j.put("seatHp", snap.passengerSeatHeat.coerceIn(0, 3))
+                j.put("seatVp", snap.passengerSeatVent.coerceIn(0, 3))
             }
         }
         return j
@@ -1815,6 +1866,14 @@ object CarPhoneLinkManager {
     private fun parseAndStoreTelemetry(jsonStr: String, channel: String) {
         runCatching {
             val j = JSONObject(jsonStr)
+            val ctrlCmd = j.optString("ctrlCmd")
+            if (ctrlCmd.isNotBlank()) {
+                val ctrlVal = j.optString("ctrlVal")
+                android.os.Handler(android.os.Looper.getMainLooper()).post {
+                    runCatching { onRemoteControlCommand?.invoke(ctrlCmd, ctrlVal) }
+                }
+                return@runCatching
+            }
             updateMergedWebJson(jsonStr)
             val nowMs = System.currentTimeMillis()
             _state.update { cur ->
@@ -1856,7 +1915,11 @@ object CarPhoneLinkManager {
                     doorRlOpen = if (j.has("doorRl")) j.optBoolean("doorRl") else prev.doorRlOpen,
                     doorRrOpen = if (j.has("doorRr")) j.optBoolean("doorRr") else prev.doorRrOpen,
                     trunkOpen = if (j.has("trunkOpen")) j.optBoolean("trunkOpen") else prev.trunkOpen,
-                    fuelNoData = if (j.has("fuelPct")) false else nextFuelNoData
+                    fuelNoData = if (j.has("fuelPct")) false else nextFuelNoData,
+                    driverSeatHeat = if (j.has("seatHd")) j.optInt("seatHd").coerceIn(0, 3) else prev.driverSeatHeat,
+                    driverSeatVent = if (j.has("seatVd")) j.optInt("seatVd").coerceIn(0, 3) else prev.driverSeatVent,
+                    passSeatHeat = if (j.has("seatHp")) j.optInt("seatHp").coerceIn(0, 3) else prev.passSeatHeat,
+                    passSeatVent = if (j.has("seatVp")) j.optInt("seatVp").coerceIn(0, 3) else prev.passSeatVent
                 )
                 cur.copy(
                     received = view,

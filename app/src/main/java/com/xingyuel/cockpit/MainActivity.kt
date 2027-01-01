@@ -1527,6 +1527,91 @@ private fun CockpitApp(
         }
     }
 
+    // V17.07 双向低频远控通道：车机端接收手机端发来的空调 / 座椅 / 音乐指令并立即同步执行
+    DisposableEffect(onBridge) {
+        com.xingyuel.cockpit.link.CarPhoneLinkManager.onRemoteControlCommand = { cmd, value ->
+            when (cmd) {
+                "hvac_power" -> {
+                    val on = value == "1" || value.equals("true", true)
+                    if (onBridge.isConnected) {
+                        val (_, msg) = onBridge.setHvacExact(CarProperties.HVAC_FUNC_POWER, if (on) 1 else 0)
+                        CockpitBannerBus.show("远控空调：${msg.ifBlank { if (on) "已开启" else "已关闭" }}")
+                    }
+                }
+                "hvac_defrost" -> {
+                    val on = value == "1" || value.equals("true", true)
+                    if (onBridge.isConnected) {
+                        val (_, msg) = onBridge.setHvacExact(CarProperties.HVAC_FUNC_DEFROST_FRONT, if (on) 1 else 0)
+                        CockpitBannerBus.show("远控除霜：${msg.ifBlank { if (on) "已开启" else "已关闭" }}")
+                    }
+                }
+                "hvac_temp_driver" -> {
+                    val temp = value.toFloatOrNull()?.coerceIn(16f, 30f)
+                    if (temp != null && onBridge.isConnected) {
+                        val (_, msg) = onBridge.setHvacTemp(CarProperties.AREA_SEAT_DRIVER, temp)
+                        CockpitBannerBus.show("远控主驾温度：${if (msg.isNotBlank()) msg else "${temp}°C"}")
+                    }
+                }
+                "hvac_temp_pass" -> {
+                    val temp = value.toFloatOrNull()?.coerceIn(16f, 30f)
+                    if (temp != null && onBridge.isConnected) {
+                        val (_, msg) = onBridge.setHvacTemp(CarProperties.AREA_SEAT_PASSENGER, temp)
+                        CockpitBannerBus.show("远控副驾温度：${if (msg.isNotBlank()) msg else "${temp}°C"}")
+                    }
+                }
+                "hvac_fan" -> {
+                    val fan = value.toIntOrNull()?.coerceIn(0, 8)
+                    if (fan != null && onBridge.isConnected) {
+                        val (_, msg) = onBridge.setHvacExact(CarProperties.HVAC_FUNC_FAN_SPEED, fan)
+                        CockpitBannerBus.show("远控风量：${if (msg.isNotBlank()) msg else "${fan}挡"}")
+                    }
+                }
+                "seat_heat_driver" -> {
+                    val lv = value.toIntOrNull()?.coerceIn(0, 3) ?: 0
+                    if (lv > 0 && snapshot.driverSeatVent > 0) {
+                        onBridge.setSeatLevel(CarProperties.SEAT_VENTILATION, CarProperties.AREA_SEAT_DRIVER, 0)
+                    }
+                    onBridge.setSeatLevel(CarProperties.SEAT_HEATING, CarProperties.AREA_SEAT_DRIVER, lv)
+                    snapshot = snapshot.copy(driverSeatHeat = lv, driverSeatVent = if (lv > 0) 0 else snapshot.driverSeatVent)
+                    CockpitBannerBus.show("远控主驾加热：${if (lv == 0) "关闭" else "${lv}挡"}")
+                }
+                "seat_vent_driver" -> {
+                    val lv = value.toIntOrNull()?.coerceIn(0, 3) ?: 0
+                    if (lv > 0 && snapshot.driverSeatHeat > 0) {
+                        onBridge.setSeatLevel(CarProperties.SEAT_HEATING, CarProperties.AREA_SEAT_DRIVER, 0)
+                    }
+                    onBridge.setSeatLevel(CarProperties.SEAT_VENTILATION, CarProperties.AREA_SEAT_DRIVER, lv)
+                    snapshot = snapshot.copy(driverSeatVent = lv, driverSeatHeat = if (lv > 0) 0 else snapshot.driverSeatHeat)
+                    CockpitBannerBus.show("远控主驾通风：${if (lv == 0) "关闭" else "${lv}挡"}")
+                }
+                "seat_heat_pass" -> {
+                    val lv = value.toIntOrNull()?.coerceIn(0, 3) ?: 0
+                    if (lv > 0 && snapshot.passengerSeatVent > 0) {
+                        onBridge.setSeatLevel(CarProperties.SEAT_VENTILATION, CarProperties.AREA_SEAT_PASSENGER, 0)
+                    }
+                    onBridge.setSeatLevel(CarProperties.SEAT_HEATING, CarProperties.AREA_SEAT_PASSENGER, lv)
+                    snapshot = snapshot.copy(passengerSeatHeat = lv, passengerSeatVent = if (lv > 0) 0 else snapshot.passengerSeatVent)
+                    CockpitBannerBus.show("远控副驾加热：${if (lv == 0) "关闭" else "${lv}挡"}")
+                }
+                "seat_vent_pass" -> {
+                    val lv = value.toIntOrNull()?.coerceIn(0, 3) ?: 0
+                    if (lv > 0 && snapshot.passengerSeatHeat > 0) {
+                        onBridge.setSeatLevel(CarProperties.SEAT_HEATING, CarProperties.AREA_SEAT_PASSENGER, 0)
+                    }
+                    onBridge.setSeatLevel(CarProperties.SEAT_VENTILATION, CarProperties.AREA_SEAT_PASSENGER, lv)
+                    snapshot = snapshot.copy(passengerSeatVent = lv, passengerSeatHeat = if (lv > 0) 0 else snapshot.passengerSeatHeat)
+                    CockpitBannerBus.show("远控副驾通风：${if (lv == 0) "关闭" else "${lv}挡"}")
+                }
+                "music_play_pause" -> com.xingyuel.cockpit.music.UnifiedMusicController.togglePlayPause()
+                "music_next" -> com.xingyuel.cockpit.music.UnifiedMusicController.playNext()
+                "music_prev" -> com.xingyuel.cockpit.music.UnifiedMusicController.playPrev()
+            }
+        }
+        onDispose {
+            com.xingyuel.cockpit.link.CarPhoneLinkManager.onRemoteControlCommand = null
+        }
+    }
+
     fun autoRepairPermissionsViaAdb() {
         scope.launch {
             var fixedCount = 0

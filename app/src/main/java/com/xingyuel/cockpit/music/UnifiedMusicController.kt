@@ -58,6 +58,8 @@ object UnifiedMusicController {
 
     @Volatile
     private var appContext: Context? = null
+    @Volatile
+    private var serviceRef: UnifiedMusicService? = null
     private var neteaseProvider: NeteaseMusicProvider? = null
     private var bilibiliProvider: BilibiliAudioProvider? = null
     private var localProvider: LocalMusicProvider? = null
@@ -91,10 +93,15 @@ object UnifiedMusicController {
         _state.update {
             it.copy(neteaseAccount = neteaseProvider?.getCachedAccount() ?: NeteaseAccount())
         }
-        // 启动前台/媒体服务，若受后台限制则回退进程内 ExoPlayer 兜底
+        ensureServiceStarted(app)
+    }
+
+    private fun ensureServiceStarted(ctx: Context) {
         runCatching {
-            val intent = Intent(app, UnifiedMusicService::class.java)
-            app.startService(intent)
+            val intent = Intent(ctx, UnifiedMusicService::class.java)
+            androidx.core.content.ContextCompat.startForegroundService(ctx, intent)
+        }.onFailure {
+            runCatching { ctx.startService(Intent(ctx, UnifiedMusicService::class.java)) }
         }
     }
 
@@ -103,6 +110,7 @@ object UnifiedMusicController {
         exo: ExoPlayer,
         factory: DefaultHttpDataSource.Factory
     ) {
+        serviceRef = service
         if (player != null && player !== exo) {
             runCatching { player?.release() }
         }
@@ -113,6 +121,7 @@ object UnifiedMusicController {
     }
 
     internal fun detachServicePlayer() {
+        serviceRef = null
         tickerJob?.cancel()
         tickerJob = null
         player = null
@@ -120,12 +129,13 @@ object UnifiedMusicController {
     }
 
     private fun ensurePlayer(): ExoPlayer? {
+        appContext?.let { ensureServiceStarted(it) }
         player?.let { return it }
         val ctx = appContext ?: return null
         val factory = DefaultHttpDataSource.Factory()
             .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(10_000)
-            .setReadTimeoutMs(15_000)
+            .setConnectTimeoutMs(12_000)
+            .setReadTimeoutMs(20_000)
             .setUserAgent(NeteaseMusicProvider.DESKTOP_UA)
         val audioAttrs = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
@@ -135,6 +145,7 @@ object UnifiedMusicController {
             .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(ctx, factory)))
             .setAudioAttributes(audioAttrs, true)
             .setHandleAudioBecomingNoisy(true)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
         player = exo
         httpFactory = factory
@@ -147,7 +158,17 @@ object UnifiedMusicController {
         exo.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 _state.update { it.copy(isPlaying = isPlaying) }
-                if (!isPlaying) persistCurrentBiliPosition()
+                val cur = _state.value.currentTrack
+                if (isPlaying) {
+                    appContext?.let { ensureServiceStarted(it) }
+                } else {
+                    persistCurrentBiliPosition()
+                }
+                serviceRef?.updatePlaybackNotification(
+                    title = cur?.title.orEmpty(),
+                    artist = cur?.artist.orEmpty(),
+                    isPlaying = isPlaying
+                )
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
