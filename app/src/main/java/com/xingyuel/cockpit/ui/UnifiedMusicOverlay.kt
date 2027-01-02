@@ -950,9 +950,17 @@ private fun PlayerContentColumn(
                                     .clickable {
                                         val next = !autoCfgSet.autoPlayMusicEnabled
                                         com.xingyuel.cockpit.automation.AutomationPrefs.update(setCtx) {
-                                            it.copy(autoPlayMusicEnabled = next)
+                                            it.copy(
+                                                autoPlayMusicEnabled = next,
+                                                autoPlayMusicTarget = if (next && it.autoPlayMusicTarget == com.xingyuel.cockpit.automation.MusicAutoPlayTarget.AUTO) {
+                                                    com.xingyuel.cockpit.automation.MusicAutoPlayTarget.BUILTIN
+                                                } else it.autoPlayMusicTarget
+                                            )
                                         }
                                         com.xingyuel.cockpit.automation.AutomationEngine.syncSubServices(setCtx)
+                                        CockpitBannerBus.show(
+                                            if (next) "已开启：下次进入自动续播音乐" else "已关闭自动续播"
+                                        )
                                     },
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically

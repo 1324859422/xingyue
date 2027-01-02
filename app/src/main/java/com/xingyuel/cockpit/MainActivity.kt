@@ -1466,9 +1466,14 @@ private fun CockpitApp(
             aiVoiceTriggerToken++
             CockpitBannerBus.show("已唤起 AI 语音助手")
         }
+        com.xingyuel.cockpit.automation.AutomationPrefs.init(context)
         com.xingyuel.cockpit.music.UnifiedMusicController.init(context)
         val autoMusicCfg = AutomationPrefs.config.value
-        if (autoMusicCfg.autoPlayMusicEnabled && autoMusicCfg.autoPlayMusicTarget == MusicAutoPlayTarget.BUILTIN) {
+        val shouldAutoResumeBuiltin = autoMusicCfg.autoPlayMusicEnabled && (
+            autoMusicCfg.autoPlayMusicTarget == MusicAutoPlayTarget.BUILTIN ||
+                autoMusicCfg.autoPlayMusicTarget == MusicAutoPlayTarget.AUTO
+            )
+        if (shouldAutoResumeBuiltin) {
             scope.launch(kotlinx.coroutines.Dispatchers.IO) {
                 runCatching {
                     val am = context.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
