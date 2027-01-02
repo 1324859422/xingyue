@@ -77,10 +77,14 @@ object AvmSideDockController {
         }
         val p = pkg.orEmpty().lowercase(Locale.US)
         val c = cls.orEmpty().lowercase(Locale.US)
-        if (p.isBlank() || p == ctx.packageName.lowercase(Locale.US)) return
+        if (p.isBlank()) return
+        if (p == ctx.packageName.lowercase(Locale.US)) {
+            setAvmWindowOpen(false)
+            return
+        }
         val combined = "$p/$c"
         val keywords = listOf("avm", "360", "panorama", "surround", "rearview", "ecarx.parking")
-        val isAvm = keywords.any { combined.contains(it) }
+        val isAvm = keywords.any { combined.contains(it) } && !p.contains("qihoo")
         if (isAvm) {
             _isAvmWindowOpen.value = true
         } else if (p != "com.android.systemui") {

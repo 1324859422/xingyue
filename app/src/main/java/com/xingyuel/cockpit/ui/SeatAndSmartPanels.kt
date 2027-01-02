@@ -79,7 +79,7 @@ fun DualSeatModelingSection(
     accent: Color
 ) {
     val context = LocalContext.current
-    val isPortrait = LocalConfiguration.current.screenHeightDp > LocalConfiguration.current.screenWidthDp
+    val isPortrait = LocalCompactLayout.current || LocalConfiguration.current.screenHeightDp > LocalConfiguration.current.screenWidthDp
     val isLightMode = bgPanel.luminance() > 0.48f
 
     val motorStatus by SeatMotorController.statusText.collectAsState()
@@ -903,9 +903,9 @@ private fun PassengerWelcomeRecorderDialog(
     val context = LocalContext.current
     val currentSlot = slots.firstOrNull { it.index == selectedSlotIdx } ?: slots.first()
     val slotName = currentSlot.label
-    val capsuleSurface = if (isLightMode) Color(0xFFE6ECF5) else bgPanel.copy(alpha = 0.92f)
-    val capsuleBorderCol = if (isLightMode) Color(0xFF94A3B8) else border.copy(alpha = 0.65f)
-    val capsuleTextCol = if (isLightMode) Color(0xFF0F172A) else textPrimary
+    val capsuleSurface = bgCard
+    val capsuleBorderCol = border
+    val capsuleTextCol = textPrimary
     var showSaveSlotPicker by remember { mutableStateOf(false) }
     LaunchedEffect(isRecording) {
         if (!isRecording) showSaveSlotPicker = false
@@ -925,13 +925,13 @@ private fun PassengerWelcomeRecorderDialog(
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false)
     ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = 0.56f))
-                .clickable { onDismiss() }
+                .noRippleClickable {}
                 .padding(horizontal = if (isPortrait) 14.dp else 44.dp, vertical = if (isPortrait) 24.dp else 22.dp),
             contentAlignment = Alignment.Center
         ) {
@@ -940,11 +940,11 @@ private fun PassengerWelcomeRecorderDialog(
                     .widthIn(max = 820.dp)
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(24.dp))
-                    .background(if (isLightMode) Color(0xFFF8FAFC) else Color(0xFF0C1829))
+                    .background(bgPanel)
                     .border(1.3.dp, accent.copy(alpha = 0.55f), RoundedCornerShape(24.dp))
                     .noRippleClickable {}
                     .padding(16.dp)
-                    .then(if (isPortrait) Modifier.verticalScroll(rememberScrollState()) else Modifier),
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 // 顶栏
@@ -957,8 +957,8 @@ private fun PassengerWelcomeRecorderDialog(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("副驾迎宾设置与录制", color = textPrimary, fontSize = 15.5.sp, fontWeight = FontWeight.ExtraBold)
-                        Box(
+                        Text(if (isPortrait) "副驾迎宾" else "副驾迎宾设置与录制", color = textPrimary, fontSize = 15.5.sp, fontWeight = FontWeight.ExtraBold)
+                        if (!isPortrait) Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(999.dp))
                                 .background(if (passHomed) Color(0x2422C55E) else Color(0x24F59E0B))
@@ -975,7 +975,7 @@ private fun PassengerWelcomeRecorderDialog(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Box(
                             modifier = Modifier
-                                .height(28.dp)
+                                .height(36.dp)
                                 .clip(RoundedCornerShape(999.dp))
                                 .background(if (welcomeEnabled) Color(0xFF16A34A) else capsuleSurface)
                                 .border(1.dp, if (welcomeEnabled) Color(0xFF16A34A) else capsuleBorderCol, RoundedCornerShape(999.dp))
@@ -992,7 +992,7 @@ private fun PassengerWelcomeRecorderDialog(
                         }
                         Box(
                             modifier = Modifier
-                                .height(28.dp)
+                                .height(36.dp)
                                 .clip(RoundedCornerShape(999.dp))
                                 .background(capsuleSurface)
                                 .border(1.dp, capsuleBorderCol, RoundedCornerShape(999.dp))
@@ -1790,7 +1790,7 @@ fun TrafficLightVoiceCard(
     accent: Color
 ) {
     val context = LocalContext.current
-    val isPortrait = LocalConfiguration.current.screenHeightDp > LocalConfiguration.current.screenWidthDp
+    val isPortrait = LocalCompactLayout.current || LocalConfiguration.current.screenHeightDp > LocalConfiguration.current.screenWidthDp
     val tlCfg by TrafficLightVoiceNotifier.config.collectAsState()
 
     LaunchedEffect(context) {
@@ -1857,7 +1857,7 @@ fun SmartDrivingAssistSection(
     accent: Color
 ) {
     val context = LocalContext.current
-    val isPortrait = LocalConfiguration.current.screenHeightDp > LocalConfiguration.current.screenWidthDp
+    val isPortrait = LocalCompactLayout.current || LocalConfiguration.current.screenHeightDp > LocalConfiguration.current.screenWidthDp
     val stCfg by SteeringAngle360Controller.config.collectAsState()
     val stLearning by SteeringAngle360Controller.learning.collectAsState()
     val stAngle by SteeringAngle360Controller.currentAbsAngle.collectAsState()

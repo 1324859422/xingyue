@@ -7,6 +7,8 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.util.LruCache
+import android.view.KeyEvent
+import com.xingyuel.cockpit.bridge.MediaNotificationStore
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -88,7 +90,10 @@ object UnifiedMusicController {
     private var wasPlayingBeforeCall = false
     private var retriedCurrentStream = false
 
-    private val coverCache = LruCache<String, Bitmap>(24)
+    // 车机内存有限，按实际占用而非张数淘汰封面。
+    private val coverCache = object : LruCache<String, Bitmap>(8 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
+    }
 
     private val _state = MutableStateFlow(UnifiedPlayerState())
     val state: StateFlow<UnifiedPlayerState> = _state.asStateFlow()
@@ -416,6 +421,14 @@ object UnifiedMusicController {
     /**
      * V17.24 按音源断点续播：切回原音源后点播放直接恢复该音源记忆的歌曲与进度（不跳回第一首）
      */
+    fun rememberSourcePosition(track: TrackItem, positionMs: Long) {
+        _state.update { st ->
+            val tab = st.sourceStates[track.sourceType] ?: return@update st
+            if (tab.lastTrack?.uniqueKey != track.uniqueKey) return@update st
+            st.copy(sourceStates = st.sourceStates + (track.sourceType to tab.copy(lastPositionMs = positionMs)))
+        }
+    }
+
     fun resumeSourceTrack(track: TrackItem, positionMs: Long) {
         runOnMain {
             val safePos = positionMs.takeIf {
@@ -458,6 +471,8 @@ object UnifiedMusicController {
             runCatching {
                 exo.setMediaItem(prevItem, prevPos)
                 exo.prepare()
+                exo.playbackParameters = PlaybackParameters(_state.value.effectiveSpeed)
+                exo.volume = if (_state.value.sceneDucked) 0.28f else 1f
                 exo.playWhenReady = prevShouldPlay
             }
         }
@@ -537,7 +552,7 @@ object UnifiedMusicController {
     private fun attachPlayerListener(exo: ExoPlayer) {
         exo.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
-                _state.update { it.copy(isPlaying = isPlaying) }
+                _state.update { it.copy(isPlaying = isPlaying, externalSelected = it.externalSelected && !isPlaying) }
                 val cur = _state.value.currentTrack
                 com.xingyuel.cockpit.storage.ProcessLogStore.log(
                     "EXO",
@@ -685,7 +700,7 @@ object UnifiedMusicController {
     }
 
     fun toggleDrivingLyricMode() {
-        _state.update { it.copy(drivingLyricMode = !it.drivingLyricMode) }
+        _state.update { it.copy(drivingLyricMode = it.canShowDrivingLyrics && !it.drivingLyricMode) }
     }
 
     fun setExternalApps(apps: List<ExternalMusicAppInfo>, selectedLabel: String, selectedPkg: String) {
@@ -698,9 +713,34 @@ object UnifiedMusicController {
         }
     }
 
-    fun selectExternalApp(label: String, pkg: String) {
+    /** 仅在显式选定外部播放时接管，浏览外部列表不改变播放目标。 */
+    fun routeExternalKey(key: Int): Boolean {
+        val st = _state.value
+        if (!st.externalSelected) return false
+        val ctx = appContext ?: return false
+        scope.launch {
+            val sent = withContext(Dispatchers.IO) {
+                if (st.selectedExternalPkg.isBlank()) {
+                    if (!MediaNotificationStore.controlActiveMediaSession(ctx, key)) {
+                        com.xingyuel.cockpit.automation.AutomationEngine.sendMediaKey(ctx, key)
+                    }
+                    true
+                } else {
+                    MediaNotificationStore.controlMediaSessionForPackage(ctx, st.selectedExternalPkg, key)
+                }
+            }
+            if (!sent) com.xingyuel.cockpit.ui.CockpitBannerBus.show("未连接所选播放器，请先打开并播放")
+        }
+        return true
+    }
+
+    fun selectExternalApp(label: String, pkg: String) = runOnMain {
+        pause()
+        com.xingyuel.cockpit.automation.AutomationEngine.markExternalMediaActive()
         _state.update {
             it.copy(
+                externalSelected = true,
+                drivingLyricMode = false,
                 selectedExternalLabel = label,
                 selectedExternalPkg = pkg,
                 statusMessage = "已切换至外部音源：$label"
@@ -1016,6 +1056,7 @@ object UnifiedMusicController {
             )
             st.copy(
                 currentTrack = track,
+                externalSelected = false,
                 coverDominantArgb = 0,
                 isTrialStream = false,
                 sourceStates = updatedMap,
@@ -1105,7 +1146,7 @@ object UnifiedMusicController {
         } else {
             exo.setMediaItem(mediaItemBuilder.build())
         }
-        exo.playbackParameters = PlaybackParameters(_state.value.playbackSpeed)
+        exo.playbackParameters = PlaybackParameters(_state.value.effectiveSpeed)
         exo.volume = if (_state.value.sceneDucked) 0.28f else 1.0f
         exo.prepare()
         exo.playWhenReady = !inVoiceCall
@@ -1189,32 +1230,28 @@ object UnifiedMusicController {
         }
     }
 
-    fun playNext(autoEnded: Boolean = false) {
-        runOnMain {
-            val st = _state.value
-            val source = st.currentTrack?.sourceType
-            val background = autoEnded && source != null && source != st.activeSource
-            val tab = if (background) st.sourceStates[source] ?: return@runOnMain else null
-            val q = tab?.queue ?: st.queue
-            val index = tab?.queueIndex ?: st.queueIndex
-            if (q.isEmpty()) return@runOnMain
-            val nextIdx = when (st.playMode) {
-                PlayMode.SINGLE -> if (autoEnded) index else (index + 1) % q.size
-                PlayMode.SHUFFLE -> if (q.size > 1) Random.nextInt(q.size) else 0
-                PlayMode.ORDER -> (index + 1) % q.size
-            }
-            playFromList(q, nextIdx, background)
-        }
-    }
+    // 方向盘、语音、首页和小卡跟随正在播放的队列。大窗可主动切换到浏览中的队列。
+    fun playNext(autoEnded: Boolean = false, browse: Boolean = false) =
+        stepQueue(1, autoEnded, browse)
 
-    fun playPrev() {
-        runOnMain {
-            val st = _state.value
-            val q = st.queue
-            if (q.isEmpty()) return@runOnMain
-            val prevIdx = if (st.queueIndex <= 0) q.lastIndex else st.queueIndex - 1
-            playFromList(q, prevIdx)
+    fun playPrev(browse: Boolean = false) = stepQueue(-1, false, browse)
+
+    private fun stepQueue(direction: Int, autoEnded: Boolean, browse: Boolean) = runOnMain {
+        val st = _state.value
+        val playing = st.currentTrack?.sourceType
+        val background = !browse && playing != null && playing != st.activeSource
+        val tab = if (background) st.sourceStates[playing] ?: return@runOnMain else null
+        val queue = tab?.queue ?: st.queue
+        if (queue.isEmpty()) return@runOnMain
+        val index = tab?.queueIndex ?: st.queueIndex
+        val target = when {
+            index !in queue.indices -> if (direction > 0) 0 else queue.lastIndex
+            autoEnded && st.playMode == PlayMode.SINGLE -> index
+            direction > 0 && st.playMode == PlayMode.SHUFFLE && queue.size > 1 ->
+                (index + Random.nextInt(1, queue.size)) % queue.size
+            else -> (index + direction + queue.size) % queue.size
         }
+        playFromList(queue, target, background)
     }
 
     fun cyclePlayMode() {
@@ -1238,7 +1275,9 @@ object UnifiedMusicController {
     fun setPlaybackSpeed(speed: Float) {
         val clamped = speed.coerceIn(0.5f, 2.0f)
         runOnMain {
-            player?.playbackParameters = PlaybackParameters(clamped)
+            if (_state.value.currentTrack?.sourceType == SourceType.BILIBILI) {
+                player?.playbackParameters = PlaybackParameters(clamped)
+            }
             _state.update { it.copy(playbackSpeed = clamped) }
         }
     }
@@ -1602,16 +1641,22 @@ object UnifiedMusicController {
         if (_state.value.isCheckingConnectivity) return
         _state.update { it.copy(isCheckingConnectivity = true) }
         scope.launch {
-            val neJob = async { neteaseProvider?.pingConnectivity() }
-            val biJob = async { bilibiliProvider?.pingConnectivity() }
-            val qqJob = async { qqProvider?.pingConnectivity() }
-            val locJob = async { localProvider?.pingConnectivity() }
-            val results = listOfNotNull(neJob.await(), biJob.await(), qqJob.await(), locJob.await())
-            _state.update {
-                it.copy(
-                    connectivityResults = results,
-                    isCheckingConnectivity = false
-                )
+            try {
+                val checks = listOf(neteaseProvider, bilibiliProvider, qqProvider, localProvider)
+                    .filterNotNull().map { provider ->
+                        async {
+                            try {
+                                provider.pingConnectivity()
+                            } catch (error: Exception) {
+                                ensureActive()
+                                ChannelCheckResult(provider.sourceType, false, 0L, "连接失败")
+                            }
+                        }
+                    }
+                val results = checks.map { it.await() }
+                _state.update { it.copy(connectivityResults = results) }
+            } finally {
+                _state.update { it.copy(isCheckingConnectivity = false) }
             }
         }
     }
@@ -1630,11 +1675,29 @@ object UnifiedMusicController {
                 }
                 setRequestProperty("User-Agent", NeteaseMusicProvider.DESKTOP_UA)
             }
-            conn.inputStream.use { input ->
-                val bmp = BitmapFactory.decodeStream(input)
-                if (bmp != null) coverCache.put(url, bmp)
-                bmp
-            }.also { conn.disconnect() }
+            try {
+                conn.inputStream.use { input ->
+                    val limit = 4 * 1024 * 1024
+                    val buffer = java.io.ByteArrayOutputStream()
+                    val chunk = ByteArray(16 * 1024)
+                    while (true) {
+                        val count = input.read(chunk)
+                        if (count < 0) break
+                        if (buffer.size() + count > limit) return@use null
+                        buffer.write(chunk, 0, count)
+                    }
+                    val bytes = buffer.toByteArray()
+                    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true; inSampleSize = 1 }
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+                    val edge = maxOf(opts.outWidth, opts.outHeight)
+                    if (edge !in 1..16384) return@use null
+                    while (edge > opts.inSampleSize * 512) opts.inSampleSize *= 2
+                    opts.inJustDecodeBounds = false
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.also { coverCache.put(url, it) }
+                }
+            } finally {
+                conn.disconnect()
+            }
         }.getOrNull()
     }
 
@@ -1691,6 +1754,17 @@ object UnifiedMusicController {
      */
     fun executeAiAction(action: String, arg: String = ""): String {
         val act = action.lowercase()
+        val key = when (act) {
+            "next" -> KeyEvent.KEYCODE_MEDIA_NEXT
+            "prev" -> KeyEvent.KEYCODE_MEDIA_PREVIOUS
+            "pause" -> KeyEvent.KEYCODE_MEDIA_PAUSE
+            "resume" -> KeyEvent.KEYCODE_MEDIA_PLAY
+            else -> null
+        }
+        if (key != null && routeExternalKey(key)) return "已发送外部播放指令"
+        if (_state.value.externalSelected && act in setOf("like", "mode_single", "mode_order", "mode_shuffle", "open_mini")) {
+            return "请在外部播放器中操作"
+        }
         val msg = when (act) {
             "next" -> "已切换下一首"
             "prev" -> "已切换上一首"

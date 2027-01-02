@@ -186,9 +186,10 @@ private fun FullUnifiedPlayerModal(
             ),
         contentAlignment = Alignment.Center
     ) {
-        val isLandscape = maxWidth >= maxHeight
-        val targetWidth = if (isLandscape) (maxWidth * 0.84f).coerceIn(580.dp, 1280.dp) else (maxWidth * 0.94f).coerceAtMost(620.dp)
-        val targetHeight = if (isLandscape) (maxHeight * 0.84f).coerceIn(440.dp, 640.dp) else (maxHeight * 0.82f).coerceAtMost(760.dp)
+        val isLandscape = maxWidth >= maxHeight && maxWidth >= 520.dp
+        val shortScreen = maxHeight < 460.dp
+        val targetWidth = if (isLandscape) (maxWidth * (if (shortScreen) 0.96f else 0.90f)).coerceAtMost(1280.dp) else (maxWidth * 0.94f).coerceAtMost(620.dp)
+        val targetHeight = if (isLandscape) (maxHeight * 0.95f).coerceAtMost(640.dp) else (maxHeight * 0.94f).coerceAtMost(800.dp)
 
         Box(
             modifier = Modifier
@@ -209,12 +210,21 @@ private fun FullUnifiedPlayerModal(
                     indication = null,
                     onClick = {} // 阻止点击穿透关闭
                 )
-                .padding(horizontal = 18.dp, vertical = 14.dp)
+                .padding(if (shortScreen) 10.dp else 14.dp)
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
                 val ctxOverlay = androidx.compose.ui.platform.LocalContext.current
                 val autoCfgMusic by com.xingyuel.cockpit.automation.AutomationPrefs.config.collectAsState()
                 var showMusicSettings by remember { mutableStateOf(false) }
+                androidx.activity.compose.BackHandler(enabled = state.overlayMode == PlayerOverlayMode.FULL) {
+                    when {
+                        showMusicSettings -> showMusicSettings = false
+                        state.drivingLyricMode -> UnifiedMusicController.toggleDrivingLyricMode()
+                        state.selectedPlaylist != null && state.rightTab == PlayerRightTab.PLAYLISTS ->
+                            UnifiedMusicController.closeSelectedPlaylist()
+                        else -> UnifiedMusicController.hideOverlay()
+                    }
+                }
 
                 val sourcePillsRow: @Composable (Modifier) -> Unit = { mod ->
                     Row(
@@ -224,30 +234,13 @@ private fun FullUnifiedPlayerModal(
                     ) {
                         SourceType.entries.forEach { src ->
                             val selected = state.activeSource == src
-                            val pillBg = if (selected) accent.copy(alpha = 0.22f) else surfaceBg
-                            val pillBorder = if (selected) accent.copy(alpha = 0.72f) else borderColor.copy(alpha = 0.45f)
-                            val pillText = if (selected) accent else palette.textSecondary
-                            Box(
-                                modifier = Modifier
-                                    .height(32.dp)
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(pillBg)
-                                    .border(1.dp, pillBorder, RoundedCornerShape(999.dp))
-                                    .clickable {
-                                        showMusicSettings = false
-                                        UnifiedMusicController.selectSource(src)
-                                    }
-                                    .padding(horizontal = 13.dp),
-                                contentAlignment = Alignment.Center
+                            val playingHere = state.controlsBuiltin && state.isPlaying && state.currentTrack?.sourceType == src
+                            MusicTab(
+                                label = if (playingHere) "♪ ${src.shortLabel}" else src.shortLabel,
+                                selected = selected, palette = palette
                             ) {
-                                Text(
-                                    text = src.shortLabel,
-                                    color = pillText,
-                                    fontSize = 12.sp,
-                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
+                                showMusicSettings = false
+                                UnifiedMusicController.selectSource(src)
                             }
                         }
                     }
@@ -275,17 +268,20 @@ private fun FullUnifiedPlayerModal(
                             accent = accent,
                             palette = palette,
                             surfaceBg = surfaceBg,
-                            onClick = { showMusicSettings = !showMusicSettings }
+                            onClick = {
+                                if (state.drivingLyricMode) UnifiedMusicController.toggleDrivingLyricMode()
+                                showMusicSettings = !showMusicSettings
+                            }
                         )
-                        HeaderPillButton(
-                            text = if (state.drivingLyricMode) "退出驾驶词" else "驾驶歌词",
+                        if (state.canShowDrivingLyrics) HeaderPillButton(
+                            text = if (state.drivingLyricMode) "退出歌词" else "驾驶歌词",
                             active = state.drivingLyricMode,
                             accent = accent,
                             palette = palette,
                             surfaceBg = surfaceBg,
                             onClick = { UnifiedMusicController.toggleDrivingLyricMode() }
                         )
-                        HeaderPillButton(
+                        if (state.controlsBuiltin && state.activeSource != SourceType.EXTERNAL) HeaderPillButton(
                             text = "↙ 小卡",
                             active = false,
                             accent = accent,
@@ -335,7 +331,7 @@ private fun FullUnifiedPlayerModal(
                 Spacer(Modifier.height(12.dp))
 
                 // 主体区
-                if (state.drivingLyricMode && state.currentTrack?.sourceType == state.activeSource) {
+                if (state.drivingLyricMode && state.canShowDrivingLyrics) {
                     DrivingLyricFocusStage(
                         palette = palette,
                         accent = accent,
@@ -414,6 +410,22 @@ private fun FullUnifiedPlayerModal(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun MusicTab(label: String, selected: Boolean, palette: CockpitPalette, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(13.dp)
+    Box(
+        modifier = Modifier.height(38.dp).clip(shape)
+            .background(if (selected) palette.navActiveBg else palette.bgPanel.copy(alpha = 0.55f))
+            .border(1.dp, if (selected) palette.accent.copy(alpha = 0.55f) else palette.border, shape)
+            .clickable(onClick = onClick).padding(horizontal = 12.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(label, color = if (selected) palette.navActiveText else palette.textSecondary,
+            fontSize = 13.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1, softWrap = false)
     }
 }
 
@@ -521,28 +533,28 @@ private fun PlayerControlColumn(
         coverBitmap = if (url.isNotBlank()) UnifiedMusicController.fetchCoverBitmap(url) else null
     }
 
-    val infinite = rememberInfiniteTransition(label = "unified_vinyl")
-    val spinDeg by infinite.animateFloat(
+    val spinDeg = if (effectiveIsPlaying) rememberInfiniteTransition(label = "unified_vinyl").animateFloat(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = infiniteRepeatable(tween(18_000, easing = LinearEasing), RepeatMode.Restart),
         label = "spin_deg"
-    )
-    val effectiveSpin = if (effectiveIsPlaying) spinDeg else 0f
+    ) else null
 
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(22.dp))
             .background(surfaceBg)
             .border(1.dp, palette.border.copy(alpha = 0.35f), RoundedCornerShape(22.dp))
-            .padding(if (compactPortrait) 12.dp else 16.dp),
+            .padding(if (compactPortrait) 8.dp else 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween
     ) {
         // 封面 + 光晕
         Box(
             modifier = Modifier
-                .size(if (compactPortrait) 92.dp else 154.dp)
+                .weight(1f, fill = false)
+                .heightIn(max = if (compactPortrait) 92.dp else 154.dp)
+                .aspectRatio(1f)
                 .clip(CircleShape)
                 .background(
                     Brush.radialGradient(
@@ -553,10 +565,11 @@ private fun PlayerControlColumn(
         ) {
             Box(
                 modifier = Modifier
-                    .size(if (compactPortrait) 80.dp else 134.dp)
-                    .graphicsLayer { rotationZ = effectiveSpin }
+                    .fillMaxHeight(0.88f)
+                    .aspectRatio(1f)
+                    .graphicsLayer { rotationZ = spinDeg?.value ?: 0f }
                     .clip(CircleShape)
-                    .background(if ((!palette.isDark)) Color(0xFFE5EAF1) else Color(0xFF182230))
+                    .background(palette.bgCard)
                     .border(2.5.dp, accent.copy(alpha = 0.55f), CircleShape),
                 contentAlignment = Alignment.Center
             ) {
@@ -654,6 +667,7 @@ private fun PlayerControlColumn(
                 textColor = palette.textSecondary,
                 onSeekTo = { target ->
                     if (isExternalMode) onExternalSeekTo(target) else if (isSourceTrackMatch) UnifiedMusicController.seekTo(target)
+                    else if (rememberedTrack != null) UnifiedMusicController.rememberSourcePosition(rememberedTrack, target)
                 }
             )
         }
@@ -666,7 +680,7 @@ private fun PlayerControlColumn(
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            SmallControlPill(
+            if (!isExternalMode) SmallControlPill(
                 label = when (state.playMode) {
                     PlayMode.ORDER -> "↺"
                     PlayMode.SHUFFLE -> "⇄"
@@ -682,7 +696,7 @@ private fun PlayerControlColumn(
                 active = false,
                 accent = accent,
                 palette = palette,
-                onClick = { if (isExternalMode) onExternalPrev() else UnifiedMusicController.playPrev() }
+                onClick = { if (isExternalMode) onExternalPrev() else UnifiedMusicController.playPrev(browse = true) }
             )
             Box(
                 modifier = Modifier
@@ -713,9 +727,9 @@ private fun PlayerControlColumn(
                 active = false,
                 accent = accent,
                 palette = palette,
-                onClick = { if (isExternalMode) onExternalNext() else UnifiedMusicController.playNext() }
+                onClick = { if (isExternalMode) onExternalNext() else UnifiedMusicController.playNext(browse = true) }
             )
-            SmallControlPill(
+            if (!isExternalMode && track != null) SmallControlPill(
                 label = if (liked) "♥" else "♡",
                 active = liked,
                 accent = if (liked) palette.danger else accent,
@@ -772,33 +786,14 @@ private fun PlayerContentColumn(
                         } else if (state.activeSource == SourceType.BILIBILI && tab == PlayerRightTab.PLAYLISTS) {
                             "分区"
                         } else tab.label
-                        Box(
-                            modifier = Modifier
-                                .height(32.dp)
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(if (selected) accent.copy(alpha = 0.22f) else Color.Transparent)
-                                .border(
-                                    1.dp,
-                                    if (selected) accent.copy(alpha = 0.6f) else borderColor.copy(alpha = 0.4f),
-                                    RoundedCornerShape(999.dp)
-                                )
-                                .clickable { UnifiedMusicController.setRightTab(tab) }
-                                .padding(horizontal = 14.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = tabLabel,
-                                color = if (selected) accent else palette.textSecondary,
-                                fontSize = 12.sp,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                maxLines = 1
-                            )
+                        MusicTab(tabLabel, selected, palette) {
+                            UnifiedMusicController.setRightTab(tab)
                         }
                     }
                 }
             } else {
                 Text(
-                    text = "已安装外部播放器（当前弹窗内直控）",
+                    text = "选择外部播放器",
                     color = palette.textSecondary,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
@@ -806,8 +801,8 @@ private fun PlayerContentColumn(
                 )
             }
 
-            // 右上角轻巧自检触发胶囊（点击即可重新测速）
-            Box(
+            // 外部播放器没有内置音源测速。
+            if (!isExternal) Box(
                 modifier = Modifier
                     .height(28.dp)
                     .clip(RoundedCornerShape(999.dp))
@@ -828,7 +823,7 @@ private fun PlayerContentColumn(
         }
 
         // 连通性状态小字（点击即可重新触发测速）
-        if (state.connectivityResults.isNotEmpty()) {
+        if (!isExternal && state.connectivityResults.isNotEmpty()) {
             Spacer(Modifier.height(8.dp))
             Row(
                 modifier = Modifier
@@ -842,7 +837,7 @@ private fun PlayerContentColumn(
             ) {
                 state.connectivityResults.forEach { res ->
                     Text(
-                        text = "${if (res.ok) "✅" else "❌"} ${res.sourceType.shortLabel}: ${res.detail}",
+                        text = "${if (res.ok) "✓" else "×"} ${res.sourceType.shortLabel}: ${res.detail}",
                         color = if (res.ok) palette.textPrimary else palette.danger,
                         fontSize = 11.sp,
                         maxLines = 1
@@ -1016,11 +1011,14 @@ private fun PlayerContentColumn(
                                     .clip(RoundedCornerShape(14.dp))
                                     .background(if (state.drivingLyricMode) accent.copy(alpha = 0.2f) else palette.bgCard.copy(alpha = 0.65f))
                                     .border(1.dp, if (state.drivingLyricMode) accent else borderColor.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
-                                    .clickable { UnifiedMusicController.toggleDrivingLyricMode() },
+                                    .clickable(enabled = state.canShowDrivingLyrics) {
+                                        onCloseSettings()
+                                        UnifiedMusicController.toggleDrivingLyricMode()
+                                    },
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    if (state.drivingLyricMode) "驾驶歌词：开" else "驾驶歌词：关",
+                                    if (!state.canShowDrivingLyrics) "请先播放本音源" else if (state.drivingLyricMode) "驾驶歌词：开" else "驾驶歌词：关",
                                     color = if (state.drivingLyricMode) accent else palette.textPrimary,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold
@@ -1865,7 +1863,8 @@ private fun MagneticMiniMusicCard(
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val parentW = with(density) { maxWidth.toPx() }
         val parentH = with(density) { maxHeight.toPx() }
-        val isLandscape = maxWidth >= maxHeight
+        val isLandscape = maxWidth >= maxHeight && maxWidth >= 520.dp
+        val shortScreen = maxHeight < 460.dp
         val cardWidthDp = if (isLandscape) (maxWidth * 0.31f).coerceIn(290.dp, 380.dp) else (maxWidth * 0.80f).coerceAtMost(360.dp)
         val cardW = with(density) { cardWidthDp.toPx() }
         var cardH by remember { mutableFloatStateOf(with(density) { 148.dp.toPx() }) }

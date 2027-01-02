@@ -163,6 +163,7 @@ data class QqQrLoginState(
 
 data class UnifiedPlayerState(
     val overlayMode: PlayerOverlayMode = PlayerOverlayMode.HIDDEN,
+    val externalSelected: Boolean = false,
     val activeSource: SourceType = SourceType.NETEASE,
     val rightTab: PlayerRightTab = PlayerRightTab.LYRICS,
     val drivingLyricMode: Boolean = false,
@@ -202,6 +203,10 @@ data class UnifiedPlayerState(
     val isCheckingConnectivity: Boolean = false,
     val audioChannel: MusicAudioChannel = MusicAudioChannel.MEDIA
 ) {
+    val controlsBuiltin: Boolean get() = currentTrack != null && !externalSelected
+    val canShowDrivingLyrics: Boolean get() = controlsBuiltin && currentTrack?.sourceType == activeSource
+    val effectiveSpeed: Float get() = if (currentTrack?.sourceType == SourceType.BILIBILI) playbackSpeed else 1f
+
     fun tabStateFor(src: SourceType): SourceTabState = sourceStates[src] ?: SourceTabState()
 }
 

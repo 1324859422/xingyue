@@ -490,6 +490,7 @@ object AutomationEngine {
         // 取消上次未触发的兜底检测
         extFallbackRunnable?.let { mainHandler.removeCallbacks(it) }
         extFallbackRunnable = null
+        if (com.xingyuel.cockpit.music.UnifiedMusicController.routeExternalKey(keyCode)) return
 
         when {
             builtinPlaying -> {
