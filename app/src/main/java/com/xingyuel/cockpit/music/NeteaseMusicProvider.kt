@@ -354,13 +354,41 @@ class NeteaseMusicProvider(context: Context) : MusicSourceProvider {
         runCatching {
             val req = JSONObject().apply {
                 put("id", playlistId)
-                put("n", 100)
+                put("n", 1000)
                 put("s", 8)
                 put("csrf_token", extractCsrf())
             }
             val (raw, _) = postWeapi("/weapi/v6/playlist/detail", req)
-            val songs = JSONObject(raw).optJSONObject("playlist")?.optJSONArray("tracks") ?: JSONArray()
-            parseSongArray(songs)
+            val playlistObj = JSONObject(raw).optJSONObject("playlist")
+            val initialArr = playlistObj?.optJSONArray("tracks") ?: JSONArray()
+            val result = parseSongArray(initialArr).toMutableList()
+            val seenIds = result.mapTo(HashSet()) { it.id }
+
+            // 网易云大歌单（如 300+ 首）tracks 可能只返回前 100 首，按 trackIds 自动分批补齐（最多 500 首）
+            val trackIdsArr = playlistObj?.optJSONArray("trackIds") ?: JSONArray()
+            val remainingIds = buildList {
+                for (i in 0 until trackIdsArr.length()) {
+                    val tid = trackIdsArr.optJSONObject(i)?.optLong("id", 0L) ?: 0L
+                    if (tid > 0L && seenIds.add(tid.toString())) {
+                        add(tid)
+                    }
+                    if (result.size + size >= 500) break
+                }
+            }
+            remainingIds.chunked(100).forEach { chunk ->
+                runCatching {
+                    val cArr = JSONArray()
+                    chunk.forEach { id -> cArr.put(JSONObject().put("id", id)) }
+                    val detailReq = JSONObject().apply {
+                        put("c", cArr.toString())
+                        put("csrf_token", extractCsrf())
+                    }
+                    val (dRaw, _) = postWeapi("/weapi/v3/song/detail", detailReq)
+                    val songsArr = JSONObject(dRaw).optJSONArray("songs") ?: JSONArray()
+                    result.addAll(parseSongArray(songsArr))
+                }
+            }
+            result
         }
     }
 

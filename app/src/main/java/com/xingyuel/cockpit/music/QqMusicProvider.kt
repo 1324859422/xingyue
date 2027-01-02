@@ -555,24 +555,34 @@ class QqMusicProvider(context: Context) : MusicSourceProvider {
         }
         val dissId = playlistId.removePrefix("diss_").toLongOrNull() ?: return@withContext Result.success(emptyList())
         runCatching {
-            val payload = JSONObject().apply {
-                put("comm", JSONObject().apply { put("ct", 24); put("cv", 0) })
-                put("req", JSONObject().apply {
-                    put("module", "music.srfDissInfo.aiDissInfo")
-                    put("method", "uniform_get_Dissinfo")
-                    put("param", JSONObject().apply {
-                        put("disstid", dissId)
-                        put("enc_host_uin", "")
-                        put("tag", 1)
-                        put("userinfo", 1)
-                        put("song_begin", 0)
-                        put("song_num", 60)
+            val allTracks = mutableListOf<TrackItem>()
+            val pageSize = 60
+            var begin = 0
+            while (begin < 300) {
+                val payload = JSONObject().apply {
+                    put("comm", JSONObject().apply { put("ct", 24); put("cv", 0) })
+                    put("req", JSONObject().apply {
+                        put("module", "music.srfDissInfo.aiDissInfo")
+                        put("method", "uniform_get_Dissinfo")
+                        put("param", JSONObject().apply {
+                            put("disstid", dissId)
+                            put("enc_host_uin", "")
+                            put("tag", 1)
+                            put("userinfo", 1)
+                            put("song_begin", begin)
+                            put("song_num", pageSize)
+                        })
                     })
-                })
+                }
+                val res = postMusicu(payload)
+                val songs = res.optJSONObject("req")?.optJSONObject("data")?.optJSONArray("songlist") ?: JSONArray()
+                val page = parseSongList(songs)
+                if (page.isEmpty()) break
+                allTracks.addAll(page)
+                if (page.size < pageSize) break
+                begin += pageSize
             }
-            val res = postMusicu(payload)
-            val songs = res.optJSONObject("req")?.optJSONObject("data")?.optJSONArray("songlist") ?: JSONArray()
-            parseSongList(songs)
+            allTracks
         }
     }
 

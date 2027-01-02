@@ -113,6 +113,7 @@ class AutoWakeService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        startQuietForeground()
         ensureAutomationAlive()
         return START_STICKY
     }
@@ -125,18 +126,38 @@ class AutoWakeService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     private fun startQuietForeground() {
-        runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching {
                 val ch = NotificationChannel(CHANNEL_ID, "Binz小助手车机保活与唤醒服务", NotificationManager.IMPORTANCE_MIN)
                 nm.createNotificationChannel(ch)
-                val notif = Notification.Builder(this, CHANNEL_ID)
-                    .setContentTitle("Binz小助手 · 后台保活与唤醒已开启")
-                    .setContentText("监听通电亮屏与车机联动状态")
-                    .setSmallIcon(android.R.drawable.ic_menu_compass)
-                    .build()
+            }
+        }
+        val notif = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, CHANNEL_ID)
+                .setContentTitle("Binz小助手 · 后台保活与唤醒已开启")
+                .setContentText("监听通电亮屏与车机联动状态")
+                .setSmallIcon(android.R.drawable.ic_menu_compass)
+                .build()
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+                .setContentTitle("Binz小助手 · 后台保活与唤醒已开启")
+                .setContentText("监听通电亮屏与车机联动状态")
+                .setSmallIcon(android.R.drawable.ic_menu_compass)
+                .build()
+        }
+        // Android 14+ / 17 要求显式传入与 Manifest 一致的 foregroundServiceType，避免 ForegroundServiceDidNotStartInTimeException
+        val promoted = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NOTIF_ID, notif, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+            } else {
                 startForeground(NOTIF_ID, notif)
             }
+            true
+        }.getOrDefault(false)
+        if (!promoted) {
+            runCatching { startForeground(NOTIF_ID, notif) }
         }
     }
 }

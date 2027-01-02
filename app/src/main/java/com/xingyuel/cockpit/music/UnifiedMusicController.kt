@@ -928,9 +928,22 @@ object UnifiedMusicController {
             _state.update { it.copy(lastError = "不支持的音源: ${track.sourceType.label}") }
             return
         }
+        val outgoingPos = (player?.currentPosition ?: _state.value.positionMs).coerceAtLeast(0L)
         _state.update { st ->
-            val srcPrev = st.sourceStates[track.sourceType] ?: SourceTabState()
-            val updatedMap = st.sourceStates + (
+            var updatedMap = st.sourceStates
+            // 关键修复：切歌/切音源前先将旧音源正在播放的曲目与实时进度保存进 sourceStates，避免切回来变成 00:00 重播
+            val prevCur = st.currentTrack
+            if (prevCur != null && prevCur.sourceType != SourceType.EXTERNAL && prevCur.uniqueKey != track.uniqueKey) {
+                val prevTab = updatedMap[prevCur.sourceType] ?: SourceTabState()
+                updatedMap = updatedMap + (
+                    prevCur.sourceType to prevTab.copy(
+                        lastTrack = prevCur,
+                        lastPositionMs = outgoingPos
+                    )
+                )
+            }
+            val srcPrev = updatedMap[track.sourceType] ?: SourceTabState()
+            updatedMap = updatedMap + (
                 track.sourceType to srcPrev.copy(
                     lastTrack = track,
                     lastPositionMs = if (startPositionMs > 0L) startPositionMs else 0L
@@ -947,6 +960,7 @@ object UnifiedMusicController {
                 activeLyricIndex = -1
             )
         }
+        persistLastPlaybackState(force = true)
 
         // 异步加载封面与动态主色调
         if (track.coverUrl.isNotBlank()) {

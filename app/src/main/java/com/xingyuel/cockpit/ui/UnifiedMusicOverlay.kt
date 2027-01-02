@@ -1770,8 +1770,11 @@ private fun TrackListPane(
         return
     }
     val listState = rememberLazyListState()
-    LaunchedEffect(currentKey, tracks.size) {
-        if (!currentKey.isNullOrBlank() && tracks.isNotEmpty()) {
+    val listIdentity = tracks.firstOrNull()?.uniqueKey.orEmpty() + ":" + tracks.size
+    var didInitialScroll by remember(listIdentity) { mutableStateOf(false) }
+    LaunchedEffect(listIdentity) {
+        if (!didInitialScroll && !currentKey.isNullOrBlank() && tracks.isNotEmpty()) {
+            didInitialScroll = true
             val targetIdx = tracks.indexOfFirst { it.uniqueKey == currentKey }
             if (targetIdx >= 0) {
                 runCatching { listState.scrollToItem((targetIdx - 2).coerceAtLeast(0)) }

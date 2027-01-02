@@ -88,7 +88,8 @@
 
         <service
             android:name=".boot.AutoWakeService"
-            android:exported="false" />
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
 
         <service
             android:name=".boot.CockpitKeepAliveService"
