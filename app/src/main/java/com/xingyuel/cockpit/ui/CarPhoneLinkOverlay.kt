@@ -91,13 +91,18 @@ fun CarPhoneLinkOverlay(
     }
 
     LaunchedEffect(Unit) {
-        // 先让弹窗首帧瞬时渲染出来，再异步拉取设备列表，消除首次打开「通道」卡顿
+        // 先让弹窗首帧瞬时渲染出来，再开启实时刷新（每 4 秒自动同步 Wi-Fi/蓝牙状态）
         kotlinx.coroutines.delay(220L)
-        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            CarPhoneLinkManager.refreshDevices(context)
-            if (st.enabled) {
+        if (st.enabled) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 runCatching { CarPhoneLinkManager.scanWifiPeers(context) }
             }
+        }
+        while (true) {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { CarPhoneLinkManager.refreshDevices(context) }
+            }
+            kotlinx.coroutines.delay(4000L)
         }
     }
 
@@ -502,6 +507,27 @@ fun CarPhoneLinkOverlay(
                                         fontWeight = FontWeight.Bold
                                     )
                                 }
+                                val xylPrefs = remember(context) { context.getSharedPreferences("xyl_prefs", Context.MODE_PRIVATE) }
+                                var autoWifiOn by remember { mutableStateOf(xylPrefs.getBoolean("auto_wifi_on", false)) }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(if (autoWifiOn) accent.copy(alpha = 0.18f) else bgCard)
+                                        .border(1.dp, if (autoWifiOn) accent else border, RoundedCornerShape(50))
+                                        .clickable {
+                                            autoWifiOn = !autoWifiOn
+                                            xylPrefs.edit().putBoolean("auto_wifi_on", autoWifiOn).apply()
+                                            CockpitBannerBus.show(if (autoWifiOn) "已开启：上车自动开启 Wi-Fi" else "已关闭上车自动开启 Wi-Fi")
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                                ) {
+                                    Text(
+                                        if (autoWifiOn) "自启WiFi:开" else "自启WiFi:关",
+                                        color = if (autoWifiOn) accent else textSecondary,
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(50))
@@ -651,6 +677,28 @@ fun CarPhoneLinkOverlay(
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold
                                 )
+                                val btAutoCfg by com.xingyuel.cockpit.automation.AutomationPrefs.config.collectAsState()
+                                val autoBtOn = btAutoCfg.autoEnableBluetooth
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(if (autoBtOn) accent.copy(alpha = 0.18f) else bgCard)
+                                        .border(1.dp, if (autoBtOn) accent else border, RoundedCornerShape(50))
+                                        .clickable {
+                                            val next = !autoBtOn
+                                            com.xingyuel.cockpit.automation.AutomationPrefs.update(context) { it.copy(autoEnableBluetooth = next) }
+                                            com.xingyuel.cockpit.automation.AutomationEngine.syncSubServices(context)
+                                            CockpitBannerBus.show(if (next) "已开启：上车自动打开蓝牙" else "已关闭上车自动打开蓝牙")
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                                ) {
+                                    Text(
+                                        if (autoBtOn) "自启蓝牙:开" else "自启蓝牙:关",
+                                        color = if (autoBtOn) accent else textSecondary,
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(8.dp))

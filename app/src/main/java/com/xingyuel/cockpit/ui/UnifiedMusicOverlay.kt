@@ -26,6 +26,7 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -213,8 +214,7 @@ private fun FullUnifiedPlayerModal(
             Column(modifier = Modifier.fillMaxSize()) {
                 val ctxOverlay = androidx.compose.ui.platform.LocalContext.current
                 val autoCfgMusic by com.xingyuel.cockpit.automation.AutomationPrefs.config.collectAsState()
-                val autoResumeOn = autoCfgMusic.autoPlayMusicEnabled &&
-                    autoCfgMusic.autoPlayMusicTarget == com.xingyuel.cockpit.automation.MusicAutoPlayTarget.BUILTIN
+                var showMusicSettings by remember { mutableStateOf(false) }
 
                 val sourcePillsRow: @Composable (Modifier) -> Unit = { mod ->
                     Row(
@@ -234,6 +234,7 @@ private fun FullUnifiedPlayerModal(
                                     .background(pillBg)
                                     .border(1.dp, pillBorder, RoundedCornerShape(999.dp))
                                     .clickable {
+                                        showMusicSettings = false
                                         UnifiedMusicController.selectSource(src)
                                     }
                                     .padding(horizontal = 13.dp),
@@ -269,45 +270,12 @@ private fun FullUnifiedPlayerModal(
                             )
                         }
                         HeaderPillButton(
-                            text = "通道:${state.audioChannel.label}",
-                            active = state.audioChannel != com.xingyuel.cockpit.music.MusicAudioChannel.MEDIA,
+                            text = if (showMusicSettings) "返回" else "⚙ 设置",
+                            active = showMusicSettings,
                             accent = accent,
                             palette = palette,
                             surfaceBg = surfaceBg,
-                            onClick = {
-                                FloatingCapsuleBus.show(
-                                    FloatingCapsuleMenu.AudioChannelMenu(
-                                        selectedId = state.audioChannel.id,
-                                        options = com.xingyuel.cockpit.music.MusicAudioChannel.entries.map { it.id to "${it.label}通道" },
-                                        onSelectId = { id ->
-                                            val ch = com.xingyuel.cockpit.music.MusicAudioChannel.fromId(id)
-                                            UnifiedMusicController.setAudioChannel(ch)
-                                            CockpitBannerBus.show("已切换内置音乐播放通道：${ch.label}")
-                                        }
-                                    )
-                                )
-                            }
-                        )
-                        HeaderPillButton(
-                            text = if (autoResumeOn) "上车续播: 开" else "上车续播: 关",
-                            active = autoResumeOn,
-                            accent = accent,
-                            palette = palette,
-                            surfaceBg = surfaceBg,
-                            onClick = {
-                                val next = !autoResumeOn
-                                com.xingyuel.cockpit.automation.AutomationPrefs.update(ctxOverlay) {
-                                    if (next) it.copy(
-                                        autoPlayMusicEnabled = true,
-                                        autoPlayMusicTarget = com.xingyuel.cockpit.automation.MusicAutoPlayTarget.BUILTIN
-                                    ) else it.copy(autoPlayMusicEnabled = false)
-                                }
-                                com.xingyuel.cockpit.automation.AutomationEngine.syncSubServices(ctxOverlay)
-                                CockpitBannerBus.show(
-                                    if (next) "已开启：下次启动/上车自动续播内置音乐"
-                                    else "已关闭上车自动续播"
-                                )
-                            }
+                            onClick = { showMusicSettings = !showMusicSettings }
                         )
                         HeaderPillButton(
                             text = if (state.drivingLyricMode) "退出驾驶词" else "驾驶歌词",
@@ -402,6 +370,8 @@ private fun FullUnifiedPlayerModal(
                             borderColor = borderColor,
                             state = state,
                             externalNowPlayingLyric = externalNowPlayingLyric,
+                            showSettings = showMusicSettings,
+                            onCloseSettings = { showMusicSettings = false },
                             onSelectExternalApp = onSelectExternalApp,
                             modifier = Modifier.weight(0.58f).fillMaxHeight()
                         )
@@ -435,6 +405,8 @@ private fun FullUnifiedPlayerModal(
                             borderColor = borderColor,
                             state = state,
                             externalNowPlayingLyric = externalNowPlayingLyric,
+                            showSettings = showMusicSettings,
+                            onCloseSettings = { showMusicSettings = false },
                             onSelectExternalApp = onSelectExternalApp,
                             modifier = Modifier.fillMaxWidth().weight(0.50f)
                         )
@@ -775,6 +747,8 @@ private fun PlayerContentColumn(
     borderColor: Color,
     state: UnifiedPlayerState,
     externalNowPlayingLyric: String,
+    showSettings: Boolean = false,
+    onCloseSettings: () -> Unit = {},
     onSelectExternalApp: (label: String, pkg: String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -894,6 +868,189 @@ private fun PlayerContentColumn(
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when {
+                showSettings -> {
+                    val setCtx = androidx.compose.ui.platform.LocalContext.current
+                    val autoCfgSet by com.xingyuel.cockpit.automation.AutomationPrefs.config.collectAsState()
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("播放器设置", color = palette.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
+                            HeaderPillButton(
+                                text = "完成",
+                                active = true,
+                                accent = accent,
+                                palette = palette,
+                                surfaceBg = surfaceBg,
+                                onClick = onCloseSettings
+                            )
+                        }
+                        // 1. 播放输出通道
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(palette.bgCard.copy(alpha = 0.65f))
+                                .border(1.dp, borderColor.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text("播放输出通道", color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                            Text("选择内置音乐声音走哪个车机音频通道", color = palette.textSecondary, fontSize = 11.sp)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                com.xingyuel.cockpit.music.MusicAudioChannel.entries.forEach { ch ->
+                                    val sel = state.audioChannel == ch
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(36.dp)
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(if (sel) accent else palette.bgPanel)
+                                            .border(1.dp, if (sel) accent else borderColor, RoundedCornerShape(999.dp))
+                                            .clickable {
+                                                UnifiedMusicController.setAudioChannel(ch)
+                                                CockpitBannerBus.show("已切换播放通道：${ch.label}")
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            ch.label,
+                                            color = if (sel) Color.White else palette.textPrimary,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        // 2. 上车自动续播音乐 + 目标选择
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(palette.bgCard.copy(alpha = 0.65f))
+                                .border(1.dp, borderColor.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        val next = !autoCfgSet.autoPlayMusicEnabled
+                                        com.xingyuel.cockpit.automation.AutomationPrefs.update(setCtx) {
+                                            it.copy(autoPlayMusicEnabled = next)
+                                        }
+                                        com.xingyuel.cockpit.automation.AutomationEngine.syncSubServices(setCtx)
+                                    },
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("上车自动续播音乐", color = palette.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                    Text("打开软件或上电时自动恢复上次播放", color = palette.textSecondary, fontSize = 11.sp)
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(if (autoCfgSet.autoPlayMusicEnabled) accent else palette.bgPanel)
+                                        .border(1.dp, if (autoCfgSet.autoPlayMusicEnabled) accent else borderColor, RoundedCornerShape(999.dp))
+                                        .padding(horizontal = 12.dp, vertical = 5.dp)
+                                ) {
+                                    Text(
+                                        if (autoCfgSet.autoPlayMusicEnabled) "开" else "关",
+                                        color = if (autoCfgSet.autoPlayMusicEnabled) Color.White else palette.textSecondary,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                            if (autoCfgSet.autoPlayMusicEnabled) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    com.xingyuel.cockpit.automation.MusicAutoPlayTarget.entries.forEach { target ->
+                                        val isSel = autoCfgSet.autoPlayMusicTarget == target
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .background(if (isSel) accent else palette.bgPanel)
+                                                .border(1.dp, if (isSel) accent else borderColor, RoundedCornerShape(999.dp))
+                                                .clickable {
+                                                    com.xingyuel.cockpit.automation.AutomationPrefs.update(setCtx) {
+                                                        it.copy(autoPlayMusicTarget = target)
+                                                    }
+                                                    com.xingyuel.cockpit.automation.AutomationEngine.syncSubServices(setCtx)
+                                                }
+                                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                target.label,
+                                                color = if (isSel) Color.White else palette.textPrimary,
+                                                fontSize = 11.sp,
+                                                fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        // 3. 驾驶歌词 & 音源自检
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(42.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(if (state.drivingLyricMode) accent.copy(alpha = 0.2f) else palette.bgCard.copy(alpha = 0.65f))
+                                    .border(1.dp, if (state.drivingLyricMode) accent else borderColor.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                                    .clickable { UnifiedMusicController.toggleDrivingLyricMode() },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    if (state.drivingLyricMode) "驾驶歌词：开" else "驾驶歌词：关",
+                                    color = if (state.drivingLyricMode) accent else palette.textPrimary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(42.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(palette.bgCard.copy(alpha = 0.65f))
+                                    .border(1.dp, borderColor.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                                    .clickable { UnifiedMusicController.testAllSourcesConnectivity() },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    if (state.isCheckingConnectivity) "音源自检中…" else "↻ 音源自检测速",
+                                    color = palette.textPrimary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
                 isExternal -> ExternalAppsInlinePane(
                     palette = palette,
                     accent = accent,
