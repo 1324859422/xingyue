@@ -715,34 +715,6 @@ class VehicleBridge(private val context: Context) {
         }.getOrNull()
     }
 
-    /** V14.7.2 反射调用 ICarFunction.setFunctionValue / setCustomizeFunctionValue 写入整数挡位（用于空调风量等） */
-    private fun tryEcarxFunctionWriteInt(propId: Int, areaId: Int, value: Int): Boolean {
-        val fn = getEcarxCarFunction() ?: return false
-        val methods = fn.javaClass.methods
-        if (areaId == 0) {
-            val m2 = methods.firstOrNull {
-                it.name == "setFunctionValue" && it.parameterTypes.size == 2 &&
-                    it.parameterTypes[0] == Int::class.javaPrimitiveType &&
-                    it.parameterTypes[1] == Int::class.javaPrimitiveType
-            }
-            if (m2 != null) {
-                val r = runCatching { m2.invoke(fn, propId, value) }.getOrNull()
-                if (r == true || (r == null && m2.returnType == Void.TYPE)) return true
-            }
-        }
-        for (mName in arrayOf("setFunctionValue", "setCustomizeFunctionValue")) {
-            val m3 = methods.firstOrNull {
-                it.name == mName && it.parameterTypes.size == 3 &&
-                    it.parameterTypes[0] == Int::class.javaPrimitiveType &&
-                    it.parameterTypes[1] == Int::class.javaPrimitiveType &&
-                    it.parameterTypes[2] == Int::class.javaPrimitiveType
-            } ?: continue
-            val r = runCatching { m3.invoke(fn, propId, areaId, value) }.getOrNull()
-            if (r == true) return true
-        }
-        return false
-    }
-
     /** V15.54 增强反射读取：同时尝试 1参/2参 getFunctionValue 与 getCustomizeFunctionValue，确保原车空调反向同步 */
     private fun tryEcarxFunctionReadInt(propId: Int, areaId: Int): Int? {
         val fn = getEcarxCarFunction() ?: return null
@@ -851,21 +823,7 @@ class VehicleBridge(private val context: Context) {
             return null
         }
 
-        val fanAreas = listOf(0, Int.MIN_VALUE, 0x10000000, 1, 5, 4)
-        val fanRaw = fanAreas.firstNotNullOfOrNull { a ->
-            val fromCar = if (car != null) {
-                runCatching { car.getIntProperty(CarProperties.HVAC_FUNC_FAN_SPEED, a) }.getOrNull()
-                    ?.takeIf { !CarProperties.isUnavailable(it) && it >= 0 }
-            } else null
-            fromCar ?: tryEcarxFunctionReadInt(CarProperties.HVAC_FUNC_FAN_SPEED, a)
-        }
-        val fanLv = when {
-            fanRaw == null -> null
-            fanRaw == 0x10020100 -> 0
-            fanRaw in 0x10020101..0x10020109 -> fanRaw - 0x10020100
-            fanRaw in 0..9 -> fanRaw
-            else -> null
-        }
+        val fanLv = car?.let { readFan(it)?.second }
 
         val circRaw = listOf(0, Int.MIN_VALUE, 1, 0x10000000).firstNotNullOfOrNull { a ->
             val fromCar = if (car != null) {
@@ -969,40 +927,75 @@ class VehicleBridge(private val context: Context) {
         return ok to if (ok) "已同步副驾至 ${String.format("%.1f°C", driverTempC)}" else "已同步至 ${String.format("%.1f°C", driverTempC)} · $tMsg"
     }
 
-    /** V14.7.2 精确控制风量挡位：同时尝试 ICarFunction.setFunctionValue / setCustomizeFunctionValue 与 setIntProperty，覆盖全区域与枚举/整数值 */
+    private val fanAreas = intArrayOf(Int.MIN_VALUE, 0, 0x10000000, 1, 5, 4)
+    @Volatile private var lastFanAttempt = "本次启动尚未调节"
+
+    // 原车 IHvac 只声明 1..9 与 AUTO。属性 ID 本身不是关闭指令。
+    private fun readFan(car: IGlyCar): Pair<Int, Int>? {
+        val id = CarProperties.HVAC_FUNC_FAN_SPEED
+        var fallback: Pair<Int, Int>? = null
+        for (area in fanAreas) {
+            val raw = runCatching { car.getIntProperty(id, area) }.getOrNull() ?: continue
+            if (raw in (id + 1)..(id + 9)) return area to (raw - id)
+            if (raw in 1..9 && fallback == null) fallback = area to raw
+        }
+        return fallback
+    }
+
+    @Synchronized
     fun setHvacFanLevel(level: Int): Pair<Boolean, String> {
+        val car = glyCar
+        if (car == null || !isConnected) return false to "车辆接口未连接"
+        if (level !in 1..9) return false to "风量支持 1–9 挡，关闭请用空调电源"
         ApiCallTracker.markCalled("ecarx_hvac_main")
-        val car = glyCar ?: return false to "未连接实车 ECARX（已模拟更新界面）"
-        val lv = level.coerceIn(0, 9)
-        val encoded = if (lv <= 0) CarProperties.HVAC_FUNC_FAN_SPEED else (CarProperties.HVAC_FUNC_FAN_SPEED + lv)
-        val vals = if (lv <= 0) intArrayOf(CarProperties.HVAC_FUNC_FAN_SPEED, 0) else intArrayOf(encoded, lv)
-        val areas = intArrayOf(0, Int.MIN_VALUE, 0x10000000, 1, 5, 4)
-        val label = if (lv <= 0) "关闭" else "${lv}挡"
-        // 1) 优先尝试原生 ICarFunction.setFunctionValue / setCustomizeFunctionValue
-        for (v in vals) {
-            for (a in areas) {
-                if (tryEcarxFunctionWriteInt(CarProperties.HVAC_FUNC_FAN_SPEED, a, v)) {
-                    val vTag = if (v == encoded && lv > 0) "enum" else "int"
-                    return true to "已调风量至 $label (fn·$vTag@0x${Integer.toHexString(a)})"
-                }
+        val id = CarProperties.HVAC_FUNC_FAN_SPEED
+        val current = readFan(car)
+        val area = current?.first ?: fanAreas.firstOrNull {
+            runCatching { car.supportStatus(id, it) }.getOrNull().equals("active", true)
+        } ?: Int.MIN_VALUE
+        val result = runCatching { car.setIntProperty(id, area, id + level) }
+        val ok = result.getOrDefault(false)
+        lastFanAttempt = "时间=${java.util.Date()} 目标=$level 原挡=${current?.second} 区域=0x${area.toUInt().toString(16)} 返回=${result.exceptionOrNull()?.javaClass?.simpleName ?: ok}"
+        return ok to if (ok) "已请求风量 ${level}挡，等待回读" else "风量请求失败，请采集接口报告"
+    }
+
+    private val fanSamples = ArrayDeque<String>()
+
+    fun interfaceSnapshot(): String = buildString {
+        val car = glyCar
+        appendLine("ECARX 连接=$isConnected · 只读检查，支持状态不代表可写")
+        appendLine("上次风量请求 $lastFanAttempt")
+        if (car == null || !isConnected) return@buildString
+        fun sample(label: String, id: Int, area: Int): String {
+            val status = runCatching { car.supportStatus(id, area) }.getOrNull() ?: "未知"
+            val raw = runCatching { car.getIntProperty(id, area) }.fold({
+                if (CarProperties.isUnavailable(it)) "不可用(255)" else "0x${it.toUInt().toString(16)}"
+            }, { it.javaClass.simpleName })
+            return "$label 0x${id.toString(16)} 区域=0x${area.toUInt().toString(16)} 支持=$status 原值=$raw"
+        }
+        val snapshot = buildString {
+            appendLine(java.util.Date().toString())
+            fanAreas.forEach { appendLine(sample("风量", CarProperties.HVAC_FUNC_FAN_SPEED, it)) }
+            appendLine(sample("AUTO", CarProperties.HVAC_FUNC_AUTO, Int.MIN_VALUE))
+            appendLine(sample("空调电源", CarProperties.HVAC_FUNC_POWER, Int.MIN_VALUE))
+        }
+        appendLine("风量采样 · 最新在前 · 本次运行最近五次")
+        synchronized(fanSamples) {
+            if (fanSamples.size >= 5) fanSamples.removeFirst()
+            fanSamples.addLast(snapshot)
+            fanSamples.reversed().forEach { appendLine(it) }
+        }
+        with(CarProperties) {
+            mapOf("制冷" to HVAC_FUNC_AC, "循环" to AIR_CIRCULATION, "前除雾" to HVAC_FUNC_DEFROST_FRONT,
+                "驾驶模式" to 0x22010100, "尾门状态" to TRUNK_STATE).forEach { (name,id) ->
+                appendLine(sample(name,id,if (id == TRUNK_STATE) AREA_TRUNK else Int.MIN_VALUE))
+            }
+            for (area in listOf(AREA_SEAT_DRIVER, AREA_SEAT_PASSENGER)) {
+                appendLine(sample("温度", HVAC_FUNC_TEMP, area))
+                appendLine(sample("座椅加热", SEAT_HEATING, area))
+                appendLine(sample("座椅通风", SEAT_VENTILATION, area))
             }
         }
-        // 2) 兜底尝试 car.setIntProperty（2 参 + 3 参）
-        for (v in vals) {
-            for (a in areas) {
-                val ok = if (a == 0) {
-                    runCatching { car.setIntProperty(CarProperties.HVAC_FUNC_FAN_SPEED, v) }.getOrDefault(false) ||
-                        runCatching { car.setIntProperty(CarProperties.HVAC_FUNC_FAN_SPEED, 0, v) }.getOrDefault(false)
-                } else {
-                    runCatching { car.setIntProperty(CarProperties.HVAC_FUNC_FAN_SPEED, a, v) }.getOrDefault(false)
-                }
-                if (ok) {
-                    val vTag = if (v == encoded && lv > 0) "enum" else "int"
-                    return true to "已调风量至 $label (prop·$vTag@0x${Integer.toHexString(a)})"
-                }
-            }
-        }
-        return false to "风量指令暂未响应 (0x10020100)"
     }
 
     /** V14.0 实车驾驶模式切换（智能省油 ECO = 0x22010101） */

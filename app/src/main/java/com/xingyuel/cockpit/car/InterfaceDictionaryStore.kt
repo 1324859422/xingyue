@@ -97,8 +97,11 @@ object InterfaceDictionaryStore {
         var added = 0
         entries.forEach { e ->
             val k = e.idHex.lowercase()
-            if (!map.containsKey(k)) added++
-            map[k] = e
+            val old = map[k]
+            if (old == null) added++
+            if (old == null || old.latestValue in setOf("全量探测", "未验证")) {
+                map[k] = defaultEntries.firstOrNull { it.idHex.equals(k, true) } ?: e
+            }
         }
         saveAll(context, map.values.toList())
         return added
@@ -106,7 +109,7 @@ object InterfaceDictionaryStore {
 
     private fun saveAll(context: Context, list: List<InterfaceDictEntry>) {
         val arr = JSONArray()
-        list.take(260).forEach { e ->
+        list.forEach { e ->
             arr.put(
                 JSONObject().apply {
                     put("idHex", e.idHex)
@@ -128,8 +131,10 @@ object InterfaceDictionaryStore {
     /** 根据抓取到的英文常量名自动生成通俗中文解释 */
     fun inferZhMeaning(constName: String): Pair<String, String> {
         val u = constName.uppercase(Locale.US)
+        val tokens = u.split('_')
         val cat = when {
-            u.contains("HVAC") || u.contains("TEMP") || u.contains("FAN") || u.contains("AC") || u.contains("BLOW") || u.contains("DEFROST") || u.contains("CIRC") || u.contains("SEAT") -> "空调舒适"
+            u.startsWith("DM_FUNC_") -> "驾驶模式"
+            u.contains("HVAC") || u.contains("TEMP") || u.contains("FAN") || "AC" in tokens || u.contains("BLOW") || u.contains("DEFROST") || u.contains("CIRC") || u.contains("SEAT") -> "空调舒适"
             u.contains("TIRE") || u.contains("TPMS") || u.contains("PRESSURE") -> "胎压底盘"
             u.contains("DOOR") || u.contains("TRUNK") || u.contains("HOOD") || u.contains("WIPER") || u.contains("LIGHT") || u.contains("WINDOW") -> "车身控制"
             u.contains("SPEED") || u.contains("RPM") || u.contains("GEAR") || u.contains("BRAKE") || u.contains("ACCEL") || u.contains("STEER") -> "动力行驶"
@@ -137,9 +142,12 @@ object InterfaceDictionaryStore {
             else -> "实车探测"
         }
         val parts = mutableListOf<String>()
+        if (u == "DM_FUNC_DRIVE_MODE_SELECT") parts.add("驾驶模式选择")
+        if (u == "DM_FUNC_ECO_BUTTON") parts.add("经济模式按键")
+        if (u.contains("HARD_KEY")) parts.add("实体按键")
         if (u.contains("POWER")) parts.add("总开关")
         if (u.contains("AUTO")) parts.add("自动模式")
-        if (u.contains("SYNC") || u.contains("DUAL")) parts.add("双区同步")
+        if (u.startsWith("HVAC_") && (u.contains("SYNC") || u.contains("DUAL"))) parts.add("双区同步")
         if (u.contains("TEMP")) parts.add("温度控制/读取")
         if (u.contains("FAN") || u.contains("BLOWER")) parts.add("空调风量")
         if (u.contains("BLOW") && u.contains("MODE")) parts.add("吹风模式")
@@ -147,8 +155,8 @@ object InterfaceDictionaryStore {
         if (u.contains("DEFROST") && u.contains("FRONT")) parts.add("前风挡除雾")
         else if (u.contains("DEFROST") && u.contains("REAR")) parts.add("后风挡除雾")
         else if (u.contains("DEFROST")) parts.add("除雾加热")
-        if (u.contains("AC") && !u.contains("ACCEL")) parts.add("A/C 制冷")
-        if (u.contains("ION") || u.contains("PM25") || u.contains("AQI") || u.contains("PURIF")) parts.add("空气净化/PM2.5")
+        if ("AC" in tokens && !u.contains("ACCEL")) parts.add("A/C 制冷")
+        if ("ION" in tokens || u.contains("PM25") || u.contains("AQI") || u.contains("PURIF")) parts.add("空气净化/PM2.5")
         if (u.contains("SEAT") && u.contains("HEAT")) parts.add("座椅加热")
         if (u.contains("SEAT") && u.contains("VENT")) parts.add("座椅通风")
         if (u.contains("TIRE") || u.contains("TPMS")) parts.add("胎压监测")
@@ -156,7 +164,7 @@ object InterfaceDictionaryStore {
         if (u.contains("TRUNK") || u.contains("TAILGATE")) parts.add("电动后备箱")
         if (u.contains("HOOD") || u.contains("BONNET")) parts.add("引擎盖状态")
         if (u.contains("GEAR")) parts.add("挡位信号")
-        if (u.contains("SPEED")) parts.add("车速信号")
+        if (u.contains("SPEED") && cat == "动力行驶") parts.add("车速信号")
         if (u.contains("RPM")) parts.add("发动机转速")
         if (u.contains("STEER")) parts.add("方向盘转角")
         if (u.contains("VIN")) parts.add("车辆车架号(VIN)")

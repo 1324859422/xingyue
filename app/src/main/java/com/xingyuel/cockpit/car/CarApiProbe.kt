@@ -10,7 +10,8 @@ data class UnifiedProbeReport(
     val gearDoorTab: String,
     val tpmsSensorTab: String,
     val adbTab: String,
-    val savedPath: String
+    val savedPath: String,
+    val diagnostics: String = "正在读取风量及支持状态…"
 )
 
 /**
@@ -273,7 +274,7 @@ object CarApiProbe {
                 }
             }.onFailure {
                 sb.appendLine("• $clsName: 当前设备未内置此系统类（请在星越L实车上点探测）")
-            }
+            }.onFailure { sb.appendLine("• $clsName 未能读取 ${it.javaClass.simpleName}") }
         }
         val added = InterfaceDictionaryStore.upsertDiscovered(context, discovered)
         sb.appendLine("已自动保存 ${discovered.size} 条接口解释到「接口中心 -> 已抓取数据字典」（本次新增 $added 条）")
@@ -281,10 +282,10 @@ object CarApiProbe {
     }
 
 
-    /** V13.8.3 一键全量扫描星越L 空调/驾驶模式/遮阳帘/座椅/保养接口（过滤小枚举，优先保留 0x10xxxxxx+ 真实属性 ID） */
+    /** V13.8.3 一键全量扫描星越L 空调/驾驶模式/遮阳帘/座椅/保养接口（过滤小枚举，优先保留 0x10xxxxxx+ 候选常量 ID） */
     fun probeFullVehicleInterfaces(context: Context): String {
         val sb = StringBuilder()
-        sb.appendLine("【星越L 全量车控接口扫描（属性 ID >= 0x100000）】")
+        sb.appendLine("【星越L 已知车控类扫描（属性 ID >= 0x100000）】")
         val targetClasses = listOf(
             "com.ecarx.xui.adaptapi.car.hvac.IHvac",
             "com.ecarx.xui.adaptapi.car.vehicle.IVehicle",
@@ -296,11 +297,6 @@ object CarApiProbe {
             "com.ecarx.xui.adaptapi.car.vehicle.IMaintenance",
             "com.ecarx.xui.adaptapi.car.vehicle.IWarning"
         )
-        val kw = listOf(
-            "HVAC", "POWER", "AUTO", "SYNC", "DUAL", "TEMP", "FAN", "AC", "DEFROST", "CIRC",
-            "ECO", "DRIVE_MODE", "DRIVING", "SUNSHADE", "SUNROOF", "SHADE", "CURTAIN",
-            "SEAT", "HEAT", "VENT", "WELCOME", "MEMORY", "MAINT", "SERVICE", "OIL", "WIPER", "DOOR", "TRUNK", "TIRE", "TPMS"
-        )
         val discovered = mutableListOf<InterfaceDictEntry>()
         val nowStr = java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.CHINA).format(java.util.Date())
         targetClasses.forEach { clsName ->
@@ -311,36 +307,39 @@ object CarApiProbe {
                     .mapNotNull { f ->
                         val v = runCatching { f.getInt(null) }.getOrNull() ?: return@mapNotNull null
                         if (v < 0x100000) return@mapNotNull null // 过滤 0x1~0x4 等小枚举常量
-                        if (!kw.any { k -> f.name.contains(k, ignoreCase = true) }) return@mapNotNull null
                         f.name to v
                     }
                     .sortedBy { it.first }
                 if (fields.isNotEmpty()) {
-                    sb.appendLine("• $clsName（真实属性 ${fields.size} 项）")
-                    fields.take(400).forEach { (name, v) ->
+                    sb.appendLine("• $clsName（候选常量 ${fields.size} 项）")
+                    fields.forEach { (name, v) ->
                         val hex = "0x" + Integer.toHexString(v).uppercase()
-                        sb.appendLine("  $name = $hex")
+                        if (!name.contains("_FUNC_")) {
+                            sb.appendLine("  $name = $hex · 枚举或其他常量")
+                            return@forEach
+                        }
                         val (zh, cat) = InterfaceDictionaryStore.inferZhMeaning(name)
+                        sb.appendLine("  $name = $hex · $cat · $zh（名称推测）")
                         discovered.add(
                             InterfaceDictEntry(
                                 idHex = hex,
                                 constName = name,
                                 zhMeaning = zh,
                                 category = cat,
-                                latestValue = "全量探测",
+                                latestValue = "未验证",
                                 updatedAt = nowStr
                             )
                         )
                     }
                 }
-            }
+            }.onFailure { sb.appendLine("• $clsName 未能读取 ${it.javaClass.simpleName}") }
         }
         val added = InterfaceDictionaryStore.upsertDiscovered(context, discovered)
-        sb.appendLine("已自动入库 ${discovered.size} 条真实属性 ID（本次新增 $added 条）")
+        sb.appendLine("已自动入库 ${discovered.size} 条候选常量 ID（本次新增 $added 条）")
 
         // V15.5.0 全量深度探测：反射枚举车机全部在线 ECARX 系统服务方法 + 隐藏接口类（含胎压/音频/360/诊断/副驾屏）
         sb.appendLine()
-        sb.appendLine("【V15.5.0 全量车机在线服务深度探测】")
+        sb.appendLine("【V15.5.0 已知服务 · Binder 响应仅代表可达】")
         val deepBinders = listOf(
             "ecarxcar_service" to "ecarx.car.IECarXCar",
             "dtcnl" to "ecarx.dtcnl.IDtcnlService",
@@ -357,18 +356,18 @@ object CarApiProbe {
             val online = runCatching {
                 val sm = Class.forName("android.os.ServiceManager")
                 val b = sm.getMethod("getService", String::class.java).invoke(null, svcName)
-                b != null
-            }.getOrDefault(false)
+                (b as? IBinder)?.pingBinder()
+            }.getOrNull() ?: "不可见或无权限"
             val cls = runCatching { Class.forName(ifaceName) }.getOrNull()
             if (cls != null) {
                 val methods = cls.declaredMethods.map { m ->
                     val ps = m.parameterTypes.joinToString(",") { it.simpleName }
                     "${m.name}($ps) -> ${m.returnType.simpleName}"
                 }.sorted()
-                sb.appendLine("• $svcName [$ifaceName] 在线=$online（${methods.size} 个方法）")
-                methods.take(45).forEach { sb.appendLine("  $it") }
+                sb.appendLine("• $svcName [$ifaceName] Binder响应=$online（${methods.size} 个方法）")
+                methods.forEach { sb.appendLine("  $it") }
             } else {
-                sb.appendLine("• $svcName [$ifaceName] 在线=$online（客户端接口类未直接暴露）")
+                sb.appendLine("• $svcName [$ifaceName] Binder响应=$online（客户端接口类未直接暴露）")
             }
         }
 
@@ -377,6 +376,7 @@ object CarApiProbe {
         val hiddenClasses = listOf(
             "com.ecarx.xui.adaptapi.car.Car",
             "com.ecarx.xui.adaptapi.car.ICar",
+            "com.ecarx.xui.adaptapi.car.base.ICarFunction",
             "com.ecarx.xui.adaptapi.car.vehicle.ISafety",
             "com.ecarx.xui.adaptapi.car.vehicle.IAmbienceLight",
             "com.ecarx.xui.adaptapi.car.vehicle.IHev",
@@ -406,9 +406,9 @@ object CarApiProbe {
                         "${f.name}=0x${Integer.toHexString(v).uppercase()}"
                     }.sorted()
                 sb.appendLine("• $clsName: 方法=${ms.size}, 属性常量=${fs.size}")
-                if (ms.isNotEmpty()) sb.appendLine("  方法: " + ms.take(25).joinToString(" | "))
-                if (fs.isNotEmpty() && (clsName.contains("Tpms") || clsName.contains("Diagnostic") || clsName.contains("Safety") || clsName.contains("Audio"))) {
-                    sb.appendLine("  常量: " + fs.take(30).joinToString(" | "))
+                if (ms.isNotEmpty()) sb.appendLine("  方法: " + ms.joinToString(" | "))
+                if (fs.isNotEmpty()) {
+                    sb.appendLine("  常量: " + fs.joinToString(" | "))
                 }
             }
         }

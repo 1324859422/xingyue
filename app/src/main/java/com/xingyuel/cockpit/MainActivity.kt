@@ -880,6 +880,7 @@ private fun CockpitApp(
     var unifiedProbeTab by remember { mutableStateOf(0) }
 
     fun launchUnifiedProbe(initialTab: Int = 0) {
+        if (unifiedProbeLoading) return
         unifiedProbeTab = initialTab
         unifiedProbeLoading = true
         unifiedProbeReport = UnifiedProbeReport(
@@ -890,42 +891,52 @@ private fun CockpitApp(
             savedPath = ""
         )
         scope.launch {
-            val (cTab, gTab, tTab) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                Triple(
-                    CarApiProbe.probeClusterSection(),
-                    CarApiProbe.probeGearDoorSection(onBridge),
-                    CarApiProbe.probeTpmsSensorSection()
-                )
-            }
-            val aTab = if (adbClient.isConnected) {
-                val svcs = adbClient.execShell("service list | grep -iE 'dim|navi|cluster|display|car' | head -n 45")
-                val disps = adbClient.execShell("dumpsys display | grep -E 'mDisplayId=|DisplayDeviceInfo' | head -n 20")
-                buildString {
-                    appendLine("【ADB 服务列表】")
-                    appendLine(svcs.output.trim().ifBlank { if (svcs.ok) "(无匹配)" else "(执行失败)" })
-                    appendLine()
-                    appendLine("【ADB 屏幕信息】")
-                    appendLine(disps.output.trim().ifBlank { if (disps.ok) "(无输出)" else "(执行失败)" })
-                }.trim()
-            } else {
-                "【ADB 未连接】连上本机 ADB 后点此可同步拉取系统服务与屏幕详情。"
-            }
-            val fullVehTab = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                CarApiProbe.probeFullVehicleInterfaces(context)
-            }
-            val fullText = buildString {
-                appendLine("=== 1. 飞屏接口 ===\n$cTab\n")
-                appendLine("=== 2. 挡位与门控 ===\n$gTab\n")
-                appendLine("=== 3. 胎压与传感器 ===\n$tTab\n")
-                appendLine("=== 4. ADB 原始 ===\n$aTab\n")
-                appendLine("=== 5. 空调/驾驶模式/遮阳帘/座椅/保养 全量真实属性 ===\n$fullVehTab\n")
-            }
-            val saved = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                CarApiProbe.saveFullReport(context, fullText)
-            }
-            unifiedProbeLoading = false
-            if (unifiedProbeReport != null) {
-                unifiedProbeReport = UnifiedProbeReport(cTab, gTab, tTab, aTab, saved)
+            try {
+                val diag = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { onBridge.interfaceSnapshot() }
+                val (cTab, gTab, tTab) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    Triple(
+                        CarApiProbe.probeClusterSection(),
+                        CarApiProbe.probeGearDoorSection(onBridge),
+                        CarApiProbe.probeTpmsSensorSection()
+                    )
+                }
+                val aTab = if (adbClient.isConnected) {
+                    val svcs = adbClient.execShell("service list")
+                    val disps = adbClient.execShell("dumpsys display | grep -E 'mDisplayId=|DisplayDeviceInfo' | head -n 20")
+                    buildString {
+                        appendLine("【ADB 服务列表】命令成功=${svcs.ok}（列出不代表已授权）")
+                        appendLine(svcs.output.trim().ifBlank { if (svcs.ok) "(无匹配)" else "(执行失败)" })
+                        appendLine()
+                        appendLine("【ADB 屏幕信息】")
+                        appendLine(disps.output.trim().ifBlank { if (disps.ok) "(无输出)" else "(执行失败)" })
+                    }.trim()
+                } else {
+                    "【ADB 未连接】连上本机 ADB 后点此可同步拉取系统服务与屏幕详情。"
+                }
+                val fullVehTab = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    CarApiProbe.probeFullVehicleInterfaces(context)
+                }
+                val fullText = buildString {
+                    appendLine(diag)
+                    appendLine("=== 1. 飞屏接口 ===\n$cTab\n")
+                    appendLine("=== 2. 挡位与门控 ===\n$gTab\n")
+                    appendLine("=== 3. 胎压与传感器 ===\n$tTab\n")
+                    appendLine("=== 4. ADB 原始 ===\n$aTab\n")
+                    appendLine("=== 5. 空调/驾驶模式/遮阳帘/座椅/保养 候选常量与方法（未验证写入） ===\n$fullVehTab\n")
+                }
+                val saved = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    CarApiProbe.saveFullReport(context, fullText)
+                }
+                if (unifiedProbeReport != null) {
+                    unifiedProbeReport = UnifiedProbeReport(cTab, gTab, tTab, aTab, saved, diag)
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val error = "探测未完成 · ${e.javaClass.simpleName}，请刷新"
+                if (unifiedProbeReport != null) unifiedProbeReport = UnifiedProbeReport(error,error,error,error,"",error)
+            } finally {
+                unifiedProbeLoading = false
             }
         }
     }
@@ -1092,9 +1103,8 @@ private fun CockpitApp(
             onBridge.setHvacTemp(4, next)
         }
         KnobModeController.onAdjustFan = { delta ->
-            val curFan = (onBridge.readHvacLiveState().fanLevel ?: 1)
-            val next = (curFan + delta).coerceIn(0, 7)
-            onBridge.setHvacFanLevel(next)
+            val curFan = onBridge.readHvacLiveState().fanLevel
+            if (curFan != null) onBridge.setHvacFanLevel((curFan + delta).coerceIn(1, 9))
         }
         KnobModeController.onOpenDriveMode = {
             CockpitBannerBus.show("旋钮模式：已切换至驾驶模式调节")
@@ -1473,19 +1483,15 @@ private fun CockpitApp(
             String.format(Locale.US, "%.1f°C", next)
         }
         FloatingBallActions.getHvacFanText = {
-            val lv = if (onBridge.isConnected) onBridge.readHvacLiveState().fanLevel ?: 3 else 3
-            "风量 ${lv}挡"
+            onBridge.readHvacLiveState().fanLevel?.let { "风量 ${it}挡" } ?: "风量未知"
         }
         FloatingBallActions.onHvacFanStep = { delta ->
-            val cur = if (onBridge.isConnected) onBridge.readHvacLiveState().fanLevel ?: 3 else 3
-            val next = (cur + delta).coerceIn(0, 7)
-            if (onBridge.isConnected) {
-                val (_, msg) = onBridge.setHvacFanLevel(next)
-                if (msg.isNotBlank()) onToast(msg)
-            } else {
-                onToast("未连接实车车辆接口")
+            val cur = onBridge.readHvacLiveState().fanLevel
+            if (cur == null) "风量未知" else {
+                val (_, msg) = onBridge.setHvacFanLevel((cur + delta).coerceIn(1, 9))
+                onToast(msg)
+                msg
             }
-            "风量 ${next}挡"
         }
         FloatingBallActions.isDefrostOn = {
             if (onBridge.isConnected) onBridge.readHvacLiveState().frontDefrostOn == true else false
@@ -1624,9 +1630,9 @@ private fun CockpitApp(
                     }
                 }
                 "hvac_fan" -> {
-                    val fan = value.toIntOrNull()?.coerceIn(0, 8)
+                    val fan = value.toIntOrNull()
                     if (fan != null && onBridge.isConnected) {
-                        val (_, msg) = onBridge.setHvacExact(CarProperties.HVAC_FUNC_FAN_SPEED, fan)
+                        val (_, msg) = onBridge.setHvacFanLevel(fan)
                         CockpitBannerBus.show("远控风量：${if (msg.isNotBlank()) msg else "${fan}挡"}")
                     }
                 }
@@ -4112,7 +4118,7 @@ private fun CockpitApp(
                                     onToast(if (simDriving) "已开启试驾模拟" else "已关闭试驾模拟")
                                 },
                                 onCheckUpdate = { triggerCheckUpdate() },
-                                onOpenUnifiedProbe = { launchUnifiedProbe(0) },
+                                onOpenUnifiedProbe = { launchUnifiedProbe(4) },
                                 interfaceCenterContent = {
                                     val embedActive = mapOf(
                                         "ecarx" to snapshot.ecarxAvailable,
@@ -6632,25 +6638,56 @@ private fun ControlScreen(
         var driverTemp by remember { mutableStateOf(23.0f) }
         var passTemp by remember { mutableStateOf(23.0f) }
         var fanLevel by remember { mutableStateOf(0) }
+        var pendingFan by remember { mutableStateOf<Int?>(null) }
+        var fanRevision by remember { mutableStateOf(0) }
         var hvacHint by remember { mutableStateOf("正在同步实车空调状态...") }
 
         var lastLocalHvacOpMs by remember { mutableStateOf(0L) }
+        LaunchedEffect(fanRevision, snapshot.ecarxAvailable) {
+            val target = pendingFan ?: return@LaunchedEffect
+            if (!snapshot.ecarxAvailable) {
+                pendingFan = null
+                return@LaunchedEffect
+            }
+            kotlinx.coroutines.delay(180)
+            val (accepted, message) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                onBridge.setHvacFanLevel(target)
+            }
+            if (accepted) kotlinx.coroutines.delay(850)
+            val actual = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                onBridge.readHvacLiveState()
+            }
+            pendingFan = null
+            fanLevel = actual.fanLevel ?: 0
+            actual.powerOn?.let { hvacPowerOn = it }
+            actual.autoOn?.let { hvacAutoOn = it }
+            hvacHint = when {
+                !accepted -> message
+                actual.fanLevel == null -> "已发送，无法回读风量"
+                actual.fanLevel != target -> "请求 ${target}挡 · 回读 ${fanLevel}挡"
+                else -> "风量回读 ${fanLevel}挡"
+            }
+            CockpitBannerBus.show(hvacHint)
+        }
         // V14.6.0 停留车控界面期间每 2 秒自动检测实车空调状态并同步按钮/温度/风量（刚操作完 2.2s 内不回弹覆盖，保证跟手）
         LaunchedEffect(snapshot.ecarxAvailable) {
             if (!snapshot.ecarxAvailable) {
+                fanLevel = 0
                 hvacHint = "未连接实车 · 车内 ${snapshot.indoorTempC?.let { String.format("%.1f°C", it) } ?: "--"}"
                 return@LaunchedEffect
             }
             while (true) {
-                if (System.currentTimeMillis() - lastLocalHvacOpMs > 1500L) {
+                if (pendingFan == null && System.currentTimeMillis() - lastLocalHvacOpMs > 1500L) {
+                    val revision = fanRevision
                     val st = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                         onBridge.readHvacLiveState()
                     }
+                    if (revision != fanRevision) continue
                     st.powerOn?.let { hvacPowerOn = it }
                     st.acOn?.let { hvacAcOn = it }
                     st.autoOn?.let { hvacAutoOn = it }
                     st.frontDefrostOn?.let { hvacFrontDefrost = it }
-                    st.fanLevel?.let { fanLevel = it }
+                    fanLevel = st.fanLevel ?: 0
                     st.driverTempC?.let { driverTemp = it }
                     st.passTempC?.let { passTemp = it }
                     var nextSnap = snapshot
@@ -6722,10 +6759,7 @@ private fun ControlScreen(
                 fun stepDriver(delta: Float) {
                     lastLocalHvacOpMs = System.currentTimeMillis()
                     hvacPowerOn = true
-                    if (fanLevel <= 0) {
-                        fanLevel = 1
-                        onBridge.setHvacFanLevel(1)
-                    }
+
                     driverTemp = (driverTemp + delta).coerceIn(16f, 32f)
                     if (hvacSyncOn) passTemp = driverTemp
                     drvPulseTick++
@@ -6891,16 +6925,16 @@ private fun ControlScreen(
                 }
             }
             val fanZoneBox: @Composable (Modifier) -> Unit = { mod ->
-                // V14.7.3 升级风量调节 UI：大号 − / + 圆钮 + 阶梯式风量柱 + 清晰挡位显示（手调自动退出 AUTO）
+                val shownFan = pendingFan ?: fanLevel
                 fun applyFan(nextLv: Int) {
-                    val lv = nextLv.coerceIn(0, 7)
+                    if (!snapshot.ecarxAvailable) {
+                        CockpitBannerBus.show("未连接实车")
+                        return
+                    }
                     lastLocalHvacOpMs = System.currentTimeMillis()
-                    hvacAutoOn = false
-                    fanLevel = lv
-                    hvacPowerOn = lv > 0
-                    onBridge.setHvacFanLevel(lv)
-                    hvacHint = if (lv <= 0) "风量已关闭" else "风量已调至 ${lv}挡"
-                    CockpitBannerBus.show(hvacHint)
+                    pendingFan = nextLv.coerceIn(1, 9)
+                    fanRevision++
+                    hvacHint = "请求风量 ${pendingFan}挡"
                 }
                 Row(
                     modifier = mod
@@ -6913,7 +6947,7 @@ private fun ControlScreen(
                 ) {
                     Box(
                         modifier = Modifier.size(32.dp).clip(CircleShape).background(ui.accentSoft).bubbleClickable {
-                            applyFan(if (!hvacPowerOn) 0 else (fanLevel - 1).coerceAtLeast(1))
+                            if (shownFan > 1) applyFan(shownFan - 1)
                         },
                         contentAlignment = Alignment.Center
                     ) { Text("−", color = ui.accent, fontSize = 18.sp, fontWeight = FontWeight.Bold) }
@@ -6930,7 +6964,8 @@ private fun ControlScreen(
                             Text("空调风量", color = ui.textSecondary, fontSize = 9.5.sp)
                             Text(
                                 text = when {
-                                    !hvacPowerOn || fanLevel <= 0 -> "已关闭"
+                                    pendingFan != null -> "请求 ${shownFan}挡"
+                                    fanLevel <= 0 -> if (hvacAutoOn) "AUTO" else "未读到挡位"
                                     hvacAutoOn -> "AUTO · ${fanLevel}挡"
                                     else -> "${fanLevel} 挡"
                                 },
@@ -6948,14 +6983,14 @@ private fun ControlScreen(
                                         change.consume()
                                         val wPx = size.width.coerceAtLeast(1)
                                         val lv = ((change.position.x / wPx) * 9f).toInt().coerceIn(0, 8) + 1
-                                        if (lv != fanLevel || !hvacPowerOn) applyFan(lv)
+                                        if (lv != (pendingFan ?: fanLevel)) applyFan(lv)
                                     }
                                 },
                             horizontalArrangement = Arrangement.spacedBy(3.dp),
                             verticalAlignment = Alignment.Bottom
                         ) {
                             (1..9).forEach { lv ->
-                                val active = hvacPowerOn && lv <= fanLevel
+                                val active = lv <= shownFan
                                 val barH = (6 + lv * 1.7f).dp
                                 Box(
                                     modifier = Modifier
@@ -6971,7 +7006,7 @@ private fun ControlScreen(
                     }
                     Box(
                         modifier = Modifier.size(32.dp).clip(CircleShape).background(ui.accentSoft).bubbleClickable {
-                            applyFan(if (!hvacPowerOn) 1 else (fanLevel + 1).coerceAtMost(9))
+                            if (shownFan < 9) applyFan(shownFan + 1)
                         },
                         contentAlignment = Alignment.Center
                     ) { Text("+", color = ui.accent, fontSize = 18.sp, fontWeight = FontWeight.Bold) }
@@ -6986,10 +7021,7 @@ private fun ControlScreen(
                 fun stepPass(delta: Float) {
                     hvacSyncOn = false
                     hvacPowerOn = true
-                    if (fanLevel <= 0) {
-                        fanLevel = 1
-                        onBridge.setHvacFanLevel(1)
-                    }
+
                     lastLocalHvacOpMs = System.currentTimeMillis()
                     passTemp = (passTemp + delta).coerceIn(16f, 32f)
                     passPulseTick++
@@ -9030,7 +9062,7 @@ private fun ToolsScreen(
                         var showCrashLogModal by remember { mutableStateOf(false) }
                         var crashLogText by remember { mutableStateOf<String?>(null) }
                         SmallToggle(if (simDriving) "停止试驾模拟" else "开启试驾模拟", simDriving, ui, Modifier.weight(1f), onToggleSimDriving)
-                        SmallToggle("接口通道 / 数据字典", false, ui, Modifier.weight(1f), onOpenUnifiedProbe)
+                        SmallToggle("接口诊断 / 风量", false, ui, Modifier.weight(1f), onOpenUnifiedProbe)
                         SmallToggle("闪退日志", false, ui, Modifier.weight(0.75f)) {
                             crashLogText = com.xingyuel.cockpit.storage.CrashLogStore.readLatestCrash(context)
                             showCrashLogModal = true
@@ -11360,12 +11392,12 @@ private fun UnifiedProbeReportOverlay(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("实车一键反射探测与校准", color = ui.textPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                Text("实车接口只读诊断", color = ui.textPrimary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                 if (rep.savedPath.isNotBlank()) {
                     Text("已存 probe_report.txt", color = ui.accent, fontSize = 10.sp)
                 }
             }
-            val tabTitles = listOf("飞屏接口", "挡位车门", "胎压传感", "ADB 原始")
+            val tabTitles = listOf("飞屏接口", "挡位车门", "胎压传感", "ADB", "风量诊断")
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -11399,12 +11431,13 @@ private fun UnifiedProbeReportOverlay(
                 0 -> rep.clusterTab
                 1 -> rep.gearDoorTab
                 2 -> rep.tpmsSensorTab
+                4 -> rep.diagnostics
                 else -> rep.adbTab
             }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 180.dp, max = 300.dp)
+                    .weight(1f, fill = false).heightIn(max = 300.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .background(ui.bgCard)
                     .border(1.dp, ui.border, RoundedCornerShape(12.dp))
@@ -11418,7 +11451,12 @@ private fun UnifiedProbeReportOverlay(
                 horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                TextButton(onClick = onRefresh) {
+                val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+                TextButton(enabled = !unifiedProbeLoading, onClick = {
+                    clipboard.setText(androidx.compose.ui.text.AnnotatedString(bodyText))
+                    CockpitBannerBus.show("已复制当前页")
+                }) { Text("复制本页", color = ui.accent) }
+                TextButton(enabled = !unifiedProbeLoading, onClick = onRefresh) {
                     Text(if (unifiedProbeLoading) "探测中..." else "刷新实时值", color = ui.accent, fontWeight = FontWeight.Bold)
                 }
                 Spacer(modifier = Modifier.width(6.dp))
