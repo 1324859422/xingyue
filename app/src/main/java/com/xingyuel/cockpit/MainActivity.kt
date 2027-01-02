@@ -2946,6 +2946,7 @@ private fun CockpitApp(
                                     }
                                     scope.launch(kotlinx.coroutines.Dispatchers.IO) {
                                         runCatching { com.xingyuel.cockpit.automation.AdvancedVhalBridge.setDayNightMode(context, false) }
+                                        runCatching { LocalAdbClient(context).setSystemNightMode("no") }
                                     }
                                     CockpitBannerBus.show("中控主题：浅色（白天）")
                                 }
@@ -2955,6 +2956,7 @@ private fun CockpitApp(
                                     }
                                     scope.launch(kotlinx.coroutines.Dispatchers.IO) {
                                         runCatching { com.xingyuel.cockpit.automation.AdvancedVhalBridge.setDayNightMode(context, true) }
+                                        runCatching { LocalAdbClient(context).setSystemNightMode("yes") }
                                     }
                                     CockpitBannerBus.show("中控主题：深色（黑夜）")
                                 }
@@ -2964,6 +2966,9 @@ private fun CockpitApp(
                                             dayNightEnabled = true,
                                             dayNightMode = com.xingyuel.cockpit.automation.DayNightTargetMode.FOLLOW_SENSOR
                                         )
+                                    }
+                                    scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                        runCatching { LocalAdbClient(context).setSystemNightMode("auto") }
                                     }
                                     AutomationEngine.syncSubServices(context)
                                     CockpitBannerBus.show("中控主题：自动随环境光")
