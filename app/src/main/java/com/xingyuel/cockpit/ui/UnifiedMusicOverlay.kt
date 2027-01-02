@@ -162,11 +162,11 @@ private fun FullUnifiedPlayerModal(
     val surfaceBg = if ((!palette.isDark)) Color.Black.copy(alpha = 0.045f) else Color.White.copy(alpha = 0.055f)
     val borderColor = palette.border.copy(alpha = 0.72f)
 
-    val qrLoginActive = (state.activeSource == SourceType.QQ && (
+    val qrLoginActive = (state.librarySource == SourceType.QQ && (
         state.qqQrLoginState.stage == QrLoginStage.LOADING ||
             state.qqQrLoginState.stage == QrLoginStage.WAITING_SCAN ||
             state.qqQrLoginState.stage == QrLoginStage.WAITING_CONFIRM
-        )) || (state.activeSource == SourceType.NETEASE && (
+        )) || (state.librarySource == SourceType.NETEASE && (
         state.qrLoginState.stage == QrLoginStage.LOADING ||
             state.qrLoginState.stage == QrLoginStage.WAITING_SCAN ||
             state.qrLoginState.stage == QrLoginStage.WAITING_CONFIRM
@@ -233,7 +233,7 @@ private fun FullUnifiedPlayerModal(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         SourceType.entries.forEach { src ->
-                            val selected = state.activeSource == src
+                            val selected = state.librarySource == src
                             val playingHere = state.controlsBuiltin && state.isPlaying && state.currentTrack?.sourceType == src
                             MusicTab(
                                 label = if (playingHere) "♪ ${src.shortLabel}" else src.shortLabel,
@@ -751,7 +751,8 @@ private fun PlayerContentColumn(
     onSelectExternalApp: (label: String, pkg: String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val isExternal = state.activeSource == SourceType.EXTERNAL
+    val libraryQueue = if (state.librarySource == state.activeSource) state.queue else state.tabStateFor(state.librarySource).queue
+    val isExternal = state.librarySource == SourceType.EXTERNAL
     Column(
         modifier = modifier
             .clip(RoundedCornerShape(22.dp))
@@ -772,16 +773,16 @@ private fun PlayerContentColumn(
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    val visibleTabs = when (state.activeSource) {
+                    val visibleTabs = when (state.librarySource) {
                         SourceType.LOCAL -> listOf(PlayerRightTab.DAILY, PlayerRightTab.SEARCH, PlayerRightTab.QUEUE)
                         SourceType.BILIBILI -> listOf(PlayerRightTab.PLAYLISTS, PlayerRightTab.SEARCH, PlayerRightTab.QUEUE, PlayerRightTab.LYRICS)
                         else -> PlayerRightTab.entries.toList()
                     }
-                    visibleTabs.forEach { tab ->
+                    visibleTabs.filter { it != PlayerRightTab.LYRICS || state.librarySource == state.activeSource }.forEach { tab ->
                         val selected = state.rightTab == tab
-                        val tabLabel = if (state.activeSource == SourceType.LOCAL && tab == PlayerRightTab.DAILY) {
+                        val tabLabel = if (state.librarySource == SourceType.LOCAL && tab == PlayerRightTab.DAILY) {
                             "全部"
-                        } else if (state.activeSource == SourceType.BILIBILI && tab == PlayerRightTab.PLAYLISTS) {
+                        } else if (state.librarySource == SourceType.BILIBILI && tab == PlayerRightTab.PLAYLISTS) {
                             "分区"
                         } else tab.label
                         MusicTab(tabLabel, selected, palette) {
@@ -1049,12 +1050,12 @@ private fun PlayerContentColumn(
                     externalLyric = externalNowPlayingLyric,
                     onSelectApp = onSelectExternalApp
                 )
-                state.activeSource == SourceType.QQ &&
+                state.librarySource == SourceType.QQ &&
                     !state.qqAccount.isLoggedIn &&
                     state.rightTab == PlayerRightTab.PLAYLISTS -> {
                     QqQrLoginCard(palette = palette, accent = accent, state = state)
                 }
-                state.activeSource == SourceType.NETEASE &&
+                state.librarySource == SourceType.NETEASE &&
                     !state.neteaseAccount.isLoggedIn &&
                     (state.rightTab == PlayerRightTab.DAILY || state.rightTab == PlayerRightTab.PLAYLISTS) -> {
                     NeteaseQrLoginCard(palette = palette, accent = accent, state = state)
@@ -1062,12 +1063,12 @@ private fun PlayerContentColumn(
                 state.rightTab == PlayerRightTab.LYRICS -> LyricsScrollPane(
                     palette = palette,
                     accent = accent,
-                    lyrics = if (state.currentTrack?.sourceType == state.activeSource) {
+                    lyrics = if (state.currentTrack?.sourceType == state.librarySource) {
                         state.lyrics
                     } else {
                         emptyList()
                     },
-                    activeIndex = if (state.currentTrack?.sourceType == state.activeSource) state.activeLyricIndex else -1
+                    activeIndex = if (state.currentTrack?.sourceType == state.librarySource) state.activeLyricIndex else -1
                 )
                 state.rightTab == PlayerRightTab.DAILY -> TrackListPane(
                     palette = palette,
@@ -1075,7 +1076,7 @@ private fun PlayerContentColumn(
                     tracks = state.recommendations,
                     currentKey = state.currentTrack?.uniqueKey,
                     isLoading = state.isLoadingList,
-                    emptyText = when (state.activeSource) {
+                    emptyText = when (state.librarySource) {
                         SourceType.LOCAL -> "未扫描到符合条件的本地音乐（已过滤微信录音/短音频）"
                         SourceType.BILIBILI -> "暂无推荐，请切换到「歌单」或「搜索」"
                         else -> "暂无推荐，点击刷新或先登录网易云"
@@ -1095,11 +1096,11 @@ private fun PlayerContentColumn(
                 state.rightTab == PlayerRightTab.QUEUE -> TrackListPane(
                     palette = palette,
                     accent = accent,
-                    tracks = state.queue,
+                    tracks = libraryQueue,
                     currentKey = state.currentTrack?.uniqueKey,
                     isLoading = false,
-                    emptyText = "${state.activeSource.shortLabel} 播放队列为空",
-                    onPick = { idx -> UnifiedMusicController.playFromList(state.queue, idx) }
+                    emptyText = "${state.librarySource.shortLabel} 播放队列为空",
+                    onPick = { idx -> UnifiedMusicController.playFromList(libraryQueue, idx) }
                 )
             }
         }
@@ -1553,7 +1554,7 @@ private fun PlaylistsPane(
         return
     }
     Column(modifier = Modifier.fillMaxSize()) {
-        if (state.activeSource == SourceType.NETEASE && state.neteaseAccount.isLoggedIn) {
+        if (state.librarySource == SourceType.NETEASE && state.neteaseAccount.isLoggedIn) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1572,7 +1573,7 @@ private fun PlaylistsPane(
                     modifier = Modifier.clickable { UnifiedMusicController.logoutNetease() }.padding(4.dp)
                 )
             }
-        } else if (state.activeSource == SourceType.QQ && state.qqAccount.isLoggedIn) {
+        } else if (state.librarySource == SourceType.QQ && state.qqAccount.isLoggedIn) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1663,7 +1664,7 @@ private fun SearchPane(
     accent: Color,
     state: UnifiedPlayerState
 ) {
-    var input by remember(state.activeSource) { mutableStateOf(state.searchQuery) }
+    var input by remember(state.librarySource) { mutableStateOf(state.searchQuery) }
     LaunchedEffect(state.searchQuery) {
         if (state.searchQuery.isNotBlank() && input != state.searchQuery) input = state.searchQuery
     }
@@ -1690,7 +1691,7 @@ private fun SearchPane(
                 decorationBox = { inner ->
                     if (input.isBlank()) {
                         Text(
-                            text = "在${state.activeSource.shortLabel}搜索歌名、歌手、白噪音…",
+                            text = "在${state.librarySource.shortLabel}搜索歌名、歌手、白噪音…",
                             color = palette.textSecondary.copy(alpha = 0.7f),
                             fontSize = 13.sp
                         )

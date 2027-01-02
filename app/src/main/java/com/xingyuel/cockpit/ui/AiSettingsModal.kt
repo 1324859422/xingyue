@@ -79,23 +79,25 @@ fun AiSettingsModal(
     onClose: () -> Unit
 ) {
     val cfgScreen = LocalConfiguration.current
-    val isPortrait = cfgScreen.screenHeightDp > cfgScreen.screenWidthDp
+    val portraitScreen = cfgScreen.screenHeightDp > cfgScreen.screenWidthDp
     val tabIndex = selectedTab.coerceIn(0, 2)
     val onAccentText = if (accent.luminance() > 0.56f) Color(0xFF0F172A) else Color.White
     val tabs = listOf("对话模型", "语音与通话", "用量与保活")
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.68f))
             .noRippleClickable { onClose() },
         contentAlignment = Alignment.Center
     ) {
+        val isPortrait = portraitScreen || maxWidth < 620.dp
+        val scroll = key(tabIndex) { rememberScrollState() }
         Column(
             modifier = Modifier
-                .fillMaxWidth(0.94f)
                 .widthIn(max = 920.dp)
-                .fillMaxHeight(if (isPortrait) 0.88f else 0.86f)
+                .fillMaxWidth(0.96f)
+                .fillMaxHeight(0.94f)
                 .clip(RoundedCornerShape(22.dp))
                 .background(bgPanel)
                 .border(1.dp, border.copy(alpha = 0.85f), RoundedCornerShape(22.dp))
@@ -103,136 +105,31 @@ fun AiSettingsModal(
                 .padding(horizontal = 14.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            if (isPortrait) {
-                // 竖屏两行顶栏：标题与「完成」居中对齐，下排整宽胶囊页签，彻底杜绝文字裁切
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        "AI 助手设置",
-                        color = textPrimary,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(bgCard)
-                            .border(1.dp, border, RoundedCornerShape(999.dp))
-                            .bubbleClickable { onClose() }
-                            .padding(horizontal = 14.dp, vertical = 6.dp)
-                    ) {
-                        Text("完成", color = textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
-                    }
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(bgCard.copy(alpha = 0.72f))
-                        .border(1.dp, border, RoundedCornerShape(999.dp))
-                        .padding(3.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    tabs.forEachIndexed { idx, label ->
-                        val active = tabIndex == idx
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(if (active) accent else Color.Transparent)
-                                .bubbleClickable { onSelectTab(idx) }
-                                .padding(vertical = 7.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                label,
-                                color = if (active) onAccentText else textSecondary,
-                                fontSize = 11.5.sp,
-                                fontWeight = if (active) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                maxLines = 1,
-                                softWrap = false
-                            )
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!isPortrait) Text("助手设置", color = textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Row(Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).background(bgCard).padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                    tabs.forEachIndexed { index, label ->
+                        val selected = index == tabIndex
+                        Box(Modifier.weight(1f).height(38.dp).clip(RoundedCornerShape(11.dp))
+                            .background(if (selected) accent else Color.Transparent)
+                            .bubbleClickable { onSelectTab(index) }, contentAlignment = Alignment.Center) {
+                            Text(if (isPortrait) listOf("模型", "语音", "用量")[index] else label,
+                                color = if (selected) onAccentText else textSecondary, fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold, maxLines = 1)
                         }
                     }
                 }
-            } else {
-                // 横屏单行舒展顶栏
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            "AI 助手设置",
-                            color = textPrimary,
-                            fontSize = 15.5.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(bgCard.copy(alpha = 0.72f))
-                                .border(1.dp, border, RoundedCornerShape(999.dp))
-                                .padding(3.dp),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            tabs.forEachIndexed { idx, label ->
-                                val active = tabIndex == idx
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(999.dp))
-                                        .background(if (active) accent else Color.Transparent)
-                                        .bubbleClickable { onSelectTab(idx) }
-                                        .padding(horizontal = 13.dp, vertical = 5.dp)
-                                ) {
-                                    Text(
-                                        label,
-                                        color = if (active) onAccentText else textSecondary,
-                                        fontSize = 11.5.sp,
-                                        fontWeight = if (active) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(bgCard)
-                            .border(1.dp, border, RoundedCornerShape(999.dp))
-                            .bubbleClickable { onClose() }
-                            .padding(horizontal = 14.dp, vertical = 6.dp)
-                    ) {
-                        Text("完成", color = textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
-                    }
+                Box(Modifier.clip(RoundedCornerShape(12.dp)).background(bgCard)
+                    .bubbleClickable { onClose() }.height(42.dp).padding(horizontal = 13.dp),
+                    contentAlignment = Alignment.Center) {
+                    Text("关闭", color = textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
             }
-
-            // 内容区
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .verticalScroll(rememberScrollState())
-            ) {
-                AnimatedContent(
-                    targetState = tabIndex,
-                    transitionSpec = { CockpitMotion.tabTransform() },
-                    label = "ai_modal_tab"
-                ) { activeTabIdx ->
+            Box(Modifier.fillMaxWidth().weight(1f).verticalScroll(scroll)) {
+                key(tabIndex) {
+                    val activeTabIdx = tabIndex
                     when (activeTabIdx) {
                         0 -> ModelSettingsTabContent(
                             isPortrait = isPortrait,

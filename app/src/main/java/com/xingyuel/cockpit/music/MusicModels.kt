@@ -166,6 +166,7 @@ data class UnifiedPlayerState(
     val overlayMode: PlayerOverlayMode = PlayerOverlayMode.HIDDEN,
     val externalSelected: Boolean = false,
     val activeSource: SourceType = SourceType.NETEASE,
+    val browsing: SourceType? = null,
     val rightTab: PlayerRightTab = PlayerRightTab.LYRICS,
     val drivingLyricMode: Boolean = false,
     val currentTrack: TrackItem? = null,
@@ -204,6 +205,7 @@ data class UnifiedPlayerState(
     val isCheckingConnectivity: Boolean = false,
     val audioChannel: MusicAudioChannel = MusicAudioChannel.MEDIA
 ) {
+    val librarySource: SourceType get() = browsing ?: activeSource
     val controlsBuiltin: Boolean get() = currentTrack?.sourceType == activeSource && !externalSelected
     val canShowDrivingLyrics: Boolean get() = controlsBuiltin && currentTrack?.sourceType == activeSource
     val effectiveSpeed: Float get() = if (currentTrack?.sourceType == SourceType.BILIBILI) playbackSpeed else 1f
@@ -239,7 +241,7 @@ internal fun UnifiedPlayerState.switchTo(
         else -> PlayerRightTab.PLAYLISTS
     }
     return copy(
-        activeSource = source, externalSelected = source == SourceType.EXTERNAL,
+        activeSource = source, browsing = null, externalSelected = source == SourceType.EXTERNAL,
         currentTrack = track, isPlaying = false, isBuffering = false, isTrialStream = false,
         positionMs = if (track == null) 0L else tab.lastPositionMs.coerceAtLeast(0L),
         durationMs = track?.durationMs ?: 0L, coverDominantArgb = 0,
@@ -252,5 +254,28 @@ internal fun UnifiedPlayerState.switchTo(
         searchQuery = tab.searchQuery, searchResults = tab.searchResults.filter { it.sourceType == source },
         queue = tracks, queueIndex = tracks.indexOfFirst { it.uniqueKey == track?.uniqueKey },
         isLoadingList = false, lastError = "", statusMessage = ""
+    )
+}
+
+// 曲库页面独立于播放器。切页只交换列表，保留播放队列、歌词与进度。
+internal fun UnifiedPlayerState.saveLibrary(): Map<SourceType, SourceTabState> =
+    sourceStates + (librarySource to tabStateFor(librarySource).copy(
+        rightTab = rightTab, recommendations = recommendations, playlists = playlists,
+        selectedPlaylist = selectedPlaylist, playlistTracks = playlistTracks,
+        searchQuery = searchQuery, searchResults = searchResults
+    ))
+
+internal fun UnifiedPlayerState.browse(source: SourceType): UnifiedPlayerState {
+    if (source == librarySource) return copy(drivingLyricMode = false)
+    val saved = saveLibrary()
+    val page = switchTo(source, saved)
+    val tab = if (source != activeSource && page.rightTab == PlayerRightTab.LYRICS)
+        PlayerRightTab.PLAYLISTS else page.rightTab
+    return copy(
+        browsing = source.takeIf { it != activeSource }, sourceStates = saved,
+        rightTab = tab, recommendations = page.recommendations, playlists = page.playlists,
+        selectedPlaylist = page.selectedPlaylist, playlistTracks = page.playlistTracks,
+        searchQuery = page.searchQuery, searchResults = page.searchResults,
+        drivingLyricMode = false, isLoadingList = false, lastError = ""
     )
 }
