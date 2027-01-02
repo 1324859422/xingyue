@@ -32,8 +32,17 @@ class CockpitKeepAliveService : Service() {
         if (wasKilledWhileCasting) {
             sp.edit().putBoolean(KEY_NEED_WHITELIST_HINT, true).apply()
         }
-        runCatching {
-            startForeground(NOTIF_ID, buildNotification(wasKilledWhileCasting))
+        val notif = buildNotification(wasKilledWhileCasting)
+        val promoted = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NOTIF_ID, notif, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+            } else {
+                startForeground(NOTIF_ID, notif)
+            }
+            true
+        }.getOrDefault(false)
+        if (!promoted) {
+            runCatching { startForeground(NOTIF_ID, notif) }
         }
         return START_STICKY
     }

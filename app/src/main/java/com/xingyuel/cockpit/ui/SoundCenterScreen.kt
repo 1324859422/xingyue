@@ -715,11 +715,12 @@ private fun SoundEventEditorOverlay(
                 .padding(horizontal = 16.dp, vertical = 14.dp),
             contentAlignment = Alignment.Center
         ) {
+            val modalH = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp - 44).coerceIn(300, 520).dp
             Column(
                 modifier = Modifier
                     .fillMaxWidth(0.94f)
                     .widthIn(max = 640.dp)
-                    .heightIn(max = 560.dp)
+                    .height(modalH)
                     .clip(RoundedCornerShape(24.dp))
                     .background(Brush.verticalGradient(listOf(bgPanel, bgCard)))
                     .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(24.dp))

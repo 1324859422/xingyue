@@ -132,6 +132,7 @@ object UnifiedMusicController {
                 qqAccount = qqProvider?.getCachedAccount() ?: QqAccount()
             )
         }
+        com.xingyuel.cockpit.storage.ProcessLogStore.init(app)
         restoreLastPlaybackState(app)
         ensureServiceStarted(app)
     }
@@ -377,6 +378,10 @@ object UnifiedMusicController {
             val savedPos = st.positionMs.takeIf {
                 it > 2_000L && (track.durationMs <= 0L || it < track.durationMs - 5_000L)
             } ?: 0L
+            com.xingyuel.cockpit.storage.ProcessLogStore.log(
+                "MUSIC",
+                "autoResumeLastTrack: [${track.sourceType.id}] ${track.title} @ ${savedPos}ms"
+            )
             com.xingyuel.cockpit.automation.AutomationEngine.markBuiltinMediaActive()
             playJob?.cancel()
             playJob = scope.launch {
@@ -511,6 +516,10 @@ object UnifiedMusicController {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 _state.update { it.copy(isPlaying = isPlaying) }
                 val cur = _state.value.currentTrack
+                com.xingyuel.cockpit.storage.ProcessLogStore.log(
+                    "EXO",
+                    "isPlaying=$isPlaying pos=${exo.currentPosition}ms track=${cur?.title.orEmpty()}"
+                )
                 if (isPlaying) {
                     appContext?.let { ensureServiceStarted(it) }
                 } else {
@@ -521,6 +530,20 @@ object UnifiedMusicController {
                     title = cur?.title.orEmpty(),
                     artist = cur?.artist.orEmpty(),
                     isPlaying = isPlaying
+                )
+            }
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                val reasonName = when (reason) {
+                    Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST -> "USER"
+                    Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS -> "AUDIO_FOCUS_LOSS"
+                    Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY -> "BECOMING_NOISY"
+                    Player.PLAY_WHEN_READY_CHANGE_REASON_REMOTE -> "REMOTE"
+                    else -> "REASON_$reason"
+                }
+                com.xingyuel.cockpit.storage.ProcessLogStore.log(
+                    "EXO",
+                    "playWhenReady=$playWhenReady ($reasonName) pos=${exo.currentPosition}ms"
                 )
             }
 
@@ -542,6 +565,10 @@ object UnifiedMusicController {
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                com.xingyuel.cockpit.storage.ProcessLogStore.log(
+                    "EXO_ERR",
+                    "${error.errorCodeName}: ${error.localizedMessage?.take(80)}"
+                )
                 val track = _state.value.currentTrack
                 if (track != null && !retriedCurrentStream) {
                     retriedCurrentStream = true
@@ -672,7 +699,8 @@ object UnifiedMusicController {
             queue = st.queue,
             queueIndex = st.queueIndex,
             lastTrack = ownTrack ?: prev.lastTrack,
-            lastPositionMs = if (ownTrack != null) st.positionMs else prev.lastPositionMs
+            lastPositionMs = if (ownTrack != null) st.positionMs else prev.lastPositionMs,
+            lyrics = if (ownTrack != null && st.lyrics.isNotEmpty()) st.lyrics else prev.lyrics
         )
         var map = st.sourceStates + (st.activeSource to updatedCur)
         // 若正在播的歌曲属于另一个音源，也同步刷新它自己的断点进度

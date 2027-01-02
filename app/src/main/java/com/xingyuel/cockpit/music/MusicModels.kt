@@ -124,7 +124,8 @@ data class SourceTabState(
     val queue: List<TrackItem> = emptyList(),
     val queueIndex: Int = -1,
     val lastTrack: TrackItem? = null,
-    val lastPositionMs: Long = 0L
+    val lastPositionMs: Long = 0L,
+    val lyrics: List<LyricLine> = emptyList()
 )
 
 data class ExternalMusicAppInfo(

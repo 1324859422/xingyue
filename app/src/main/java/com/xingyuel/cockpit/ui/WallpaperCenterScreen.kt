@@ -620,11 +620,12 @@ fun WallpaperCenterScreen(
                     .noRippleClickable { showAdvancedModal = false },
                 contentAlignment = Alignment.Center
             ) {
+                val advModalH = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp - 44).coerceIn(300, if (isCompact) 500 else 520).dp
                 Column(
                     modifier = Modifier
                         .fillMaxWidth(0.94f)
                         .widthIn(max = 680.dp)
-                        .heightIn(max = if (isCompact) 520.dp else 560.dp)
+                        .height(advModalH)
                         .clip(RoundedCornerShape(22.dp))
                         .background(bgPanel)
                         .border(1.dp, border, RoundedCornerShape(22.dp))

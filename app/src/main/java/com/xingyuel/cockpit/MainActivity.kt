@@ -11672,7 +11672,7 @@ private fun ServiceStatusCenterOverlay(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    listOf("后台服务（点项重连）", "权限状态", "蓝牙 OBD2").forEachIndexed { idx, label ->
+                    listOf("后台服务", "权限状态", "蓝牙 OBD2", "进程日志").forEachIndexed { idx, label ->
                         val selected = activeTab == idx
                         Box(
                             modifier = Modifier
@@ -11715,7 +11715,77 @@ private fun ServiceStatusCenterOverlay(
                 }
             }
 
-            if (activeTab == 2) {
+            if (activeTab == 3) {
+                val procLines by com.xingyuel.cockpit.storage.ProcessLogStore.lines.collectAsState()
+                val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(palette.bgCard)
+                        .border(1.dp, palette.border, RoundedCornerShape(16.dp))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "运行进程诊断日志（${procLines.size} 条 · 排查音乐自动暂停/焦点抢占）",
+                            color = palette.modalTextPrimary,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(palette.accent)
+                                    .bubbleClickable {
+                                        val txt = com.xingyuel.cockpit.storage.ProcessLogStore.exportReport(context)
+                                        clipboard.setText(androidx.compose.ui.text.AnnotatedString(txt))
+                                        onToast("已复制完整进程诊断日志（共 ${procLines.size} 条）")
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 5.dp)
+                            ) {
+                                Text("一键复制", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(palette.bgPanel)
+                                    .bubbleClickable {
+                                        com.xingyuel.cockpit.storage.ProcessLogStore.clear(context)
+                                        onToast("已清空进程日志")
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                            ) {
+                                Text("清空", color = palette.modalTextSecondary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(palette.bgMain.copy(alpha = 0.6f))
+                            .verticalScroll(rememberScrollState())
+                            .padding(10.dp)
+                    ) {
+                        Text(
+                            text = if (procLines.isEmpty()) "暂无运行事件记录（播放音乐或切换通道后会自动记录）" else procLines.asReversed().joinToString("\n"),
+                            color = palette.modalTextSecondary,
+                            fontSize = 11.sp,
+                            lineHeight = 16.sp
+                        )
+                    }
+                }
+            } else if (activeTab == 2) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()

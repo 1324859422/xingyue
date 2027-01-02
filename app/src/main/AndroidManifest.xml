@@ -93,7 +93,8 @@
 
         <service
             android:name=".boot.CockpitKeepAliveService"
-            android:exported="false" />
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
 
         <service
             android:name=".music.UnifiedMusicService"

@@ -513,8 +513,16 @@ object CarPhoneLinkManager {
         ) }
     }
 
+    @Volatile
+    private var scanCancelled: Boolean = false
+
+    fun stopWifiScan() {
+        scanCancelled = true
+    }
+
     fun scanWifiPeers(context: Context) {
         if (!scanInFlight.compareAndSet(false, true)) return
+        scanCancelled = false
         val localIp = resolveLocalIp(context)
         _state.update { it.copy(
             localIp = localIp,
@@ -527,18 +535,20 @@ object CarPhoneLinkManager {
                 sendUdpBeacon()
                 // 1.5 热点直连优化：优先探活默认网关 IP（手机开热点/车机开热点时网关即对端，秒连）
                 val gwIp = getGatewayIp(context)
-                if (gwIp.isNotBlank() && gwIp != localIp) {
+                if (!scanCancelled && gwIp.isNotBlank() && gwIp != localIp) {
                     probePeerPing(gwIp, 450)?.let { recordDiscoveredPeer(it) }
                 }
                 // 2. 并发快速探测同网段 /24 的 :8088/api/ping（即使路由器禁了广播也能扫到）
-                if (localIp.count { it == '.' } == 3) {
+                if (!scanCancelled && localIp.count { it == '.' } == 3) {
                     val prefix = localIp.substringBeforeLast('.')
                     val pool = Executors.newFixedThreadPool(12)
                     try {
                         for (host in 1..254) {
+                            if (scanCancelled) break
                             val candidate = "$prefix.$host"
                             if (candidate == localIp) continue
                             pool.submit {
+                                if (scanCancelled) return@submit
                                 val info = probePeerPing(candidate, 260)
                                 if (info != null) {
                                     recordDiscoveredPeer(info)

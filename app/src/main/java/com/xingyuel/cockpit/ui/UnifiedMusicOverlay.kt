@@ -1088,7 +1088,11 @@ private fun PlayerContentColumn(
                 state.rightTab == PlayerRightTab.LYRICS -> LyricsScrollPane(
                     palette = palette,
                     accent = accent,
-                    lyrics = if (state.currentTrack?.sourceType == state.activeSource) state.lyrics else emptyList(),
+                    lyrics = if (state.currentTrack?.sourceType == state.activeSource) {
+                        state.lyrics
+                    } else {
+                        state.sourceStates[state.activeSource]?.lyrics.orEmpty()
+                    },
                     activeIndex = if (state.currentTrack?.sourceType == state.activeSource) state.activeLyricIndex else -1
                 )
                 state.rightTab == PlayerRightTab.DAILY -> TrackListPane(
