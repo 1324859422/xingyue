@@ -415,73 +415,136 @@ class QqMusicProvider(context: Context) : MusicSourceProvider {
         parseSongList(arr)
     }
 
+    private fun computeGtk(cookie: String): Int {
+        val token = Regex("(?:qm_keyst|qqmusic_key|p_skey|skey)=([^;]+)")
+            .find(cookie)?.groupValues?.getOrNull(1).orEmpty()
+        var hash = 5381
+        for (ch in token) {
+            hash += (hash shl 5) + ch.code
+        }
+        return hash and 0x7fffffff
+    }
+
+    private fun cleanNumericUin(raw: String): String =
+        raw.filter { it.isDigit() }.trimStart('0').ifBlank { raw.filter { it.isDigit() } }
+
+    private fun httpGetJson(url: String): JSONObject {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 8000
+            readTimeout = 8000
+            setRequestProperty("Referer", REFERER)
+            setRequestProperty("Origin", "https://y.qq.com")
+            setRequestProperty("User-Agent", DESKTOP_UA)
+            if (cachedAccount.cookie.isNotBlank()) {
+                setRequestProperty("Cookie", cachedAccount.cookie)
+            }
+        }
+        val raw = try {
+            conn.inputStream.use { BufferedReader(InputStreamReader(it, Charsets.UTF_8)).readText() }
+        } finally {
+            conn.disconnect()
+        }
+        val trimmed = raw.trim()
+        val jsonStr = if (trimmed.startsWith("{")) trimmed else {
+            val l = trimmed.indexOf('(')
+            val r = trimmed.lastIndexOf(')')
+            if (l in 0 until r) trimmed.substring(l + 1, r) else trimmed
+        }
+        return JSONObject(jsonStr)
+    }
+
     override suspend fun getUserPlaylists(): Result<List<PlaylistItem>> = withContext(Dispatchers.IO) {
         runCatching {
-            val list = mutableListOf(
+            val personal = mutableListOf<PlaylistItem>()
+            val charts = listOf(
                 PlaylistItem("top_26", "🔥 QQ 热歌榜", "", 30, "官方热歌精选", SourceType.QQ),
                 PlaylistItem("top_4", "⚡ QQ 流行指数榜", "", 30, "流行实时榜", SourceType.QQ),
                 PlaylistItem("top_62", "🚀 QQ 飙升榜", "", 30, "热度飙升曲目", SourceType.QQ)
             )
             if (cachedAccount.isLoggedIn && cachedAccount.uin.isNotBlank()) {
-                val url = "https://c.y.qq.com/rsc/fcgi-bin/fcg_get_profile_homepage.fcg?loginUin=${cachedAccount.uin}&hostUin=0&format=json&cid=205360838&reqfrom=1&reqtype=0&userid=${cachedAccount.uin}"
-                val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"
-                    connectTimeout = 8000
-                    readTimeout = 8000
-                    setRequestProperty("Referer", REFERER)
-                    setRequestProperty("User-Agent", DESKTOP_UA)
-                    setRequestProperty("Cookie", cachedAccount.cookie)
-                }
-                val raw = try {
-                    conn.inputStream.use { BufferedReader(InputStreamReader(it, Charsets.UTF_8)).readText() }
-                } finally {
-                    conn.disconnect()
-                }
-                val json = JSONObject(raw)
-                val code = json.optInt("code", 0)
-                if (code == 1000 || code == 301) {
-                    expireIfNeeded(code)
-                } else {
-                    val data = json.optJSONObject("data")
-                    // 我喜欢的音乐
-                    val mymusic = data?.optJSONArray("mymusic")
-                    if (mymusic != null && mymusic.length() > 0) {
-                        val fav = mymusic.optJSONObject(0)
-                        val favId = fav?.optString("id").orEmpty()
-                        if (favId.isNotBlank()) {
-                            list.add(
-                                0,
-                                PlaylistItem(
-                                    id = "diss_$favId",
-                                    name = "❤️ 我喜欢的音乐",
-                                    trackCount = fav?.optInt("num0") ?: 0,
-                                    description = "QQ音乐红心收藏",
-                                    sourceType = SourceType.QQ
+                val uinNum = cleanNumericUin(cachedAccount.uin)
+                val gtk = computeGtk(cachedAccount.cookie)
+                // 通道 1：用户主页（含「我喜欢的音乐」+ 自建歌单）
+                runCatching {
+                    val url = "https://c.y.qq.com/rsc/fcgi-bin/fcg_get_profile_homepage.fcg" +
+                        "?g_tk=$gtk&g_tk_new_20200303=$gtk&loginUin=$uinNum&hostUin=0&format=json&inCharset=utf8&outCharset=utf-8&notice=0&platform=yqq.json&needNewCode=0&cid=205360838&ct=20&userid=$uinNum&reqfrom=1&reqtype=0"
+                    val json = httpGetJson(url)
+                    val code = json.optInt("code", 0)
+                    if (code == 1000 || code == 301) {
+                        expireIfNeeded(code)
+                    } else {
+                        val data = json.optJSONObject("data")
+                        val mymusic = data?.optJSONArray("mymusic")
+                        if (mymusic != null && mymusic.length() > 0) {
+                            val fav = mymusic.optJSONObject(0)
+                            val favId = fav?.optString("id").orEmpty()
+                            if (favId.isNotBlank()) {
+                                personal.add(
+                                    PlaylistItem(
+                                        id = "diss_$favId",
+                                        name = "❤️ 我喜欢的音乐",
+                                        trackCount = fav?.optInt("num0") ?: 0,
+                                        description = "QQ音乐红心收藏",
+                                        sourceType = SourceType.QQ
+                                    )
                                 )
-                            )
+                            }
+                        }
+                        val mydiss = data?.optJSONObject("mydiss")?.optJSONArray("list")
+                        if (mydiss != null) {
+                            for (i in 0 until mydiss.length()) {
+                                val d = mydiss.optJSONObject(i) ?: continue
+                                val id = d.optString("dissid")
+                                if (id.isBlank()) continue
+                                if (personal.none { it.id == "diss_$id" }) {
+                                    personal.add(
+                                        PlaylistItem(
+                                            id = "diss_$id",
+                                            name = d.optString("title", "我的歌单"),
+                                            coverUrl = d.optString("picurl"),
+                                            trackCount = d.optString("subtitle").filter { it.isDigit() }.toIntOrNull() ?: 0,
+                                            description = d.optString("subtitle"),
+                                            sourceType = SourceType.QQ
+                                        )
+                                    )
+                                }
+                            }
                         }
                     }
-                    val mydiss = data?.optJSONObject("mydiss")?.optJSONArray("list")
-                    if (mydiss != null) {
-                        for (i in 0 until mydiss.length()) {
-                            val d = mydiss.optJSONObject(i) ?: continue
-                            val id = d.optString("dissid")
-                            if (id.isBlank()) continue
-                            list.add(
-                                PlaylistItem(
-                                    id = "diss_$id",
-                                    name = d.optString("title", "我的歌单"),
-                                    coverUrl = d.optString("picurl"),
-                                    trackCount = d.optString("subtitle").filter { it.isDigit() }.toIntOrNull() ?: 0,
-                                    description = d.optString("subtitle"),
-                                    sourceType = SourceType.QQ
-                                )
-                            )
+                }
+                // 通道 2：备用自建歌单接口（解决部分扫码登录态主页接口返回空 mydiss 的问题）
+                if (personal.isEmpty() && cachedAccount.isLoggedIn) {
+                    runCatching {
+                        val url2 = "https://c.y.qq.com/rsc/fcgi-bin/fcg_get_user_created_diss" +
+                            "?hostuin=$uinNum&sin=0&size=40&g_tk=$gtk&loginUin=$uinNum&format=json&inCharset=utf8&outCharset=utf-8&platform=yqq.json&needNewCode=0"
+                        val json2 = httpGetJson(url2)
+                        val dissList = json2.optJSONObject("data")?.optJSONArray("disslist")
+                        if (dissList != null) {
+                            for (i in 0 until dissList.length()) {
+                                val d = dissList.optJSONObject(i) ?: continue
+                                val tid = d.optString("tid")
+                                if (tid.isBlank() || tid == "0") continue
+                                val title = d.optString("diss_name", "我的歌单")
+                                if (personal.none { it.id == "diss_$tid" }) {
+                                    personal.add(
+                                        PlaylistItem(
+                                            id = "diss_$tid",
+                                            name = if (title.contains("喜欢")) "❤️ $title" else title,
+                                            coverUrl = d.optString("diss_cover"),
+                                            trackCount = d.optInt("song_cnt", 0),
+                                            description = if (d.optInt("song_cnt", 0) > 0) "${d.optInt("song_cnt")} 首" else "我的 QQ 歌单",
+                                            sourceType = SourceType.QQ
+                                        )
+                                    )
+                                }
+                            }
                         }
                     }
                 }
             }
-            list
+            // 个人歌单优先排在官方榜单前面
+            personal + charts
         }
     }
 

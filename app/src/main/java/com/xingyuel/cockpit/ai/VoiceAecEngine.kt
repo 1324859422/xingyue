@@ -72,12 +72,16 @@ class VoiceAecEngine(context: Context) {
     fun exitCommunicationMode() {
         val am = audioManager ?: return
         if (!inCommMode) return
-        runCatching {
-            am.mode = prevAudioMode
-            @Suppress("DEPRECATION")
-            am.isSpeakerphoneOn = prevSpeakerphone
-        }
         inCommMode = false
+        val restoreMode = prevAudioMode
+        val restoreSpk = prevSpeakerphone
+        Thread({
+            runCatching {
+                am.mode = restoreMode
+                @Suppress("DEPRECATION")
+                am.isSpeakerphoneOn = restoreSpk
+            }
+        }, "BinzAec-Exit").start()
     }
 
     @SuppressLint("MissingPermission")

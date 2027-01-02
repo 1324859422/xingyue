@@ -122,7 +122,9 @@ data class SourceTabState(
     val searchQuery: String = "",
     val searchResults: List<TrackItem> = emptyList(),
     val queue: List<TrackItem> = emptyList(),
-    val queueIndex: Int = -1
+    val queueIndex: Int = -1,
+    val lastTrack: TrackItem? = null,
+    val lastPositionMs: Long = 0L
 )
 
 data class ExternalMusicAppInfo(

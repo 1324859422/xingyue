@@ -525,6 +525,11 @@ object CarPhoneLinkManager {
             try {
                 // 1. 先发一轮 UDP 局域网广播
                 sendUdpBeacon()
+                // 1.5 热点直连优化：优先探活默认网关 IP（手机开热点/车机开热点时网关即对端，秒连）
+                val gwIp = getGatewayIp(context)
+                if (gwIp.isNotBlank() && gwIp != localIp) {
+                    probePeerPing(gwIp, 450)?.let { recordDiscoveredPeer(it) }
+                }
                 // 2. 并发快速探测同网段 /24 的 :8088/api/ping（即使路由器禁了广播也能扫到）
                 if (localIp.count { it == '.' } == 3) {
                     val prefix = localIp.substringBeforeLast('.')
@@ -549,7 +554,7 @@ object CarPhoneLinkManager {
                 val found = _state.value.discoveredWifiPeers.size
                 _state.update { it.copy(
                     wifiScanning = false,
-                    statusHint = if (found > 0) "已发现 $found 台局域网设备，点一下即可直连" else "未发现附近开启通道的设备（请确认同一 Wi-Fi 且关闭 VPN）"
+                    statusHint = if (found > 0) "已发现 $found 台局域网设备，点一下即可直连" else "未发现附近开启通道的设备（请确认同一 Wi-Fi/热点 且关闭 VPN）"
                 ) }
             } catch (_: Exception) {
                 _state.update { it.copy(wifiScanning = false) }
@@ -2070,5 +2075,108 @@ object CarPhoneLinkManager {
             }
         }
         return ""
+    }
+
+    /** V17.24 获取当前 Wi-Fi/热点默认网关 IP（对方开热点时网关即为对端地址） */
+    fun getGatewayIp(context: Context): String = runCatching {
+        val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+        val gw = wm?.dhcpInfo?.gateway ?: 0
+        if (gw != 0) {
+            "${gw and 0xff}.${gw shr 8 and 0xff}.${gw shr 16 and 0xff}.${gw shr 24 and 0xff}"
+        } else ""
+    }.getOrDefault("")
+
+    /**
+     * V17.24 上车网络三选一互斥开关：
+     * - "wifi"    : 关闭热点，开启 Wi-Fi
+     * - "hotspot" : 关闭 Wi-Fi，尝试开启热点（支持 ADB/系统反射，失败则提示手动打开）
+     * - "off"     : 不自动改动网络
+     */
+    fun applyAutoNetMode(context: Context, mode: String, showFeedback: Boolean = false) {
+        val app = context.applicationContext
+        Thread({
+            when (mode) {
+                "wifi" -> {
+                    setHotspotEnabledReflect(app, false)
+                    val ok = runCatching {
+                        val wm = app.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                        @Suppress("DEPRECATION")
+                        wm?.setWifiEnabled(true) == true
+                    }.getOrDefault(false)
+                    if (!ok) {
+                        runCatching {
+                            kotlinx.coroutines.runBlocking {
+                                com.xingyuel.cockpit.adb.LocalAdbClient(app).setWifiEnabled(true)
+                            }
+                        }
+                    }
+                    if (showFeedback) {
+                        CockpitBannerBus.show("已设为上车自动开启 Wi-Fi（互斥关闭热点）")
+                    }
+                }
+                "hotspot" -> {
+                    runCatching {
+                        val wm = app.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                        @Suppress("DEPRECATION")
+                        wm?.setWifiEnabled(false)
+                    }
+                    val ok = setHotspotEnabledReflect(app, true)
+                    if (showFeedback) {
+                        CockpitBannerBus.show(
+                            if (ok) "已设为上车自动开启热点（互斥关闭 Wi-Fi）"
+                            else "已尝试开启热点；若系统限制权限请手动开启车机/手机热点，连接后将自动直连",
+                            if (ok) CockpitBannerTone.SUCCESS else CockpitBannerTone.INFO
+                        )
+                    }
+                }
+                else -> {
+                    if (showFeedback) CockpitBannerBus.show("已关闭上车自动开关 Wi-Fi / 热点")
+                }
+            }
+            // 保稳错峰：网络切换后缓冲 1.5s 再刷新 IP 并探活网关/UDP 广播
+            if (mode == "wifi" || mode == "hotspot") {
+                runCatching { Thread.sleep(1500L) }
+                val ip = resolveLocalIp(app)
+                _state.update { it.copy(localIp = ip) }
+                if (ip.isNotBlank()) scanWifiPeers(app)
+            }
+        }, "BinzLink-AutoNet").start()
+    }
+
+    /** V17.24 保稳错峰自动启动：延迟 5s 再执行网络模式与网关探活，避免抢占老车机开机 CPU */
+    fun startAutoNetDeferred(context: Context) {
+        val app = context.applicationContext
+        val prefs = app.getSharedPreferences("xyl_prefs", Context.MODE_PRIVATE)
+        val mode = prefs.getString("auto_net_mode", null)
+            ?: if (prefs.getBoolean("auto_wifi_on", false)) "wifi" else "off"
+        if (mode == "off") return
+        Thread({
+            runCatching { Thread.sleep(5000L) }
+            applyAutoNetMode(app, mode, showFeedback = false)
+        }, "BinzLink-AutoNetBoot").start()
+    }
+
+    private fun setHotspotEnabledReflect(context: Context, enable: Boolean): Boolean {
+        // 1. 尝试 ConnectivityManager.startTethering / stopTethering（Android 7-9 系统/ADB 权限）
+        val okCm = runCatching {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) ?: return@runCatching false
+            if (enable) {
+                val cbClass = Class.forName("android.net.ConnectivityManager\$OnStartTetheringCallback")
+                val m = cm.javaClass.getMethod("startTethering", Int::class.javaPrimitiveType, Boolean::class.javaPrimitiveType, cbClass)
+                m.invoke(cm, 0, false, null)
+                true
+            } else {
+                val m = cm.javaClass.getMethod("stopTethering", Int::class.javaPrimitiveType)
+                m.invoke(cm, 0)
+                true
+            }
+        }.getOrDefault(false)
+        if (okCm) return true
+        // 2. 尝试旧版 WifiManager.setWifiApEnabled 反射（Android 7/8/部分车机 ROM）
+        return runCatching {
+            val wm = context.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return@runCatching false
+            val m = wm.javaClass.getMethod("setWifiApEnabled", android.net.wifi.WifiConfiguration::class.java, Boolean::class.javaPrimitiveType)
+            m.invoke(wm, null, enable) == true
+        }.getOrDefault(false)
     }
 }

@@ -759,6 +759,25 @@ private fun CockpitApp(
     val prefs = remember { context.getSharedPreferences("xyl_prefs", Context.MODE_PRIVATE) }
 
     var darkMode by remember { mutableStateOf(prefs.getBoolean("dark_mode", true)) }
+    var themeWipeTargetDark by remember { mutableStateOf(darkMode) }
+    var themeWipeSeq by remember { mutableIntStateOf(0) }
+    val themeWipeProgress = remember { androidx.compose.animation.core.Animatable(1f) }
+    var lastObservedDark by remember { mutableStateOf(darkMode) }
+    LaunchedEffect(darkMode) {
+        if (darkMode != lastObservedDark) {
+            lastObservedDark = darkMode
+            themeWipeTargetDark = darkMode
+            themeWipeSeq++
+            themeWipeProgress.snapTo(0f)
+            themeWipeProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = androidx.compose.animation.core.tween(
+                    durationMillis = 2400,
+                    easing = androidx.compose.animation.core.FastOutSlowInEasing
+                )
+            )
+        }
+    }
     var layoutOrientMode by remember { mutableStateOf(prefs.getString("layout_orient_mode", "auto") ?: "auto") }
     LaunchedEffect(layoutOrientMode) {
         val act = context as? Activity ?: return@LaunchedEffect
@@ -772,7 +791,9 @@ private fun CockpitApp(
     var brightness by remember { mutableStateOf(0.95f) }
     var uiStyle by remember { mutableStateOf(CockpitUiStyle.fromId(prefs.getString("ui_style", "deep_blue"))) }
     val v8Palette = resolveCockpitPalette(uiStyle, darkMode)
-    val themeAnimSpec = androidx.compose.animation.core.tween<Color>(durationMillis = 380)
+    val prevV8Palette = resolveCockpitPalette(uiStyle, !darkMode)
+    // 搭配 2.4s 色块羽化扫描遮罩，色板本身在 650ms 内完成衔接，避免长时间“灰底灰字”浑浊期
+    val themeAnimSpec = androidx.compose.animation.core.tween<Color>(durationMillis = 650)
     val animBgMain by androidx.compose.animation.animateColorAsState(v8Palette.bgMain, themeAnimSpec, label = "theme_bgMain")
     val animBgPanel by androidx.compose.animation.animateColorAsState(v8Palette.bgPanel, themeAnimSpec, label = "theme_bgPanel")
     val animBgCard by androidx.compose.animation.animateColorAsState(v8Palette.bgCard, themeAnimSpec, label = "theme_bgCard")
@@ -989,7 +1010,7 @@ private fun CockpitApp(
     }
 
     val defaultControlOrder = remember {
-        listOf("trunk", "wiper")
+        emptyList<String>()
     }
     var controlCardOrder by remember {
         val raw = prefs.getString("control_card_order", null)
@@ -1318,6 +1339,7 @@ private fun CockpitApp(
     LaunchedEffect(Unit) {
         CarPhoneLinkManager.updateSnapshot(fbSnapshot)
         CarPhoneLinkManager.init(context) { fbSnapshot }
+        CarPhoneLinkManager.startAutoNetDeferred(context)
     }
     // V15.60 手机接收端收到车机实时数据后，直接注入全局 snapshot（首页看板 / 实时监控 / 数据曲线 / 仪表投射 同步实时刷新）
     LaunchedEffect(linkState.role, linkState.received) {
@@ -4783,6 +4805,40 @@ private fun CockpitApp(
     )
     GlobalFloatingCapsuleOverlay(accent = ui.accent, isDark = v8Palette.isDark)
 
+    // V17.24 昼夜主题色块羽化扫描过渡层（2.4s，取当前主题深浅色与强调色平滑扫过，零拦截点击、单层 Canvas 不卡老车机）
+    val wipeFrac = themeWipeProgress.value
+    if (wipeFrac < 0.999f) {
+        val fromCol = prevV8Palette.bgMain
+        val toCol = v8Palette.bgMain
+        val accentBand = v8Palette.accent
+        androidx.compose.foundation.Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                .zIndex(90f)
+        ) {
+            val w = size.width
+            val h = size.height
+            val bandW = w * 0.48f
+            val center = -bandW * 0.5f + (w + bandW) * wipeFrac
+            val fadeAlpha = (1f - kotlin.math.abs(wipeFrac - 0.5f) * 2f).coerceIn(0f, 1f)
+            val edgeAlpha = (0.58f * fadeAlpha).coerceIn(0f, 0.58f)
+            val midAlpha = (0.34f * fadeAlpha).coerceIn(0f, 0.34f)
+            drawRect(
+                brush = Brush.linearGradient(
+                    colorStops = arrayOf(
+                        0.0f to Color.Transparent,
+                        0.28f to fromCol.copy(alpha = edgeAlpha * 0.8f),
+                        0.50f to accentBand.copy(alpha = midAlpha),
+                        0.72f to toCol.copy(alpha = edgeAlpha),
+                        1.0f to Color.Transparent
+                    ),
+                    start = Offset(center - bandW * 0.65f, 0f),
+                    end = Offset(center + bandW * 0.65f, h * 0.38f)
+                )
+            )
+        }
+    }
+
     if (showSkinPickerOverlay) {
         Box(
             modifier = Modifier
@@ -7348,76 +7404,179 @@ private fun ControlScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 val btnMod2 = if (isCompact) Modifier else Modifier.weight(1f)
+                val trunkPrefs = remember(context) { context.getSharedPreferences("xyl_prefs", Context.MODE_PRIVATE) }
+                var trunkOpenDurMs by remember { mutableStateOf(trunkPrefs.getLong("trunk_open_dur_ms", 5200L).coerceIn(2500L, 15000L)) }
+                var trunkCloseDurMs by remember { mutableStateOf(trunkPrefs.getLong("trunk_close_dur_ms", 5200L).coerceIn(2500L, 15000L)) }
                 var trunkPhase by remember { mutableStateOf(if (snapshot.trunkOpen) "OPEN" else "CLOSED") }
                 var trunkProgress by remember { mutableStateOf(if (snapshot.trunkOpen) 1f else 0f) }
+                var trunkMoveStartMs by remember { mutableStateOf(0L) }
+                var trunkMoveDir by remember { mutableStateOf("") }
+                val trunkMenuState by FloatingCapsuleBus.menuState.collectAsState()
                 val trunkScope = rememberCoroutineScope()
                 var trunkSimJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
-                val dispatchTrunkAction: (String) -> Unit = { act ->
-                    trunkSimJob?.cancel()
-                    when (act) {
-                        "OPEN" -> {
-                            trunkPhase = "OPENING"
-                            trunkScope.launch(Dispatchers.IO) {
-                                runCatching { onBridge.setTrunkDirect(CarProperties.TRUNK_OPEN) }
+
+                val isParkSafe: () -> Boolean = {
+                    val g = snapshot.gear.trim().uppercase()
+                    g.isBlank() || g == "P" || g == "-"
+                }
+
+                // 实时监听原车 TRUNK_STATE，并在每次完整开/关结束时自动校准记忆耗时
+                LaunchedEffect(snapshot.trunkState) {
+                    val now = System.currentTimeMillis()
+                    when (snapshot.trunkState) {
+                        CarProperties.TRUNK_STATE_MOVE_UP, CarProperties.TRUNK_STATE_MOVE_UP_BREAK -> {
+                            if (trunkPhase != "OPENING") {
+                                trunkPhase = "OPENING"
+                                trunkMoveStartMs = now
+                                trunkMoveDir = "OPEN"
                             }
                             FloatingCapsuleBus.updateIfOpen { cur ->
-                                if (cur is FloatingCapsuleMenu.TrunkControlCapsuleMenu) cur.copy(phase = "OPENING", progress = trunkProgress.coerceAtLeast(0.08f)) else cur
-                            }
-                            trunkSimJob = trunkScope.launch {
-                                var p = trunkProgress.coerceAtLeast(0.05f)
-                                while (p < 1f && trunkPhase == "OPENING") {
-                                    delay(160L)
-                                    p = (p + 0.06f).coerceAtMost(1f)
-                                    trunkProgress = p
-                                    FloatingCapsuleBus.updateIfOpen { cur ->
-                                        if (cur is FloatingCapsuleMenu.TrunkControlCapsuleMenu) cur.copy(phase = "OPENING", progress = p) else cur
-                                    }
-                                }
-                                if (trunkPhase == "OPENING") {
-                                    trunkPhase = "OPEN"
-                                    trunkProgress = 1f
-                                    onUpdate(snapshot.copy(trunkOpen = true))
-                                    FloatingCapsuleBus.updateIfOpen { cur ->
-                                        if (cur is FloatingCapsuleMenu.TrunkControlCapsuleMenu) cur.copy(phase = "OPEN", progress = 1f) else cur
-                                    }
-                                }
+                                if (cur is FloatingCapsuleMenu.TrunkControlCapsuleMenu) cur.copy(phase = "OPENING", progress = trunkProgress) else cur
                             }
                         }
-                        "CLOSE" -> {
-                            trunkPhase = "CLOSING"
-                            trunkScope.launch(Dispatchers.IO) {
-                                runCatching { onBridge.setTrunkDirect(CarProperties.TRUNK_CLOSE) }
+                        CarProperties.TRUNK_STATE_MOVE_DOWN, CarProperties.TRUNK_STATE_MOVE_DOWN_BREAK -> {
+                            if (trunkPhase != "CLOSING") {
+                                trunkPhase = "CLOSING"
+                                trunkMoveStartMs = now
+                                trunkMoveDir = "CLOSE"
                             }
                             FloatingCapsuleBus.updateIfOpen { cur ->
-                                if (cur is FloatingCapsuleMenu.TrunkControlCapsuleMenu) cur.copy(phase = "CLOSING", progress = trunkProgress.coerceAtMost(0.95f)) else cur
-                            }
-                            trunkSimJob = trunkScope.launch {
-                                var p = trunkProgress.coerceAtMost(0.95f)
-                                while (p > 0f && trunkPhase == "CLOSING") {
-                                    delay(160L)
-                                    p = (p - 0.06f).coerceAtLeast(0f)
-                                    trunkProgress = p
-                                    FloatingCapsuleBus.updateIfOpen { cur ->
-                                        if (cur is FloatingCapsuleMenu.TrunkControlCapsuleMenu) cur.copy(phase = "CLOSING", progress = p) else cur
-                                    }
-                                }
-                                if (trunkPhase == "CLOSING") {
-                                    trunkPhase = "CLOSED"
-                                    trunkProgress = 0f
-                                    onUpdate(snapshot.copy(trunkOpen = false))
-                                    FloatingCapsuleBus.updateIfOpen { cur ->
-                                        if (cur is FloatingCapsuleMenu.TrunkControlCapsuleMenu) cur.copy(phase = "CLOSED", progress = 0f) else cur
-                                    }
-                                }
+                                if (cur is FloatingCapsuleMenu.TrunkControlCapsuleMenu) cur.copy(phase = "CLOSING", progress = trunkProgress) else cur
                             }
                         }
-                        else -> {
+                        CarProperties.TRUNK_STATE_FULL_OPEN -> {
+                            if (trunkMoveDir == "OPEN" && trunkMoveStartMs > 0L) {
+                                val elapsed = now - trunkMoveStartMs
+                                if (elapsed in 2000L..18000L) {
+                                    trunkOpenDurMs = elapsed
+                                    trunkPrefs.edit().putLong("trunk_open_dur_ms", elapsed).apply()
+                                }
+                                trunkMoveStartMs = 0L
+                                trunkMoveDir = ""
+                            }
+                            trunkSimJob?.cancel()
+                            trunkPhase = "OPEN"
+                            trunkProgress = 1f
+                            FloatingCapsuleBus.updateIfOpen { cur ->
+                                if (cur is FloatingCapsuleMenu.TrunkControlCapsuleMenu) cur.copy(phase = "OPEN", progress = 1f) else cur
+                            }
+                        }
+                        CarProperties.TRUNK_STATE_FULL_CLOSE -> {
+                            if (trunkMoveDir == "CLOSE" && trunkMoveStartMs > 0L) {
+                                val elapsed = now - trunkMoveStartMs
+                                if (elapsed in 2000L..18000L) {
+                                    trunkCloseDurMs = elapsed
+                                    trunkPrefs.edit().putLong("trunk_close_dur_ms", elapsed).apply()
+                                }
+                                trunkMoveStartMs = 0L
+                                trunkMoveDir = ""
+                            }
+                            trunkSimJob?.cancel()
+                            trunkPhase = "CLOSED"
+                            trunkProgress = 0f
+                            FloatingCapsuleBus.updateIfOpen { cur ->
+                                if (cur is FloatingCapsuleMenu.TrunkControlCapsuleMenu) cur.copy(phase = "CLOSED", progress = 0f) else cur
+                            }
+                        }
+                        CarProperties.TRUNK_STATE_STOP_DURING_OPEN,
+                        CarProperties.TRUNK_STATE_STOP_DURING_CLOSE,
+                        CarProperties.TRUNK_STATE_HALF_CLOSE,
+                        CarProperties.TRUNK_STATE_STOP_MIN_POSITION -> {
+                            trunkSimJob?.cancel()
+                            trunkMoveStartMs = 0L
+                            trunkMoveDir = ""
                             trunkPhase = "STOPPED"
-                            trunkScope.launch(Dispatchers.IO) {
-                                runCatching { onBridge.setTrunkDirect(CarProperties.TRUNK_PAUSE) }
-                            }
                             FloatingCapsuleBus.updateIfOpen { cur ->
                                 if (cur is FloatingCapsuleMenu.TrunkControlCapsuleMenu) cur.copy(phase = "STOPPED", progress = trunkProgress) else cur
+                            }
+                        }
+                    }
+                }
+
+                val dispatchTrunkAction: (String) -> Unit = { act ->
+                    if (act != "STOP" && !isParkSafe()) {
+                        CockpitBannerBus.show("安全提示：请先挂入 P 挡再操作电动后备箱", CockpitBannerTone.INFO)
+                    } else {
+                        trunkSimJob?.cancel()
+                        when (act) {
+                            "OPEN" -> {
+                                trunkPhase = "OPENING"
+                                trunkMoveStartMs = System.currentTimeMillis()
+                                trunkMoveDir = "OPEN"
+                                trunkScope.launch(Dispatchers.IO) {
+                                    runCatching { onBridge.setTrunkDirect(CarProperties.TRUNK_OPEN) }
+                                }
+                                FloatingCapsuleBus.updateIfOpen { cur ->
+                                    if (cur is FloatingCapsuleMenu.TrunkControlCapsuleMenu) cur.copy(phase = "OPENING", progress = trunkProgress.coerceAtLeast(0.05f)) else cur
+                                }
+                                val durMs = trunkOpenDurMs.coerceIn(2500L, 15000L)
+                                val startP = trunkProgress.coerceIn(0f, 0.92f)
+                                val startWall = System.currentTimeMillis()
+                                trunkSimJob = trunkScope.launch {
+                                    while (trunkPhase == "OPENING") {
+                                        val elapsed = System.currentTimeMillis() - startWall
+                                        val p = (startP + (1f - startP) * (elapsed.toFloat() / durMs)).coerceIn(0f, 1f)
+                                        trunkProgress = p
+                                        FloatingCapsuleBus.updateIfOpen { cur ->
+                                            if (cur is FloatingCapsuleMenu.TrunkControlCapsuleMenu) cur.copy(phase = "OPENING", progress = p) else cur
+                                        }
+                                        if (p >= 1f) break
+                                        delay(140L)
+                                    }
+                                    if (trunkPhase == "OPENING") {
+                                        trunkPhase = "OPEN"
+                                        trunkProgress = 1f
+                                        onUpdate(snapshot.copy(trunkOpen = true))
+                                        FloatingCapsuleBus.updateIfOpen { cur ->
+                                            if (cur is FloatingCapsuleMenu.TrunkControlCapsuleMenu) cur.copy(phase = "OPEN", progress = 1f) else cur
+                                        }
+                                    }
+                                }
+                            }
+                            "CLOSE" -> {
+                                trunkPhase = "CLOSING"
+                                trunkMoveStartMs = System.currentTimeMillis()
+                                trunkMoveDir = "CLOSE"
+                                trunkScope.launch(Dispatchers.IO) {
+                                    runCatching { onBridge.setTrunkDirect(CarProperties.TRUNK_CLOSE) }
+                                }
+                                FloatingCapsuleBus.updateIfOpen { cur ->
+                                    if (cur is FloatingCapsuleMenu.TrunkControlCapsuleMenu) cur.copy(phase = "CLOSING", progress = trunkProgress.coerceAtMost(0.95f)) else cur
+                                }
+                                val durMs = trunkCloseDurMs.coerceIn(2500L, 15000L)
+                                val startP = trunkProgress.coerceIn(0.08f, 1f)
+                                val startWall = System.currentTimeMillis()
+                                trunkSimJob = trunkScope.launch {
+                                    while (trunkPhase == "CLOSING") {
+                                        val elapsed = System.currentTimeMillis() - startWall
+                                        val p = (startP * (1f - elapsed.toFloat() / durMs)).coerceIn(0f, 1f)
+                                        trunkProgress = p
+                                        FloatingCapsuleBus.updateIfOpen { cur ->
+                                            if (cur is FloatingCapsuleMenu.TrunkControlCapsuleMenu) cur.copy(phase = "CLOSING", progress = p) else cur
+                                        }
+                                        if (p <= 0f) break
+                                        delay(140L)
+                                    }
+                                    if (trunkPhase == "CLOSING") {
+                                        trunkPhase = "CLOSED"
+                                        trunkProgress = 0f
+                                        onUpdate(snapshot.copy(trunkOpen = false))
+                                        FloatingCapsuleBus.updateIfOpen { cur ->
+                                            if (cur is FloatingCapsuleMenu.TrunkControlCapsuleMenu) cur.copy(phase = "CLOSED", progress = 0f) else cur
+                                        }
+                                    }
+                                }
+                            }
+                            else -> {
+                                trunkPhase = "STOPPED"
+                                trunkMoveStartMs = 0L
+                                trunkMoveDir = ""
+                                trunkScope.launch(Dispatchers.IO) {
+                                    runCatching { onBridge.setTrunkDirect(CarProperties.TRUNK_PAUSE) }
+                                }
+                                FloatingCapsuleBus.updateIfOpen { cur ->
+                                    if (cur is FloatingCapsuleMenu.TrunkControlCapsuleMenu) cur.copy(phase = "STOPPED", progress = trunkProgress) else cur
+                                }
                             }
                         }
                     }
@@ -7446,13 +7605,23 @@ private fun ControlScreen(
                     modifier = btnMod2
                 ) {
                     floatingSeatTarget = null
-                    FloatingCapsuleBus.show(
-                        FloatingCapsuleMenu.TrunkControlCapsuleMenu(
-                            phase = trunkPhase,
-                            progress = trunkProgress,
-                            onAction = dispatchTrunkAction
+                    val alreadyOpen = trunkMenuState.menu is FloatingCapsuleMenu.TrunkControlCapsuleMenu
+                    if (!alreadyOpen) {
+                        FloatingCapsuleBus.show(
+                            FloatingCapsuleMenu.TrunkControlCapsuleMenu(
+                                phase = trunkPhase,
+                                progress = trunkProgress,
+                                onAction = dispatchTrunkAction
+                            )
                         )
-                    )
+                    } else {
+                        // 胶囊已弹出状态下再次点下方按钮：按当前状态直接触发开启 / 急停 / 关闭
+                        when (trunkPhase) {
+                            "OPENING", "CLOSING" -> dispatchTrunkAction("STOP")
+                            "OPEN" -> dispatchTrunkAction("CLOSE")
+                            else -> dispatchTrunkAction("OPEN")
+                        }
+                    }
                 }
                 val autoCfgQuick by com.xingyuel.cockpit.automation.AutomationPrefs.config.collectAsState()
                 val curPassMode = autoCfgQuick.passengerScreenMode
@@ -7521,12 +7690,19 @@ private fun ControlScreen(
                         FloatingCapsuleMenu.WiperServiceCapsuleMenu(
                             active = snapshot.wiperServiceOn,
                             onSetActive = { targetOn ->
+                                if (!isParkSafe()) {
+                                    CockpitBannerBus.show("安全提示：请先挂入 P 挡再操作雨刮维修模式", CockpitBannerTone.INFO)
+                                    return@WiperServiceCapsuleMenu
+                                }
                                 onBridge.setToggle(
                                     CarProperties.WIPER_SERVICE_POSITION,
                                     CarProperties.AREA_FRONT_WIPER,
                                     if (targetOn) 1 else 0
                                 )
                                 onUpdate(snapshot.copy(wiperServiceOn = targetOn))
+                                FloatingCapsuleBus.updateIfOpen { cur ->
+                                    if (cur is FloatingCapsuleMenu.WiperServiceCapsuleMenu) cur.copy(active = targetOn) else cur
+                                }
                                 hvacHint = if (targetOn) "已开启雨刮维修位" else "已复位关闭雨刮维修"
                                 CockpitBannerBus.show(hvacHint)
                             }
@@ -7804,34 +7980,6 @@ private fun ControlScreen(
                                 onBridge.setSeatLevel(CarProperties.SEAT_VENTILATION, CarProperties.AREA_SEAT_DRIVER, lv)
                                 onUpdate(snapshot.copy(driverSeatVent = lv))
                             }
-                            "trunk" -> ActionGroupCard(
-                                title = "电动后备箱",
-                                subtitle = if (snapshot.trunkOpen) "已开启" else "已关闭",
-                                buttons = listOf(
-                                    Triple("打开", ui.accent, CarProperties.TRUNK_OPEN),
-                                    Triple("急停", ui.danger, CarProperties.TRUNK_PAUSE),
-                                    Triple("关闭", Color(0xFF64748B), CarProperties.TRUNK_CLOSE)
-                                ),
-                                ui = ui,
-                                modifier = Modifier.fillMaxWidth().fillMaxHeight()
-                            ) { label, cmd ->
-                                val runTrunk = {
-                                    val ok = onBridge.setTrunkDirect(cmd)
-                                    CockpitBannerBus.show(
-                                        if (ok) "电动后备箱：已发送「$label」指令" else "电动后备箱：「$label」未响应（请确认在P挡）"
-                                    )
-                                }
-                                if (cmd == CarProperties.TRUNK_PAUSE) {
-                                    runTrunk()
-                                } else {
-                                    SafetyConfirmBus.ask(
-                                        title = "确认${label}电动后备箱？",
-                                        message = if (cmd == CarProperties.TRUNK_OPEN) "请确认车尾周围无障碍物且车辆处于安全停放状态。" else "请确认后备箱周围无人，避免夹手。",
-                                        confirmLabel = "确认$label",
-                                        onConfirm = runTrunk
-                                    )
-                                }
-                            }
                             "driver_mem" -> MultiLevelCard(
                                 title = "主驾座椅记忆 · 仅P挡有效",
                                 options = listOf("记忆 1", "记忆 2"),
@@ -7859,26 +8007,6 @@ private fun ControlScreen(
                                 val n = !snapshot.hdcOn
                                 onBridge.setToggle(CarProperties.HDC_SWITCH, 0, if (n) 1 else 0)
                                 onUpdate(snapshot.copy(hdcOn = n))
-                            }
-                            "wiper" -> ActionGroupCard(
-                                title = "雨刮维修模式",
-                                subtitle = if (snapshot.wiperServiceOn) "已竖起" else "正常位置",
-                                buttons = listOf(
-                                    Triple("竖起维修", ui.accent, 1),
-                                    Triple("恢复归位", Color(0xFF64748B), 0)
-                                ),
-                                ui = ui,
-                                modifier = Modifier.fillMaxWidth().fillMaxHeight()
-                            ) { _, cmd ->
-                                val n = cmd == 1
-                                SafetyConfirmBus.ask(
-                                    title = if (n) "确认竖起雨刮维修位？" else "确认恢复雨刮归位？",
-                                    message = if (n) "前雨刮将自动移动至挡风玻璃中央维修位置，请确认前挡无遮挡物。" else "请确认前雨刮臂已放回玻璃表面且周围无手部或异物。",
-                                    confirmLabel = if (n) "确认竖起" else "确认归位"
-                                ) {
-                                    onBridge.setToggle(CarProperties.WIPER_SERVICE_POSITION, CarProperties.AREA_FRONT_WIPER, cmd)
-                                    onUpdate(snapshot.copy(wiperServiceOn = n))
-                                }
                             }
                         }
                     }

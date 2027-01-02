@@ -70,7 +70,7 @@ fun CarPhoneLinkOverlay(
     var ip2 by remember(st.targetIp, st.localIp) { mutableStateOf(initOctets[1]) }
     var ip3 by remember(st.targetIp, st.localIp) { mutableStateOf(initOctets[2]) }
     var ip4 by remember(st.targetIp, st.localIp) { mutableStateOf(initOctets[3]) }
-    var showManualIpModal by remember { mutableStateOf(false) }
+    // 手动填 IP 已由自动网关直连 + UDP 广播取代
     val _linkCfg = androidx.compose.ui.platform.LocalConfiguration.current
     val isCompact = LocalCompactLayout.current || _linkCfg.screenHeightDp > _linkCfg.screenWidthDp || _linkCfg.screenWidthDp < 560
     val linkUiPrefs = remember(context) { context.getSharedPreferences("binz_link_ui", Context.MODE_PRIVATE) }
@@ -508,40 +508,51 @@ fun CarPhoneLinkOverlay(
                                     )
                                 }
                                 val xylPrefs = remember(context) { context.getSharedPreferences("xyl_prefs", Context.MODE_PRIVATE) }
-                                var autoWifiOn by remember { mutableStateOf(xylPrefs.getBoolean("auto_wifi_on", false)) }
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(50))
-                                        .background(if (autoWifiOn) accent.copy(alpha = 0.18f) else bgCard)
-                                        .border(1.dp, if (autoWifiOn) accent else border, RoundedCornerShape(50))
-                                        .clickable {
-                                            autoWifiOn = !autoWifiOn
-                                            xylPrefs.edit().putBoolean("auto_wifi_on", autoWifiOn).apply()
-                                            CockpitBannerBus.show(if (autoWifiOn) "已开启：上车自动开启 Wi-Fi" else "已关闭上车自动开启 Wi-Fi")
-                                        }
-                                        .padding(horizontal = 8.dp, vertical = 3.dp)
-                                ) {
-                                    Text(
-                                        if (autoWifiOn) "自启WiFi:开" else "自启WiFi:关",
-                                        color = if (autoWifiOn) accent else textSecondary,
-                                        fontSize = 9.5.sp,
-                                        fontWeight = FontWeight.Bold
+                                var autoNetMode by remember {
+                                    mutableStateOf(
+                                        xylPrefs.getString("auto_net_mode", null)
+                                            ?: if (xylPrefs.getBoolean("auto_wifi_on", false)) "wifi" else "off"
                                     )
                                 }
-                                Box(
+                                Row(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(50))
                                         .background(bgCard)
                                         .border(1.dp, border, RoundedCornerShape(50))
-                                        .clickable { showManualIpModal = true }
-                                        .padding(horizontal = 10.dp, vertical = 3.dp)
+                                        .padding(2.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(
-                                        "手动填IP",
-                                        color = textPrimary,
-                                        fontSize = 10.5.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
+                                    listOf(
+                                        "wifi" to "开WiFi",
+                                        "hotspot" to "开热点",
+                                        "off" to "关闭"
+                                    ).forEach { (modeId, lbl) ->
+                                        val sel = autoNetMode == modeId
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(50))
+                                                .background(if (sel) accent.copy(alpha = 0.22f) else Color.Transparent)
+                                                .clickable {
+                                                    autoNetMode = modeId
+                                                    xylPrefs.edit()
+                                                        .putString("auto_net_mode", modeId)
+                                                        .putBoolean("auto_wifi_on", modeId == "wifi")
+                                                        .apply()
+                                                    CarPhoneLinkManager.applyAutoNetMode(context, modeId, showFeedback = true)
+                                                }
+                                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                                        ) {
+                                            Text(
+                                                lbl,
+                                                color = if (sel) accent else textSecondary,
+                                                fontSize = 9.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1095,122 +1106,6 @@ fun CarPhoneLinkOverlay(
             }
         }
 
-        // 手动填写 IP 弹窗（点「手动填IP」弹出，保存后自动收起并连接）
-        if (showManualIpModal) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.48f))
-                    .clickable { showManualIpModal = false },
-                contentAlignment = Alignment.Center
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth(0.94f)
-                        .widthIn(max = 420.dp)
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(bgMain)
-                        .border(1.2.dp, accent.copy(alpha = 0.6f), RoundedCornerShape(20.dp))
-                        .noRippleClickable {}
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text("手动填写对端 IP", color = textPrimary, fontSize = 14.5.sp, fontWeight = FontWeight.ExtraBold)
-                    Text("前两段默认 192.168（可修改），填好后两段点保存即可连接", color = textSecondary, fontSize = 11.sp)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        @Composable
-                        fun IpOctetBox(
-                            value: String,
-                            placeholder: String,
-                            onChange: (String) -> Unit,
-                            modifier: Modifier
-                        ) {
-                            Box(
-                                modifier = modifier
-                                    .height(40.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(bgCard)
-                                    .border(1.dp, if (value.isNotBlank()) accent.copy(alpha = 0.6f) else border, RoundedCornerShape(10.dp))
-                                    .padding(horizontal = 4.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                if (value.isEmpty()) {
-                                    Text(placeholder, color = textSecondary.copy(alpha = 0.55f), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                }
-                                BasicTextField(
-                                    value = value,
-                                    onValueChange = { raw ->
-                                        val digits = raw.filter { it.isDigit() }.take(3)
-                                        if (digits.isEmpty() || (digits.toIntOrNull() ?: 999) <= 255) {
-                                            onChange(digits)
-                                        }
-                                    },
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                    textStyle = TextStyle(
-                                        color = textPrimary,
-                                        fontSize = 13.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        textAlign = TextAlign.Center
-                                    ),
-                                    cursorBrush = SolidColor(accent),
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
-                        }
-                        IpOctetBox(ip1, "192", { ip1 = it }, Modifier.weight(1f))
-                        Text(".", color = textSecondary, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
-                        IpOctetBox(ip2, "168", { ip2 = it }, Modifier.weight(1f))
-                        Text(".", color = textSecondary, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
-                        IpOctetBox(ip3, "xx", { ip3 = it }, Modifier.weight(1f))
-                        Text(".", color = textSecondary, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
-                        IpOctetBox(ip4, "xx", { ip4 = it }, Modifier.weight(1f))
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .weight(1.2f)
-                                .height(38.dp)
-                                .clip(RoundedCornerShape(50))
-                                .background(accent)
-                                .clickable {
-                                    val a = ip1.ifBlank { "192" }
-                                    val b = ip2.ifBlank { "168" }
-                                    val c = ip3.trim()
-                                    val d = ip4.trim()
-                                    if (c.isNotBlank() && d.isNotBlank()) {
-                                        CarPhoneLinkManager.setTargetIp(context, "$a.$b.$c.$d")
-                                        CarPhoneLinkManager.testWifiConnection()
-                                        showManualIpModal = false
-                                    }
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text("保存并连接", color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
-                        }
-                        Box(
-                            modifier = Modifier
-                                .weight(0.8f)
-                                .height(38.dp)
-                                .clip(RoundedCornerShape(50))
-                                .background(bgCard)
-                                .border(1.dp, border, RoundedCornerShape(50))
-                                .clickable { showManualIpModal = false },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text("取消", color = textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-            }
-        }
     }
         }
     }

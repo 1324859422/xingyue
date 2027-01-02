@@ -171,7 +171,7 @@ object AutomationEngine {
             OneOsWheelKeyController.start(
                 context = ctx,
                 onModeAction = { action -> dispatchModeAction(ctx, action) },
-                onMediaKey = { code -> sendMediaKey(ctx, code) }
+                onMediaKey = { code -> handleSmartMediaKey(ctx, code) }
             )
         } else {
             OneOsWheelKeyController.stop()
@@ -442,14 +442,83 @@ object AutomationEngine {
     fun dispatchModeAction(ctx: Context, action: ModeKeyAction) {
         when (action) {
             ModeKeyAction.NONE -> Unit
-            ModeKeyAction.PLAY_PAUSE -> sendMediaKey(ctx, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
-            ModeKeyAction.NEXT_TRACK -> sendMediaKey(ctx, KeyEvent.KEYCODE_MEDIA_NEXT)
-            ModeKeyAction.PREV_TRACK -> sendMediaKey(ctx, KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+            ModeKeyAction.PLAY_PAUSE -> handleSmartMediaKey(ctx, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+            ModeKeyAction.NEXT_TRACK -> handleSmartMediaKey(ctx, KeyEvent.KEYCODE_MEDIA_NEXT)
+            ModeKeyAction.PREV_TRACK -> handleSmartMediaKey(ctx, KeyEvent.KEYCODE_MEDIA_PREVIOUS)
             ModeKeyAction.OPEN_360 -> AdvancedVhalBridge.launchAvm360(ctx)
             ModeKeyAction.TOGGLE_CLUSTER -> callbacks?.onToggleClusterProjection()
             ModeKeyAction.TOGGLE_DAY_NIGHT -> callbacks?.onToggleDayNightTheme()
             ModeKeyAction.GO_HOME -> callbacks?.onGoHome()
             ModeKeyAction.OPEN_BINZ -> callbacks?.onBringBinzToFront()
+        }
+    }
+
+    @Volatile
+    private var lastMediaOwner: String = "BUILTIN" // "BUILTIN" or "EXTERNAL"
+    private var extFallbackRunnable: Runnable? = null
+
+    fun markBuiltinMediaActive() {
+        lastMediaOwner = "BUILTIN"
+    }
+
+    fun markExternalMediaActive() {
+        lastMediaOwner = "EXTERNAL"
+    }
+
+    /**
+     * V17.24 方向盘媒体键智能接管：
+     * 1. 内置播放器正在播 -> 拦截控自己，防双声道
+     * 2. 外部播放器正在播 -> 放行原车逻辑
+     * 3. 两边都暂停 -> 优先按最后活跃播放器；若最后是车外，放行后 1.1s 内检测未出声则自动兜底回退内置播放器续播
+     */
+    fun handleSmartMediaKey(ctx: Context, keyCode: Int) {
+        val musicState = com.xingyuel.cockpit.music.UnifiedMusicController.state.value
+        val builtinPlaying = musicState.isPlaying || musicState.isBuffering
+        val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+        val systemMusicActive = runCatching { am?.isMusicActive == true }.getOrDefault(false)
+        val externalPlaying = systemMusicActive && !builtinPlaying
+
+        fun dispatchBuiltin() {
+            lastMediaOwner = "BUILTIN"
+            when (keyCode) {
+                KeyEvent.KEYCODE_MEDIA_NEXT -> com.xingyuel.cockpit.music.UnifiedMusicController.playNext()
+                KeyEvent.KEYCODE_MEDIA_PREVIOUS -> com.xingyuel.cockpit.music.UnifiedMusicController.playPrev()
+                else -> com.xingyuel.cockpit.music.UnifiedMusicController.togglePlayPause()
+            }
+        }
+
+        // 取消上次未触发的兜底检测
+        extFallbackRunnable?.let { mainHandler.removeCallbacks(it) }
+        extFallbackRunnable = null
+
+        when {
+            builtinPlaying -> {
+                dispatchBuiltin()
+            }
+            externalPlaying -> {
+                lastMediaOwner = "EXTERNAL"
+                sendMediaKey(ctx, keyCode)
+            }
+            lastMediaOwner == "BUILTIN" && musicState.currentTrack != null && musicState.currentTrack.sourceType != com.xingyuel.cockpit.music.SourceType.EXTERNAL -> {
+                dispatchBuiltin()
+            }
+            else -> {
+                // 两边都暂停且最后一次是车外：先放行给车外，1.1s 后检测是否真正起播
+                sendMediaKey(ctx, keyCode)
+                if (keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE || keyCode == KeyEvent.KEYCODE_MEDIA_PLAY) {
+                    val check = Runnable {
+                        val extNow = runCatching { am?.isMusicActive == true }.getOrDefault(false)
+                        val biNow = com.xingyuel.cockpit.music.UnifiedMusicController.state.value.isPlaying
+                        if (!extNow && !biNow && com.xingyuel.cockpit.music.UnifiedMusicController.state.value.currentTrack != null) {
+                            lastMediaOwner = "BUILTIN"
+                            com.xingyuel.cockpit.music.UnifiedMusicController.autoResumeLastTrack()
+                            com.xingyuel.cockpit.ui.CockpitBannerBus.show("车外播放器未响应，已自动续播内置音乐")
+                        }
+                    }
+                    extFallbackRunnable = check
+                    mainHandler.postDelayed(check, 1100L)
+                }
+            }
         }
     }
 

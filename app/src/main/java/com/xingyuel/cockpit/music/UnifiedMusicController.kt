@@ -276,14 +276,29 @@ object UnifiedMusicController {
             val track = st.currentTrack ?: return@runOnMain
             if (track.sourceType == SourceType.EXTERNAL) return@runOnMain
             if (st.isPlaying) return@runOnMain
+            val savedPos = st.positionMs.takeIf {
+                it > 2_000L && (track.durationMs <= 0L || it < track.durationMs - 5_000L)
+            } ?: 0L
+            com.xingyuel.cockpit.automation.AutomationEngine.markBuiltinMediaActive()
             playJob?.cancel()
             playJob = scope.launch {
-                playTrackInternal(track, keepQueue = true, isRetry = false)
-                val targetPos = st.positionMs
-                if (targetPos > 2_000L && (track.durationMs <= 0L || targetPos < track.durationMs - 5_000L)) {
-                    delay(450L)
-                    seekTo(targetPos)
-                }
+                playTrackInternal(track, keepQueue = true, isRetry = false, startPositionMs = savedPos)
+            }
+        }
+    }
+
+    /**
+     * V17.24 按音源断点续播：切回原音源后点播放直接恢复该音源记忆的歌曲与进度（不跳回第一首）
+     */
+    fun resumeSourceTrack(track: TrackItem, positionMs: Long) {
+        runOnMain {
+            val safePos = positionMs.takeIf {
+                it > 2_000L && (track.durationMs <= 0L || it < track.durationMs - 5_000L)
+            } ?: 0L
+            com.xingyuel.cockpit.automation.AutomationEngine.markBuiltinMediaActive()
+            playJob?.cancel()
+            playJob = scope.launch {
+                playTrackInternal(track, keepQueue = true, isRetry = false, startPositionMs = safePos)
             }
         }
     }
@@ -546,7 +561,9 @@ object UnifiedMusicController {
     }
 
     private fun saveCurrentIntoSourceMap(st: UnifiedPlayerState): Map<SourceType, SourceTabState> {
-        val snap = SourceTabState(
+        val prev = st.sourceStates[st.activeSource] ?: SourceTabState()
+        val ownTrack = st.currentTrack?.takeIf { it.sourceType == st.activeSource }
+        val updatedCur = prev.copy(
             rightTab = st.rightTab,
             recommendations = st.recommendations,
             playlists = st.playlists,
@@ -555,9 +572,18 @@ object UnifiedMusicController {
             searchQuery = st.searchQuery,
             searchResults = st.searchResults,
             queue = st.queue,
-            queueIndex = st.queueIndex
+            queueIndex = st.queueIndex,
+            lastTrack = ownTrack ?: prev.lastTrack,
+            lastPositionMs = if (ownTrack != null) st.positionMs else prev.lastPositionMs
         )
-        return st.sourceStates + (st.activeSource to snap)
+        var map = st.sourceStates + (st.activeSource to updatedCur)
+        // 若正在播的歌曲属于另一个音源，也同步刷新它自己的断点进度
+        val playing = st.currentTrack
+        if (playing != null && playing.sourceType != st.activeSource) {
+            val playPrev = map[playing.sourceType] ?: SourceTabState()
+            map = map + (playing.sourceType to playPrev.copy(lastTrack = playing, lastPositionMs = st.positionMs))
+        }
+        return map
     }
 
     fun selectSource(source: SourceType) {
@@ -791,19 +817,34 @@ object UnifiedMusicController {
         }
     }
 
-    private suspend fun playTrackInternal(track: TrackItem, keepQueue: Boolean, isRetry: Boolean) {
+    private suspend fun playTrackInternal(
+        track: TrackItem,
+        keepQueue: Boolean,
+        isRetry: Boolean,
+        startPositionMs: Long = 0L
+    ) {
         persistCurrentBiliPosition()
+        com.xingyuel.cockpit.automation.AutomationEngine.markBuiltinMediaActive()
         val provider = providerFor(track.sourceType) ?: run {
             _state.update { it.copy(lastError = "不支持的音源: ${track.sourceType.label}") }
             return
         }
-        _state.update {
-            it.copy(
+        _state.update { st ->
+            val srcPrev = st.sourceStates[track.sourceType] ?: SourceTabState()
+            val updatedMap = st.sourceStates + (
+                track.sourceType to srcPrev.copy(
+                    lastTrack = track,
+                    lastPositionMs = if (startPositionMs > 0L) startPositionMs else 0L
+                )
+            )
+            st.copy(
                 currentTrack = track,
+                sourceStates = updatedMap,
+                positionMs = startPositionMs.coerceAtLeast(0L),
                 isBuffering = true,
                 lastError = "",
                 statusMessage = if (isRetry) "重新获取音频流…" else "正在缓冲 ${track.title}…",
-                lyrics = if (keepQueue && isRetry) it.lyrics else emptyList(),
+                lyrics = if (keepQueue && isRetry) st.lyrics else emptyList(),
                 activeLyricIndex = -1
             )
         }
@@ -868,18 +909,23 @@ object UnifiedMusicController {
             mediaItemBuilder.setMimeType(stream.mimeType)
         }
 
-        exo.setMediaItem(mediaItemBuilder.build())
+        // V17.24 直接在 setMediaItem 中传入初始续播位置（B站若未传 startPositionMs 则读自身断点）
+        val initialPos = when {
+            startPositionMs > 2_000L -> startPositionMs
+            track.sourceType == SourceType.BILIBILI -> {
+                val savedPos = bilibiliProvider?.getResumePosition(track.extra["bvid"].orEmpty().ifBlank { track.id }) ?: 0L
+                if (savedPos > 3_000L && (track.durationMs <= 0L || savedPos < track.durationMs - 5_000L)) savedPos else 0L
+            }
+            else -> 0L
+        }
+        if (initialPos > 0L) {
+            exo.setMediaItem(mediaItemBuilder.build(), initialPos)
+        } else {
+            exo.setMediaItem(mediaItemBuilder.build())
+        }
         exo.playbackParameters = PlaybackParameters(_state.value.playbackSpeed)
         exo.volume = if (_state.value.sceneDucked) 0.28f else 1.0f
         exo.prepare()
-
-        // B站音频自动恢复上次播放进度
-        if (track.sourceType == SourceType.BILIBILI) {
-            val savedPos = bilibiliProvider?.getResumePosition(track.extra["bvid"].orEmpty().ifBlank { track.id }) ?: 0L
-            if (savedPos > 3_000L && (track.durationMs <= 0L || savedPos < track.durationMs - 5_000L)) {
-                exo.seekTo(savedPos)
-            }
-        }
         exo.playWhenReady = true
         _state.update {
             it.copy(

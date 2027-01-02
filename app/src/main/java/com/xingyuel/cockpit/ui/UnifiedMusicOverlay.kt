@@ -470,7 +470,13 @@ private fun PlayerControlColumn(
 ) {
     val isExternalMode = state.activeSource == SourceType.EXTERNAL
     val isSourceTrackMatch = !isExternalMode && state.currentTrack?.sourceType == state.activeSource
-    val track = if (isSourceTrackMatch) state.currentTrack else null
+    val srcTabState = state.sourceStates[state.activeSource]
+    val rememberedTrack = if (!isExternalMode && !isSourceTrackMatch) srcTabState?.lastTrack else null
+    val rememberedPosMs = if (!isExternalMode && !isSourceTrackMatch) (srcTabState?.lastPositionMs ?: 0L) else 0L
+    val track = when {
+        isSourceTrackMatch -> state.currentTrack
+        else -> rememberedTrack
+    }
     val liked = track != null && state.likedIds.contains(track.uniqueKey)
     val effectiveIsPlaying = when {
         isExternalMode -> externalIsPlaying
@@ -480,11 +486,13 @@ private fun PlayerControlColumn(
     val effectivePosMs = when {
         isExternalMode -> externalPositionMs
         isSourceTrackMatch -> state.positionMs
+        rememberedTrack != null -> rememberedPosMs
         else -> 0L
     }
     val effectiveDurMs = when {
         isExternalMode -> externalDurationMs
         isSourceTrackMatch -> state.durationMs
+        rememberedTrack != null -> rememberedTrack.durationMs
         else -> 0L
     }
     val displayTitle = when {
@@ -707,7 +715,8 @@ private fun PlayerControlColumn(
                         when {
                             isExternalMode -> onExternalPlayPause()
                             isSourceTrackMatch -> UnifiedMusicController.togglePlayPause()
-                            state.queue.isNotEmpty() -> UnifiedMusicController.playFromList(state.queue, 0)
+                            rememberedTrack != null -> UnifiedMusicController.resumeSourceTrack(rememberedTrack, rememberedPosMs)
+                            state.queue.isNotEmpty() -> UnifiedMusicController.playFromList(state.queue, state.queueIndex.coerceIn(0, state.queue.lastIndex))
                             state.recommendations.isNotEmpty() -> UnifiedMusicController.playFromList(state.recommendations, 0)
                             else -> CockpitBannerBus.show("请先在右侧选择「${state.activeSource.shortLabel}」要播放的歌曲")
                         }

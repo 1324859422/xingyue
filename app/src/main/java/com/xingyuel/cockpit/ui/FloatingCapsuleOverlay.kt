@@ -162,9 +162,12 @@ fun GlobalFloatingCapsuleOverlay(
         CockpitBannerBus.dismiss(item.id)
     }
 
-    LaunchedEffect(menuState.token, activeMenu != null, interactionHeld) {
+    LaunchedEffect(menuState.token, activeMenu, interactionHeld) {
         val m = activeMenu ?: return@LaunchedEffect
         if (interactionHeld) return@LaunchedEffect
+        if (m is FloatingCapsuleMenu.TrunkControlCapsuleMenu && (m.phase == "OPENING" || m.phase == "OPEN")) {
+            return@LaunchedEffect
+        }
         delay(m.autoDismissMs)
         FloatingCapsuleBus.dismiss()
     }
@@ -182,7 +185,8 @@ fun GlobalFloatingCapsuleOverlay(
     val blocksOutsideTouch = activeMenu != null &&
         activeMenu !is FloatingCapsuleMenu.SeatLevelMenu &&
         activeMenu !is FloatingCapsuleMenu.PassengerScreenMenu &&
-        activeMenu !is FloatingCapsuleMenu.DayNightCapsuleMenu
+        activeMenu !is FloatingCapsuleMenu.DayNightCapsuleMenu &&
+        activeMenu !is FloatingCapsuleMenu.TrunkControlCapsuleMenu
 
     Box(modifier = Modifier.fillMaxSize()) {
         // 层 1：点击外部收起交互式悬浮胶囊（档位/副驾屏快捷胶囊不遮挡不拦截，可连续点底栏原地换挡）
@@ -523,6 +527,7 @@ fun GlobalFloatingCapsuleOverlay(
                     }
 
                     is FloatingCapsuleMenu.TrunkControlCapsuleMenu -> {
+                        val isMoving = menu.phase == "OPENING" || menu.phase == "CLOSING"
                         val phaseLabel = when (menu.phase) {
                             "OPENING" -> "打开中…"
                             "CLOSING" -> "关闭中…"
@@ -539,139 +544,228 @@ fun GlobalFloatingCapsuleOverlay(
                         }
                         val animPhaseCol by androidx.compose.animation.animateColorAsState(
                             targetValue = phaseColor,
-                            animationSpec = tween(220),
+                            animationSpec = tween(260),
                             label = "trunk_capsule_col"
                         )
                         val animProg by androidx.compose.animation.core.animateFloatAsState(
                             targetValue = menu.progress.coerceIn(0f, 1f),
-                            animationSpec = tween(300),
+                            animationSpec = tween(260),
                             label = "trunk_capsule_prog"
                         )
                         Column(
                             modifier = Modifier
-                                .shadow(16.dp, RoundedCornerShape(24.dp))
-                                .clip(RoundedCornerShape(24.dp))
+                                .widthIn(min = 320.dp)
+                                .shadow(18.dp, RoundedCornerShape(26.dp))
+                                .clip(RoundedCornerShape(26.dp))
                                 .background(capsuleBg)
-                                .border(1.5.dp, animPhaseCol.copy(alpha = 0.8f), RoundedCornerShape(24.dp))
+                                .border(1.5.dp, animPhaseCol.copy(alpha = 0.85f), RoundedCornerShape(26.dp))
                                 .noRippleClickable {}
-                                .padding(horizontal = 18.dp, vertical = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(9.dp),
+                                .padding(horizontal = 22.dp, vertical = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             Row(
+                                modifier = Modifier.width(292.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Text("电动后备箱", color = capsuleTextPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.ExtraBold)
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(999.dp))
-                                        .background(animPhaseCol.copy(alpha = 0.18f))
-                                        .padding(horizontal = 10.dp, vertical = 3.dp)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Text(phaseLabel, color = animPhaseCol, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                    Text("电动后备箱", color = capsuleTextPrimary, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(animPhaseCol.copy(alpha = 0.2f))
+                                            .padding(horizontal = 10.dp, vertical = 3.dp)
+                                    ) {
+                                        Text(
+                                            if (isMoving) "$phaseLabel ${(animProg * 100f).toInt()}%" else phaseLabel,
+                                            color = animPhaseCol,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
                                 }
                                 Box(
                                     modifier = Modifier
-                                        .size(30.dp)
+                                        .size(32.dp)
                                         .clip(CircleShape)
                                         .background(capsulePillBg)
                                         .noRippleClickable { FloatingCapsuleBus.dismiss() },
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Text("×", color = capsuleTextSecondary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                    Text("×", color = capsuleTextSecondary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
-                            if (menu.phase == "OPENING" || menu.phase == "CLOSING" || menu.phase == "OPEN" || menu.phase == "STOPPED") {
+                            if (menu.phase != "CLOSED") {
                                 Box(
                                     modifier = Modifier
-                                        .width(240.dp)
-                                        .height(6.dp)
+                                        .width(292.dp)
+                                        .height(7.dp)
                                         .clip(RoundedCornerShape(999.dp))
                                         .background(capsulePillBg)
                                 ) {
                                     Box(
                                         modifier = Modifier
-                                            .fillMaxWidth(animProg.coerceAtLeast(0.06f))
+                                            .fillMaxWidth(animProg.coerceAtLeast(0.05f))
                                             .fillMaxHeight()
                                             .clip(RoundedCornerShape(999.dp))
                                             .background(animPhaseCol)
                                     )
                                 }
                             }
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                listOf(
-                                    Triple("OPEN", "打开", Color(0xFF0EA5E9)),
-                                    Triple("STOP", "急停", Color(0xFFEF4444)),
-                                    Triple("CLOSE", "关闭", Color(0xFF64748B))
-                                ).forEach { (act, lbl, col) ->
-                                    val highlight = (act == "OPEN" && (menu.phase == "OPENING" || menu.phase == "OPEN")) ||
-                                        (act == "STOP" && menu.phase == "STOPPED") ||
-                                        (act == "CLOSE" && menu.phase == "CLOSING")
+                            androidx.compose.animation.AnimatedContent(
+                                targetState = isMoving,
+                                transitionSpec = {
+                                    (fadeIn(tween(240)) + scaleIn(tween(240), initialScale = 0.94f)) togetherWith
+                                        (fadeOut(tween(200)) + scaleOut(tween(200), targetScale = 0.94f))
+                                },
+                                label = "trunk_btn_morph"
+                            ) { moving ->
+                                if (moving) {
+                                    // 运行态：平滑渐变为一个大的红色急停按钮
                                     Box(
                                         modifier = Modifier
+                                            .width(292.dp)
+                                            .height(48.dp)
                                             .clip(RoundedCornerShape(999.dp))
-                                            .background(if (highlight || act == "STOP") col else capsulePillBg)
-                                            .border(1.dp, col.copy(alpha = 0.7f), RoundedCornerShape(999.dp))
-                                            .bubbleClickable { menu.onAction(act) }
-                                            .padding(horizontal = 18.dp, vertical = 8.dp),
+                                            .background(Color(0xFFEF4444))
+                                            .border(1.5.dp, Color(0xFFFCA5A5).copy(alpha = 0.7f), RoundedCornerShape(999.dp))
+                                            .bubbleClickable { menu.onAction("STOP") },
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Text(
-                                            lbl,
-                                            color = if (highlight || act == "STOP") Color.White else capsuleTextPrimary,
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.ExtraBold
+                                            "■  急停",
+                                            color = Color.White,
+                                            fontSize = 16.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            letterSpacing = 1.sp
                                         )
                                     }
+                                } else {
+                                    // 静止态：仅显示「开启」与「关闭」双按钮（无急停）
+                                    Row(
+                                        modifier = Modifier.width(292.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        listOf(
+                                            Triple("OPEN", "开启", Color(0xFF0EA5E9)),
+                                            Triple("CLOSE", "关闭", Color(0xFF64748B))
+                                        ).forEach { (act, lbl, col) ->
+                                            val highlight = (act == "OPEN" && menu.phase == "OPEN")
+                                            Box(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .height(48.dp)
+                                                    .clip(RoundedCornerShape(999.dp))
+                                                    .background(if (highlight) Color(0xFF10B981) else if (act == "OPEN") col else capsulePillBg)
+                                                    .border(
+                                                        1.2.dp,
+                                                        if (highlight) Color(0xFF6EE7B7) else col.copy(alpha = 0.75f),
+                                                        RoundedCornerShape(999.dp)
+                                                    )
+                                                    .bubbleClickable { menu.onAction(act) },
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    lbl,
+                                                    color = if (highlight || act == "OPEN") Color.White else capsuleTextPrimary,
+                                                    fontSize = 15.sp,
+                                                    fontWeight = FontWeight.ExtraBold
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
+                            }
+                            if (menu.phase == "OPENING" || menu.phase == "OPEN") {
+                                Text(
+                                    "尾门未关闭 · 胶囊保持驻留（点右上角 × 关闭）",
+                                    color = capsuleTextSecondary,
+                                    fontSize = 10.5.sp
+                                )
                             }
                         }
                     }
 
                     is FloatingCapsuleMenu.WiperServiceCapsuleMenu -> {
                         val activeCol = if (menu.active) Color(0xFF0EA5E9) else accent
-                        Row(
+                        Column(
                             modifier = Modifier
-                                .shadow(14.dp, RoundedCornerShape(999.dp))
-                                .clip(RoundedCornerShape(999.dp))
+                                .widthIn(min = 320.dp)
+                                .shadow(18.dp, RoundedCornerShape(26.dp))
+                                .clip(RoundedCornerShape(26.dp))
                                 .background(capsuleBg)
-                                .border(1.4.dp, activeCol.copy(alpha = 0.78f), RoundedCornerShape(999.dp))
+                                .border(1.5.dp, activeCol.copy(alpha = 0.85f), RoundedCornerShape(26.dp))
                                 .noRippleClickable {}
-                                .padding(horizontal = 16.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                .padding(horizontal = 22.dp, vertical = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(11.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            Text("雨刮维修", color = capsuleTextPrimary, fontSize = 13.5.sp, fontWeight = FontWeight.ExtraBold)
-                            listOf(true to "开启维修位", false to "复位关闭").forEach { (target, lbl) ->
-                                val sel = menu.active == target
-                                val col = if (target) Color(0xFF0EA5E9) else Color(0xFF64748B)
+                            Row(
+                                modifier = Modifier.width(292.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text("雨刮维修模式", color = capsuleTextPrimary, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(activeCol.copy(alpha = 0.18f))
+                                            .padding(horizontal = 10.dp, vertical = 3.dp)
+                                    ) {
+                                        Text(
+                                            if (menu.active) "已竖起" else "正常位 · 仅P挡",
+                                            color = activeCol,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
                                 Box(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(999.dp))
-                                        .background(if (sel) col else capsulePillBg)
-                                        .border(1.dp, if (sel) col else capsuleBorder, RoundedCornerShape(999.dp))
-                                        .bubbleClickable {
-                                            menu.onSetActive(target)
-                                            FloatingCapsuleBus.updateIfOpen { cur ->
-                                                if (cur is FloatingCapsuleMenu.WiperServiceCapsuleMenu) cur.copy(active = target) else cur
-                                            }
-                                        }
-                                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                                        .size(32.dp)
+                                        .clip(CircleShape)
+                                        .background(capsulePillBg)
+                                        .noRippleClickable { FloatingCapsuleBus.dismiss() },
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Text(lbl, color = if (sel) Color.White else capsuleTextPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.ExtraBold)
+                                    Text("×", color = capsuleTextSecondary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
-                            Box(
-                                modifier = Modifier
-                                    .size(30.dp)
-                                    .clip(CircleShape)
-                                    .background(capsulePillBg)
-                                    .noRippleClickable { FloatingCapsuleBus.dismiss() },
-                                contentAlignment = Alignment.Center
+                            Row(
+                                modifier = Modifier.width(292.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                Text("×", color = capsuleTextSecondary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                listOf(true to "开启维修位", false to "复位归位").forEach { (target, lbl) ->
+                                    val sel = menu.active == target
+                                    val col = if (target) Color(0xFF0EA5E9) else Color(0xFF64748B)
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(46.dp)
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(if (sel) col else capsulePillBg)
+                                            .border(1.2.dp, if (sel) col else capsuleBorder, RoundedCornerShape(999.dp))
+                                            .bubbleClickable {
+                                                menu.onSetActive(target)
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            lbl,
+                                            color = if (sel) Color.White else capsuleTextPrimary,
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

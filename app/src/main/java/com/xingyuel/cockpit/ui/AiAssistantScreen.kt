@@ -33,6 +33,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import kotlinx.coroutines.Dispatchers
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -1169,7 +1170,9 @@ fun AiAssistantScreen(
                             .clip(RoundedCornerShape(999.dp))
                             .background(btnBg)
                             .bubbleClickable {
-                                if (DoubaoRealtimeCallManager.isActive) DoubaoRealtimeCallManager.stop()
+                                if (DoubaoRealtimeCallManager.isActive) {
+                                    scope.launch(Dispatchers.IO) { DoubaoRealtimeCallManager.stop() }
+                                }
                                 toggleVoiceButton()
                             }
                             .padding(horizontal = 11.dp),
@@ -1184,9 +1187,11 @@ fun AiAssistantScreen(
                             .clip(RoundedCornerShape(999.dp))
                             .background(if (!config.continuousMode) accentSoft else Color.Transparent)
                             .bubbleClickable {
-                                config = config.copy(continuousMode = false)
-                                AiConfigStore.save(context, config)
+                                if (!config.continuousMode && !continuousActive) return@bubbleClickable
+                                val nextCfg = config.copy(continuousMode = false)
+                                config = nextCfg
                                 if (continuousActive) endContinuousSession("已切回单次模式")
+                                scope.launch(Dispatchers.IO) { AiConfigStore.save(context, nextCfg) }
                                 CockpitBannerBus.show("已切回单次语音模式")
                             }
                             .padding(horizontal = 9.dp),
@@ -1200,9 +1205,13 @@ fun AiAssistantScreen(
                             .clip(RoundedCornerShape(999.dp))
                             .background(if (config.continuousMode) accent else Color.Transparent)
                             .bubbleClickable {
-                                if (DoubaoRealtimeCallManager.isActive) DoubaoRealtimeCallManager.stop()
-                                config = config.copy(continuousMode = true)
-                                AiConfigStore.save(context, config)
+                                if (config.continuousMode) return@bubbleClickable
+                                val nextCfg = config.copy(continuousMode = true)
+                                config = nextCfg
+                                if (DoubaoRealtimeCallManager.isActive) {
+                                    scope.launch(Dispatchers.IO) { DoubaoRealtimeCallManager.stop() }
+                                }
+                                scope.launch(Dispatchers.IO) { AiConfigStore.save(context, nextCfg) }
                                 CockpitBannerBus.show("已开启连续对话模式（与实时通话互斥）")
                             }
                             .padding(horizontal = 9.dp),

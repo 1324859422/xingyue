@@ -249,8 +249,8 @@ class MicVadRecorder(context: Context) {
 
     fun stop() {
         running.set(false)
-        releaseAudio()
         workerThread = null
+        Thread({ releaseAudio() }, "BinzVad-Release").start()
     }
 
     private fun releaseAudio() {
