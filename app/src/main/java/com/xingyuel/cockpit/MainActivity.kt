@@ -1475,8 +1475,11 @@ private fun CockpitApp(
                     am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PAUSE))
                     am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PAUSE))
                 }
+                kotlinx.coroutines.delay(260L)
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    com.xingyuel.cockpit.music.UnifiedMusicController.autoResumeLastTrack()
+                }
             }
-            com.xingyuel.cockpit.music.UnifiedMusicController.autoResumeLastTrack()
         }
         FloatingBallActions.onOpenMusicPlayer = {
             com.xingyuel.cockpit.music.UnifiedMusicController.openFullPlayer()
@@ -2912,18 +2915,28 @@ private fun CockpitApp(
                                         }
                                     }
                                     HorizontalDivider(color = ui.border.copy(alpha = 0.6f), thickness = 1.dp)
+                                    val syncCarOn = autoCfgDayNight.dayNightEnabled
+                                    val followCarOn = autoCfgDayNight.followCarDayNight
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(10.dp))
-                                            .background(ui.bgPanel)
+                                            .background(if (syncCarOn) ui.accent.copy(alpha = 0.10f) else ui.bgPanel)
+                                            .border(
+                                                1.dp,
+                                                if (syncCarOn) ui.accent.copy(alpha = 0.45f) else Color.Transparent,
+                                                RoundedCornerShape(10.dp)
+                                            )
                                             .bubbleClickable {
-                                                val next = !autoCfgDayNight.dayNightEnabled
+                                                val next = !syncCarOn
                                                 com.xingyuel.cockpit.automation.AutomationPrefs.update(context) {
-                                                    it.copy(dayNightEnabled = next)
+                                                    it.copy(
+                                                        dayNightEnabled = next,
+                                                        followCarDayNight = if (next) false else it.followCarDayNight
+                                                    )
                                                 }
                                                 CockpitBannerBus.show(
-                                                    if (next) "已开启车内日夜同步" else "已关闭车内日夜同步"
+                                                    if (next) "已开启：软件 → 车机日夜（已自动关闭反向跟随）" else "已关闭车内日夜同步"
                                                 )
                                             }
                                             .padding(horizontal = 10.dp, vertical = 7.dp),
@@ -2932,18 +2945,75 @@ private fun CockpitApp(
                                     ) {
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text("同步车内日夜", color = ui.textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
-                                            Text("车内界面跟随当前昼夜", color = ui.textSecondary, fontSize = 9.5.sp)
+                                            Text("软件 → 车机 · 车机跟随本软件", color = ui.textSecondary, fontSize = 9.5.sp)
                                         }
                                         Text(
-                                            text = if (autoCfgDayNight.dayNightEnabled) "开" else "关",
-                                            color = if (autoCfgDayNight.dayNightEnabled) ui.accent else ui.textSecondary,
+                                            text = if (syncCarOn) "开" else "关",
+                                            color = if (syncCarOn) ui.accent else ui.textSecondary,
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.Bold,
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(999.dp))
-                                                .background(if (autoCfgDayNight.dayNightEnabled) ui.accent.copy(alpha = 0.16f) else ui.bgCard)
+                                                .background(if (syncCarOn) ui.accent.copy(alpha = 0.16f) else ui.bgCard)
                                                 .padding(horizontal = 8.dp, vertical = 3.dp)
                                         )
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(if (followCarOn) ui.accent.copy(alpha = 0.10f) else ui.bgPanel)
+                                            .border(
+                                                1.dp,
+                                                if (followCarOn) ui.accent.copy(alpha = 0.45f) else Color.Transparent,
+                                                RoundedCornerShape(10.dp)
+                                            )
+                                            .bubbleClickable {
+                                                val next = !followCarOn
+                                                com.xingyuel.cockpit.automation.AutomationPrefs.update(context) {
+                                                    it.copy(
+                                                        followCarDayNight = next,
+                                                        dayNightEnabled = if (next) false else it.dayNightEnabled
+                                                    )
+                                                }
+                                                CockpitBannerBus.show(
+                                                    if (next) "已开启：车机 → 软件日夜（已自动关闭反向同步）" else "已关闭跟随车机日夜"
+                                                )
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text("跟随车机日夜", color = ui.textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                                            Text("车机 → 软件 · 本软件跟随原车", color = ui.textSecondary, fontSize = 9.5.sp)
+                                        }
+                                        Text(
+                                            text = if (followCarOn) "开" else "关",
+                                            color = if (followCarOn) ui.accent else ui.textSecondary,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .background(if (followCarOn) ui.accent.copy(alpha = 0.16f) else ui.bgCard)
+                                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                    LaunchedEffect(followCarOn) {
+                                        if (followCarOn) {
+                                            while (true) {
+                                                val nightNow = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                                    runCatching {
+                                                        com.xingyuel.cockpit.automation.AdvancedVhalBridge.isNightBySensor(context)
+                                                    }.getOrNull()
+                                                }
+                                                if (nightNow != null && nightNow != darkMode) {
+                                                    darkMode = nightNow
+                                                    prefs.edit().putBoolean("dark_mode", nightNow).apply()
+                                                }
+                                                kotlinx.coroutines.delay(2500L)
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -4094,6 +4164,67 @@ private fun CockpitApp(
                                 },
                                 onCheckUpdate = { triggerCheckUpdate() },
                                 onOpenUnifiedProbe = { launchUnifiedProbe(0) },
+                                interfaceCenterContent = {
+                                    val embedActive = mapOf(
+                                        "ecarx" to snapshot.ecarxAvailable,
+                                        "fuel_maint" to snapshot.ecarxAvailable,
+                                        "hvac_ctrl" to snapshot.ecarxAvailable,
+                                        "adb" to adbConnected,
+                                        "amap" to autoNaviSnap.active,
+                                        "notify" to MediaNotificationStore.isNotificationAccessEnabled(context),
+                                        "a11y" to MediaNotificationStore.isAccessibilityEnabled(context),
+                                        "dim" to GeelyDimProjection.isAvailable(),
+                                        "lan" to lanRunning,
+                                        "obd2" to (obdJob?.isActive == true)
+                                    )
+                                    val embedStatus = mapOf(
+                                        "ecarx" to if (snapshot.ecarxAvailable) "ECARX 实车已连" else "未检测到原厂服务",
+                                        "fuel_maint" to if (snapshot.ecarxAvailable) "实时油量/里程/保养同步中" else "待连实车",
+                                        "hvac_ctrl" to if (snapshot.ecarxAvailable) "已接通内外循环/除霜/座椅" else "待连实车",
+                                        "adb" to adbStatusText,
+                                        "amap" to if (autoNaviSnap.active) "正在同步导航广播" else "监听待命中",
+                                        "notify" to if (embedActive["notify"] == true) "已授权 · 实时同步歌词" else "未授权（点右侧开启）",
+                                        "a11y" to if (embedActive["a11y"] == true) "无障碍已开启" else "未开启（方向盘按键需开启）",
+                                        "dim" to if (embedActive["dim"] == true) "已发现吉利飞屏接口" else "待实车检测",
+                                        "lan" to if (lanRunning) lanServer.serverUrl() else "未启动（点右侧开启）",
+                                        "obd2" to obdStatus
+                                    )
+                                    InterfaceStatusCenterDialog(
+                                        palette = v8Palette,
+                                        channelActiveMap = embedActive,
+                                        channelStatusTextMap = embedStatus,
+                                        embedded = true,
+                                        onLaunchUnifiedProbe = { launchUnifiedProbe(0) },
+                                        onProbeSensors = {
+                                            sensorProbeText = cachedSensorScan.ifBlank { "正在扫描实车传感器 ID..." }
+                                            scope.launch {
+                                                val res = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                                    onBridge.scanRealCarSensorIds()
+                                                }
+                                                cachedSensorScan = res
+                                                if (sensorProbeText != null) sensorProbeText = res
+                                            }
+                                        },
+                                        onChannelAction = { chId ->
+                                            when (chId) {
+                                                "fuel_maint", "ecarx" -> {
+                                                    val ok = onBridge.tryConnect()
+                                                    if (ok) snapshot = onBridge.readLiveTelemetry(snapshot)
+                                                    onToast(if (ok) "已刷新实车状态" else "未检测到 ECARX 原厂服务")
+                                                }
+                                                "hvac_ctrl" -> {
+                                                    sensorProbeText = CarApiProbe.probeHvacSection(context)
+                                                }
+                                                "adb" -> {
+                                                    onToast(if (adbConnected) "ADB 已连接" else "请在上方一键连 ADB")
+                                                }
+                                                "dim" -> { activeTab = CockpitTab.CLUSTER }
+                                                "obd2" -> { onToast("可在 ① 上车必设 中扫描连接 OBD2") }
+                                                else -> onToast("可在对应设置项查看或授权")
+                                            }
+                                        }
+                                    )
+                                },
                                 onProbeSensors = {
                                     sensorProbeText = cachedSensorScan.ifBlank { "正在扫描实车传感器 ID..." }
                                     scope.launch {
@@ -8330,6 +8461,7 @@ private fun ToolsScreen(
     onToggleSimDriving: () -> Unit = {},
     onCheckUpdate: () -> Unit = {},
     onOpenUnifiedProbe: () -> Unit = {},
+    interfaceCenterContent: @Composable () -> Unit = {},
     onProbeSensors: () -> Unit = {},
     onDisconnectObd: () -> Unit,
     installedApps: List<InstalledAppItem>,
@@ -9053,19 +9185,20 @@ private fun ToolsScreen(
                     )
                 }
             }
+            val tab4Active = toolsSubTab == 3
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(50))
-                    .background(ui.bgPanel)
-                    .border(1.dp, ui.border, RoundedCornerShape(50))
-                    .bubbleClickable { onOpenUnifiedProbe() }
+                    .background(if (tab4Active) ui.accent else ui.bgPanel)
+                    .border(1.dp, if (tab4Active) ui.accent else ui.border, RoundedCornerShape(50))
+                    .bubbleClickable { toolsSubTab = 3 }
                     .padding(horizontal = 14.dp, vertical = 7.dp)
             ) {
                 Text(
                     text = "④ 接口中心",
-                    color = ui.textPrimary,
+                    color = if (tab4Active) Color.White else ui.textPrimary,
                     fontSize = 11.5.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = if (tab4Active) FontWeight.ExtraBold else FontWeight.SemiBold,
                     maxLines = 1,
                     softWrap = false
                 )
@@ -9077,7 +9210,11 @@ private fun ToolsScreen(
             modifier = Modifier.fillMaxWidth().weight(1f),
             label = "settings_subtab"
         ) { activeSub ->
-            if (activeSub == 1) {
+            if (activeSub == 3) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    interfaceCenterContent()
+                }
+            } else if (activeSub == 1) {
                 Column(
                     modifier = Modifier
                         .fillMaxSize()

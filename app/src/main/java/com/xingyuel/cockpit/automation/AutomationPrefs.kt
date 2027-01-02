@@ -51,6 +51,7 @@ data class AutomationConfig(
     val dayNightSyncUiTheme: Boolean = true,
     val dayNightUseAdbFallback: Boolean = false,
     val dayNightDebounceSec: Int = 3,
+    val followCarDayNight: Boolean = false,
 
     // 2. P→D 自动打开 360
     val pdAuto360Enabled: Boolean = false,
@@ -135,6 +136,7 @@ object AutomationPrefs {
                 dayNightSyncUiTheme = sp.getBoolean("day_night_sync_ui", true),
                 dayNightUseAdbFallback = sp.getBoolean("day_night_use_adb", false),
                 dayNightDebounceSec = sp.getInt("day_night_debounce_sec", 3).coerceIn(1, 15),
+                followCarDayNight = sp.getBoolean("follow_car_day_night", false),
 
                 pdAuto360Enabled = sp.getBoolean("pd_auto_360_enabled", false),
                 pdAuto360AllowViaN = sp.getBoolean("pd_auto_360_allow_n", true),
@@ -182,6 +184,7 @@ object AutomationPrefs {
             .putBoolean("day_night_sync_ui", next.dayNightSyncUiTheme)
             .putBoolean("day_night_use_adb", next.dayNightUseAdbFallback)
             .putInt("day_night_debounce_sec", next.dayNightDebounceSec)
+            .putBoolean("follow_car_day_night", next.followCarDayNight)
             .putBoolean("pd_auto_360_enabled", next.pdAuto360Enabled)
             .putBoolean("pd_auto_360_allow_n", next.pdAuto360AllowViaN)
             .putInt("pd_auto_360_cooldown_sec", next.pdAuto360CooldownSec)

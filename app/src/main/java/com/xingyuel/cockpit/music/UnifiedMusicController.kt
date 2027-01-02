@@ -303,12 +303,23 @@ object UnifiedMusicController {
         factory: DefaultHttpDataSource.Factory
     ) {
         serviceRef = service
-        if (player != null && player !== exo) {
-            runCatching { player?.release() }
+        val prev = player
+        val prevItem = if (prev != null && prev !== exo && prev.mediaItemCount > 0) prev.currentMediaItem else null
+        val prevPos = if (prev != null && prev !== exo) prev.currentPosition.coerceAtLeast(0L) else 0L
+        val prevShouldPlay = if (prev != null && prev !== exo) (prev.isPlaying || prev.playWhenReady) else false
+        if (prev != null && prev !== exo) {
+            runCatching { prev.release() }
         }
         player = exo
         httpFactory = factory
         attachPlayerListener(exo)
+        if (prevItem != null && exo.mediaItemCount == 0) {
+            runCatching {
+                exo.setMediaItem(prevItem, prevPos)
+                exo.prepare()
+                exo.playWhenReady = prevShouldPlay
+            }
+        }
         startTicker()
     }
 

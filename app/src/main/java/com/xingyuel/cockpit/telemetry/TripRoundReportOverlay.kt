@@ -487,15 +487,15 @@ private fun TripKpiBox(
 ) {
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(14.dp))
             .background(bgCard)
-            .border(1.dp, border, RoundedCornerShape(12.dp))
-            .padding(horizontal = 9.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(1.dp)
+            .border(1.dp, border, RoundedCornerShape(14.dp))
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
-        Text(label, color = textSecondary, fontSize = 9.5.sp)
-        Text(value, color = color, fontSize = 13.5.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
-        Text(sub, color = textSecondary, fontSize = 9.sp, maxLines = 1)
+        Text(label, color = textSecondary, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+        Text(value, color = color, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+        Text(sub, color = textSecondary.copy(alpha = 0.88f), fontSize = 10.sp, maxLines = 1)
     }
 }
 

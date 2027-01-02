@@ -219,6 +219,17 @@ fun InAppFilePickerOverlay(
         }
     }
 
+    val _pickerCfg = androidx.compose.ui.platform.LocalConfiguration.current
+    val isWideCockpit = _pickerCfg.screenWidthDp >= 1200
+    val baseDensity = androidx.compose.ui.platform.LocalDensity.current
+    val innerDensity = remember(baseDensity, isWideCockpit) {
+        if (isWideCockpit) {
+            androidx.compose.ui.unit.Density(
+                density = baseDensity.density * 1.28f,
+                fontScale = baseDensity.fontScale * 1.05f
+            )
+        } else baseDensity
+    }
     Dialog(
         onDismissRequest = safeDismiss,
         properties = DialogProperties(
@@ -234,15 +245,18 @@ fun InAppFilePickerOverlay(
             .noRippleClickable {},
         contentAlignment = Alignment.Center
     ) {
+        androidx.compose.runtime.CompositionLocalProvider(
+            androidx.compose.ui.platform.LocalDensity provides innerDensity
+        ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth(0.94f)
-                .widthIn(max = 820.dp)
-                .fillMaxHeight(if (LocalCompactLayout.current) 0.84f else 0.88f)
+                .fillMaxWidth(if (isWideCockpit) 0.92f else 0.94f)
+                .widthIn(max = if (isWideCockpit) 1560.dp else 820.dp)
+                .fillMaxHeight(if (isWideCockpit) 0.90f else if (LocalCompactLayout.current) 0.84f else 0.88f)
                 .clip(RoundedCornerShape(22.dp))
                 .background(bgPanel)
                 .border(1.2.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(22.dp))
-                .padding(14.dp),
+                .padding(if (isWideCockpit) 18.dp else 14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             // 1. 顶部标题栏 + 系统兜底 + 返回关闭
@@ -557,5 +571,6 @@ fun InAppFilePickerOverlay(
             }
         }
     }
+        }
     }
 }

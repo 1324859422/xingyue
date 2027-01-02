@@ -261,7 +261,8 @@ fun InterfaceStatusCenterDialog(
     onChannelAction: (String) -> Unit,
     onLaunchUnifiedProbe: (() -> Unit)? = null,
     onProbeSensors: (() -> Unit)? = null,
-    onDismiss: () -> Unit
+    embedded: Boolean = false,
+    onDismiss: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var activeTab by remember { mutableIntStateOf(0) } // 0 = 接口通道, 1 = 已抓取数据字典
@@ -279,15 +280,27 @@ fun InterfaceStatusCenterDialog(
         if (selectedDictCat == "全部") dictEntries else dictEntries.filter { it.category == selectedDictCat }
     }
 
-    Box(
-        modifier = Modifier
+    val outerMod = if (embedded) {
+        Modifier.fillMaxSize()
+    } else {
+        Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.62f))
-            .noRippleClickable { onDismiss() },
+            .noRippleClickable { onDismiss() }
+    }
+    Box(
+        modifier = outerMod,
         contentAlignment = Alignment.Center
     ) {
-        Column(
-            modifier = Modifier
+        val cardMod = if (embedded) {
+            Modifier
+                .fillMaxSize()
+                .clip(RoundedCornerShape(18.dp))
+                .background(palette.bgPanel)
+                .border(1.dp, palette.border, RoundedCornerShape(18.dp))
+                .padding(14.dp)
+        } else {
+            Modifier
                 .fillMaxWidth(if (LocalCompactLayout.current) 0.94f else 0.86f)
                 .fillMaxHeight(0.86f)
                 .widthIn(max = 920.dp)
@@ -295,7 +308,10 @@ fun InterfaceStatusCenterDialog(
                 .background(palette.modalBg)
                 .border(1.dp, palette.border, RoundedCornerShape(22.dp))
                 .noRippleClickable {}
-                .padding(16.dp),
+                .padding(16.dp)
+        }
+        Column(
+            modifier = cardMod,
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             val isCompactApi = LocalCompactLayout.current
@@ -341,7 +357,7 @@ fun InterfaceStatusCenterDialog(
                                 .bubbleClickable { onLaunchUnifiedProbe() }
                                 .padding(horizontal = 12.dp, vertical = 6.dp)
                         ) {
-                            Text("一键探测", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                            Text("抓取数据", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = Color.White)
                         }
                     }
                     Box(
@@ -353,14 +369,16 @@ fun InterfaceStatusCenterDialog(
                     ) {
                         Text("刷新", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = palette.modalTextPrimary)
                     }
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(palette.danger)
-                            .bubbleClickable { onDismiss() }
-                            .padding(horizontal = 14.dp, vertical = 6.dp)
-                    ) {
-                        Text("关闭 ✕", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                    if (!embedded) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(palette.danger)
+                                .bubbleClickable { onDismiss() }
+                                .padding(horizontal = 14.dp, vertical = 6.dp)
+                        ) {
+                            Text("关闭 ✕", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                        }
                     }
                 }
             }
