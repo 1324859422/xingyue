@@ -10,7 +10,7 @@ import java.io.File
  *
  * 子目录结构：
  * - binzxy/传输文件/     手机↔车机双向互传接收的文件
- * - binzxy/抓取数据/     实车接口探测报告、QNX 仪表扫描与备份数据
+ * - binzxy/抓取数据/     实车接口探测报告
  * - binzxy/仪表皮肤/     导入的自定义仪表盘皮肤图片
  * - binzxy/主题壁纸/     导入的屏保壁纸、动态视频壁纸与壁纸库
  * - binzxy/自定义音效/   自定义车机提示音文件
@@ -54,13 +54,6 @@ object BinzStorage {
 
     /** 实车抓取数据与扫描报告目录：binzxy/抓取数据 */
     fun captureDir(context: Context): File = subDir(context, SUB_CAPTURE)
-
-    /** QNX 仪表只读扫描与备份目录：binzxy/抓取数据/qnx_backup */
-    fun qnxBackupDir(context: Context): File {
-        val dir = File(captureDir(context), "qnx_backup")
-        runCatching { if (!dir.exists()) dir.mkdirs() }
-        return dir
-    }
 
     /** 导入的自定义仪表盘皮肤目录：binzxy/仪表皮肤 */
     fun clusterDir(context: Context): File = subDir(context, SUB_CLUSTER)

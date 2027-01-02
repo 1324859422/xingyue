@@ -553,19 +553,15 @@ fun RedesignedMediaCard(
     volumePercent: Int,
     selectedSource: String,
     musicApps: List<MusicAppEntry>,
-    onSelectSource: (name: String, pkg: String) -> Unit,
     onPrev: () -> Unit,
     onPlayPause: () -> Unit,
     onNext: () -> Unit,
     onVolumeStep: (deltaPercent: Int) -> Unit,
     onVolumeSet: (targetPercent: Int) -> Unit,
-    onPickerOpenChange: (Boolean) -> Unit = {},
     onExpandDetail: () -> Unit = {},
     onSeekTo: (positionMs: Long) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    // 纯卡内切换面板（彻底弃用 DropdownMenu，避免车机 Android 9 弹窗无响应）
-    var sourcePickerOpen by remember { mutableStateOf(false) }
     var trackHeightPx by remember { mutableIntStateOf(120) }
     var dragVolumePct by remember { mutableStateOf<Int?>(null) }
     var lastSentVolumePct by remember { mutableIntStateOf(-1) }
@@ -595,17 +591,11 @@ fun RedesignedMediaCard(
     val progressFrac = if (nowPlaying.durationMs > 0L) {
         (cardDisplayPosMs.toFloat() / nowPlaying.durationMs.toFloat()).coerceIn(0f, 1f)
     } else if (isPlaying) 0.35f else 0f
-    // 针对深色/彩色音乐卡片（白字模式）统一采用深色半透明磨砂底，彻底杜绝白字配浅白底冲突
-    val isLightMediaText = palette.mediaTextPrimary == Color.White
-    val mediaChipBg = if (isLightMediaText) Color.Black.copy(alpha = 0.28f) else palette.mediaBtnBg
-    val mediaPanelBg = if (isLightMediaText) Color.Black.copy(alpha = 0.24f) else palette.mediaBtnBg.copy(alpha = 0.90f)
-    val mediaBtnSurface = if (isLightMediaText) Color.Black.copy(alpha = 0.26f) else palette.mediaBtnBg
-    val mediaOutline = if (isLightMediaText) Color.White.copy(alpha = 0.28f) else palette.border.copy(alpha = 0.65f)
-    val mediaTrackBg = if (isLightMediaText) Color.Black.copy(alpha = 0.28f) else palette.mediaBtnBg
-
-    LaunchedEffect(sourcePickerOpen) {
-        onPickerOpenChange(sourcePickerOpen)
-    }
+    val mediaChipBg = palette.mediaBtnBg
+    val mediaPanelBg = palette.mediaBtnBg
+    val mediaBtnSurface = palette.mediaBtnBg
+    val mediaOutline = palette.border
+    val mediaTrackBg = palette.mediaTextPrimary.copy(alpha = 0.14f)
 
     val isCompactMedia = LocalCompactLayout.current
     Row(
@@ -614,6 +604,7 @@ fun RedesignedMediaCard(
             .heightIn(min = if (isCompactMedia) 144.dp else 196.dp)
             .clip(RoundedCornerShape(palette.cardCornerDp.dp))
             .background(palette.mediaCardBrush)
+            .clickable { onExpandDetail() }
             .border(1.dp, palette.border, RoundedCornerShape(palette.cardCornerDp.dp))
             .padding(horizontal = 12.dp, vertical = if (isCompactMedia) 10.dp else 12.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -892,7 +883,7 @@ fun RedesignedMediaCard(
                             .size(38.dp)
                             .clip(CircleShape)
                             .background(
-                                Brush.verticalGradient(listOf(mediaBtnSurface.copy(alpha = 0.92f), mediaBtnSurface.copy(alpha = 0.62f)))
+                                Brush.verticalGradient(listOf(mediaBtnSurface, mediaBtnSurface.copy(alpha = mediaBtnSurface.alpha * 0.7f)))
                             )
                             .border(1.dp, mediaOutline, CircleShape)
                             .bubbleClickable { onPrev() },
@@ -910,7 +901,7 @@ fun RedesignedMediaCard(
                             )
                             .border(
                                 width = if (isPlaying) 1.6.dp else 1.dp,
-                                color = Color.White.copy(alpha = if (isPlaying) 0.5f else 0.24f),
+                                color = palette.mediaPrimaryBtnText.copy(alpha = if (isPlaying) 0.5f else 0.24f),
                                 shape = CircleShape
                             )
                             .bubbleClickable { onPlayPause() },
@@ -924,7 +915,7 @@ fun RedesignedMediaCard(
                             .size(38.dp)
                             .clip(CircleShape)
                             .background(
-                                Brush.verticalGradient(listOf(mediaBtnSurface.copy(alpha = 0.92f), mediaBtnSurface.copy(alpha = 0.62f)))
+                                Brush.verticalGradient(listOf(mediaBtnSurface, mediaBtnSurface.copy(alpha = mediaBtnSurface.alpha * 0.7f)))
                             )
                             .border(1.dp, mediaOutline, CircleShape)
                             .bubbleClickable { onNext() },
@@ -966,7 +957,7 @@ fun RedesignedMediaCard(
                     .fillMaxWidth()
                     .weight(1f)
                     .clip(RoundedCornerShape(11.dp))
-                    .background(Color.Black.copy(alpha = 0.14f))
+                    .background(mediaTrackBg)
                     .onSizeChanged { if (it.height > 0) trackHeightPx = it.height }
                     .pointerInput(Unit) {
                         detectTapGestures { offset ->
@@ -1021,7 +1012,7 @@ fun RedesignedMediaCard(
                     text = "$displayVolumePct%",
                     fontSize = 9.5.sp,
                     fontWeight = FontWeight.ExtraBold,
-                    color = Color.White,
+                    color = if (frac >= 0.5f) palette.mediaPrimaryBtnText else palette.mediaTextPrimary,
                     modifier = Modifier.align(Alignment.Center)
                 )
             }

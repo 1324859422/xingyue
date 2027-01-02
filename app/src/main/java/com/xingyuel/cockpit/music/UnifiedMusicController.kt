@@ -23,6 +23,9 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -45,15 +48,24 @@ import kotlin.random.Random
  */
 @OptIn(UnstableApi::class)
 object UnifiedMusicController {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val failures = CoroutineExceptionHandler { _, error ->
+        android.util.Log.e("UnifiedMusic", "音乐任务失败", error)
+        _state.update { it.copy(isLoadingList = false, isBuffering = false, lastError = "音乐任务失败，请重试") }
+    }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + failures)
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
 
     private fun runOnMain(block: () -> Unit) {
-        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
-            runCatching(block)
-        } else {
-            mainHandler.post { runCatching(block) }
+        fun execute() {
+            try {
+                block()
+            } catch (error: Exception) {
+                android.util.Log.e("UnifiedMusic", "播放器操作失败", error)
+                _state.update { it.copy(lastError = "播放器操作失败，请重试") }
+            }
         }
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) execute()
+        else mainHandler.post { execute() }
     }
 
     @Volatile
@@ -72,6 +84,7 @@ object UnifiedMusicController {
     private var qqQrPollJob: Job? = null
     private var searchJob: Job? = null
     private var playJob: Job? = null
+    private var inVoiceCall = false
     private var wasPlayingBeforeCall = false
     private var retriedCurrentStream = false
 
@@ -214,7 +227,16 @@ object UnifiedMusicController {
         return arr.toString() to (safeRaw - winStart).coerceAtLeast(0)
     }
 
-    fun persistLastPlaybackState(force: Boolean = false) {
+    fun persistLastPlaybackState(force: Boolean = false) = runOnMain { persistOnMain(force) }
+
+    private fun positionFor(st: UnifiedPlayerState): Long {
+        val exo = player
+        return if (exo != null && exo.currentMediaItem?.mediaId == st.currentTrack?.uniqueKey) {
+            exo.currentPosition.coerceAtLeast(0L)
+        } else st.positionMs
+    }
+
+    private fun persistOnMain(force: Boolean) {
         val ctx = appContext ?: return
         val now = System.currentTimeMillis()
         if (!force && now - lastPersistMs < 4500L) return
@@ -223,8 +245,9 @@ object UnifiedMusicController {
         val cur = st.currentTrack ?: return
         if (cur.sourceType == SourceType.EXTERNAL) return
         runCatching {
-            val (qJson, qIdx) = encodeQueueWindow(st.queue, st.queueIndex)
-            val pos = (player?.currentPosition ?: st.positionMs).coerceAtLeast(0L)
+            val background = st.sourceStates[cur.sourceType]?.takeIf { st.activeSource != cur.sourceType }
+            val (qJson, qIdx) = encodeQueueWindow(background?.queue ?: st.queue, background?.queueIndex ?: st.queueIndex)
+            val pos = positionFor(st)
             val srcId = cur.sourceType.id
             val editor = ctx.getSharedPreferences(PREFS_LAST, Context.MODE_PRIVATE).edit()
                 // 全局最后活跃音源（用于上车自动续播）
@@ -277,7 +300,7 @@ object UnifiedMusicController {
                     val arr = org.json.JSONArray(qStr)
                     buildList {
                         for (i in 0 until arr.length()) {
-                            arr.optJSONObject(i)?.let { jsonToTrack(it)?.let(::add) }
+                            arr.optJSONObject(i)?.let { jsonToTrack(it)?.takeIf { item -> item.sourceType == sType }?.let(::add) }
                         }
                     }
                 } else emptyList()
@@ -305,7 +328,7 @@ object UnifiedMusicController {
                 val arr = org.json.JSONArray(qStr)
                 buildList {
                     for (i in 0 until arr.length()) {
-                        arr.optJSONObject(i)?.let { jsonToTrack(it)?.let(::add) }
+                        arr.optJSONObject(i)?.let { jsonToTrack(it)?.takeIf { item -> item.sourceType == src }?.let(::add) }
                     }
                 }
             } else emptyList()
@@ -419,7 +442,7 @@ object UnifiedMusicController {
         service: UnifiedMusicService,
         exo: ExoPlayer,
         factory: DefaultHttpDataSource.Factory
-    ) {
+    ) = runOnMain {
         serviceRef = service
         val prev = player
         val prevItem = if (prev != null && prev !== exo && prev.mediaItemCount > 0) prev.currentMediaItem else null
@@ -441,7 +464,7 @@ object UnifiedMusicController {
         startTicker()
     }
 
-    internal fun detachServicePlayer() {
+    internal fun detachServicePlayer() = runOnMain {
         serviceRef = null
         tickerJob?.cancel()
         tickerJob = null
@@ -474,7 +497,7 @@ object UnifiedMusicController {
                 .setUsage(usageForChannel(ch))
                 .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
                 .build()
-            player?.setAudioAttributes(attrs, true)
+            player?.setAudioAttributes(attrs, attrs.usage == C.USAGE_MEDIA)
         }
     }
 
@@ -500,7 +523,7 @@ object UnifiedMusicController {
             .build()
         val exo = ExoPlayer.Builder(ctx)
             .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(ctx, factory)))
-            .setAudioAttributes(audioAttrs, true)
+            .setAudioAttributes(audioAttrs, audioAttrs.usage == C.USAGE_MEDIA)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
@@ -573,7 +596,8 @@ object UnifiedMusicController {
                 if (track != null && !retriedCurrentStream) {
                     retriedCurrentStream = true
                     _state.update { it.copy(statusMessage = "链接可能已过期，正在重试获取音频流…") }
-                    scope.launch { playTrackInternal(track, keepQueue = true, isRetry = true) }
+                    playJob?.cancel()
+                    playJob = scope.launch { playTrackInternal(track, keepQueue = true, isRetry = true) }
                 } else {
                     _state.update {
                         it.copy(
@@ -593,7 +617,7 @@ object UnifiedMusicController {
             while (isActive) {
                 val exo = player
                 val st = _state.value
-                if (exo != null && st.currentTrack != null) {
+                if (exo != null && st.currentTrack != null && exo.currentMediaItem?.mediaId == st.currentTrack.uniqueKey) {
                     val pos = exo.currentPosition.coerceAtLeast(0L)
                     val dur = exo.duration.takeIf { it > 0L } ?: st.currentTrack.durationMs
                     val lyricIdx = findLyricIndex(st.lyrics, pos)
@@ -627,15 +651,14 @@ object UnifiedMusicController {
     private fun persistCurrentBiliPosition(resetToZero: Boolean = false) {
         val track = _state.value.currentTrack ?: return
         if (track.sourceType != SourceType.BILIBILI) return
-        val pos = if (resetToZero) 0L else (player?.currentPosition ?: _state.value.positionMs)
+        val pos = if (resetToZero) 0L else positionFor(_state.value)
         val bvid = track.extra["bvid"].orEmpty().ifBlank { track.id }
         bilibiliProvider?.saveResumePosition(bvid, pos)
     }
 
     fun openFullPlayer(source: SourceType? = null) {
-        if (source != null) selectSource(source)
         _state.update { it.copy(overlayMode = PlayerOverlayMode.FULL, lastError = "") }
-        refreshActiveSourceListsIfNeeded()
+        if (source != null) selectSource(source) else refreshActiveSourceListsIfNeeded()
     }
 
     fun minimizeToMiniCard() {
@@ -700,7 +723,7 @@ object UnifiedMusicController {
             queueIndex = st.queueIndex,
             lastTrack = ownTrack ?: prev.lastTrack,
             lastPositionMs = if (ownTrack != null) st.positionMs else prev.lastPositionMs,
-            lyrics = if (ownTrack != null && st.lyrics.isNotEmpty()) st.lyrics else prev.lyrics
+            lyrics = if (ownTrack != null) st.lyrics else prev.lyrics
         )
         var map = st.sourceStates + (st.activeSource to updatedCur)
         // 若正在播的歌曲属于另一个音源，也同步刷新它自己的断点进度
@@ -718,6 +741,7 @@ object UnifiedMusicController {
             refreshActiveSourceListsIfNeeded()
             return
         }
+        searchJob?.cancel()
         val savedMap = saveCurrentIntoSourceMap(cur)
         val restored = savedMap[source] ?: SourceTabState()
         val nextTab = restored.rightTab ?: when {
@@ -731,6 +755,7 @@ object UnifiedMusicController {
         _state.update {
             it.copy(
                 activeSource = source,
+                drivingLyricMode = false,
                 rightTab = nextTab,
                 sourceStates = savedMap,
                 recommendations = restored.recommendations,
@@ -840,10 +865,13 @@ object UnifiedMusicController {
     fun openPlaylist(playlist: PlaylistItem) {
         val reqSource = playlist.sourceType
         val provider = providerFor(reqSource) ?: return
-        _state.update { it.copy(selectedPlaylist = playlist, isLoadingList = true, lastError = "") }
+        if (reqSource != _state.value.activeSource) return
+        _state.update { it.copy(selectedPlaylist = playlist, playlistTracks = emptyList(), isLoadingList = true, lastError = "") }
         scope.launch {
             val res = provider.getPlaylistTracks(playlist.id)
             _state.update { st ->
+                val selected = if (st.activeSource == reqSource) st.selectedPlaylist else st.sourceStates[reqSource]?.selectedPlaylist
+                if (selected != playlist) return@update st
                 val list = res.getOrDefault(emptyList())
                 val updatedMap = if (res.isSuccess) {
                     val prev = st.sourceStates[reqSource] ?: SourceTabState()
@@ -881,13 +909,12 @@ object UnifiedMusicController {
             _state.update { it.copy(lastError = "${source.label} 暂未接入搜索") }
             return
         }
-        val savedMap = saveCurrentIntoSourceMap(_state.value)
+        if (source != _state.value.activeSource) selectSource(source)
         _state.update {
             it.copy(
-                activeSource = source,
                 rightTab = PlayerRightTab.SEARCH,
                 searchQuery = clean,
-                sourceStates = savedMap,
+                searchResults = emptyList(),
                 isLoadingList = true,
                 lastError = ""
             )
@@ -895,6 +922,7 @@ object UnifiedMusicController {
         searchJob?.cancel()
         searchJob = scope.launch {
             val res = provider.search(clean, 1)
+            ensureActive()
             val list = res.getOrDefault(emptyList())
             _state.update { st ->
                 val updatedMap = if (res.isSuccess) {
@@ -917,24 +945,27 @@ object UnifiedMusicController {
                     )
                 }
             }
-            if (autoPlayFirst && list.isNotEmpty()) {
+            if (autoPlayFirst && list.isNotEmpty() && _state.value.activeSource == source) {
                 playFromList(list, 0)
             }
         }
     }
 
-    fun playFromList(list: List<TrackItem>, index: Int) {
+    fun playFromList(list: List<TrackItem>, index: Int, backgroundAdvance: Boolean = false) {
         if (list.isEmpty()) return
         runOnMain {
             val safeIdx = index.coerceIn(0, list.lastIndex)
             val track = list[safeIdx]
+            if (!backgroundAdvance) {
+                searchJob?.cancel()
+                if (_state.value.activeSource != track.sourceType) selectSource(track.sourceType)
+            }
             _state.update { st ->
                 val src = track.sourceType
                 val prev = st.sourceStates[src] ?: SourceTabState()
                 st.copy(
-                    queue = list,
-                    queueIndex = safeIdx,
-                    activeSource = src,
+                    queue = if (backgroundAdvance) st.queue else list,
+                    queueIndex = if (backgroundAdvance) st.queueIndex else safeIdx,
                     sourceStates = st.sourceStates + (src to prev.copy(queue = list, queueIndex = safeIdx))
                 )
             }
@@ -956,7 +987,13 @@ object UnifiedMusicController {
             _state.update { it.copy(lastError = "不支持的音源: ${track.sourceType.label}") }
             return
         }
-        val outgoingPos = (player?.currentPosition ?: _state.value.positionMs).coerceAtLeast(0L)
+        val outgoingPos = positionFor(_state.value)
+        // 解析新地址期间不让旧媒体的完成事件触发下一首或覆盖新进度。
+        if (player?.currentMediaItem?.mediaId != track.uniqueKey) {
+            player?.pause()
+            player?.clearMediaItems()
+            wasPlayingBeforeCall = false
+        }
         _state.update { st ->
             var updatedMap = st.sourceStates
             // 关键修复：切歌/切音源前先将旧音源正在播放的曲目与实时进度保存进 sourceStates，避免切回来变成 00:00 重播
@@ -979,11 +1016,14 @@ object UnifiedMusicController {
             )
             st.copy(
                 currentTrack = track,
+                coverDominantArgb = 0,
+                isTrialStream = false,
                 sourceStates = updatedMap,
+                durationMs = track.durationMs,
                 positionMs = startPositionMs.coerceAtLeast(0L),
                 isBuffering = true,
                 lastError = "",
-                statusMessage = if (isRetry) "重新获取音频流…" else "正在缓冲 ${track.title}…",
+                statusMessage = if (st.activeSource != track.sourceType) st.statusMessage else if (isRetry) "重新获取音频流…" else "正在缓冲 ${track.title}…",
                 lyrics = if (keepQueue && isRetry) st.lyrics else emptyList(),
                 activeLyricIndex = -1
             )
@@ -1014,6 +1054,7 @@ object UnifiedMusicController {
         }
 
         val streamRes = provider.getPlayUrl(track)
+        currentCoroutineContext().ensureActive()
         val stream = streamRes.getOrNull()
         if (stream == null || stream.url.isBlank()) {
             _state.update {
@@ -1067,7 +1108,8 @@ object UnifiedMusicController {
         exo.playbackParameters = PlaybackParameters(_state.value.playbackSpeed)
         exo.volume = if (_state.value.sceneDucked) 0.28f else 1.0f
         exo.prepare()
-        exo.playWhenReady = true
+        exo.playWhenReady = !inVoiceCall
+        wasPlayingBeforeCall = inVoiceCall
         _state.update {
             it.copy(
                 isTrialStream = stream.isTrial,
@@ -1079,6 +1121,10 @@ object UnifiedMusicController {
     fun togglePlayPause() {
         runOnMain {
             val exo = player
+            if (playJob?.isActive == true) {
+                pause()
+                return@runOnMain
+            }
             if (exo == null || exo.mediaItemCount == 0) {
                 val cur = _state.value.currentTrack
                 if (cur != null) {
@@ -1086,26 +1132,38 @@ object UnifiedMusicController {
                 }
                 return@runOnMain
             }
-            if (exo.isPlaying) exo.pause() else exo.play()
+            if (exo.playWhenReady || wasPlayingBeforeCall) pause() else resume()
         }
     }
 
     fun pause() {
         runOnMain {
+            wasPlayingBeforeCall = false
+            searchJob?.cancel()
             playJob?.cancel()
+            _state.update { it.copy(isBuffering = false, isLoadingList = false, statusMessage = "") }
             player?.pause()
         }
     }
 
     fun resume() {
-        runOnMain { player?.play() }
+        runOnMain {
+            when {
+                playJob?.isActive == true -> Unit
+                player?.currentMediaItem == null -> autoResumeLastTrack()
+                inVoiceCall -> wasPlayingBeforeCall = true
+                else -> player?.play()
+            }
+        }
     }
 
     fun onVoiceCallStarted() {
         runOnMain {
+            if (inVoiceCall) return@runOnMain
+            inVoiceCall = true
             val exo = player ?: return@runOnMain
-            wasPlayingBeforeCall = exo.isPlaying
-            if (exo.isPlaying) {
+            wasPlayingBeforeCall = exo.playWhenReady && exo.playbackState != Player.STATE_ENDED
+            if (wasPlayingBeforeCall) {
                 exo.pause()
                 _state.update { it.copy(statusMessage = "通话中已自动暂停音乐") }
             }
@@ -1114,6 +1172,7 @@ object UnifiedMusicController {
 
     fun onVoiceCallEnded() {
         runOnMain {
+            inVoiceCall = false
             if (wasPlayingBeforeCall) {
                 wasPlayingBeforeCall = false
                 player?.play()
@@ -1133,14 +1192,18 @@ object UnifiedMusicController {
     fun playNext(autoEnded: Boolean = false) {
         runOnMain {
             val st = _state.value
-            val q = st.queue
+            val source = st.currentTrack?.sourceType
+            val background = autoEnded && source != null && source != st.activeSource
+            val tab = if (background) st.sourceStates[source] ?: return@runOnMain else null
+            val q = tab?.queue ?: st.queue
+            val index = tab?.queueIndex ?: st.queueIndex
             if (q.isEmpty()) return@runOnMain
             val nextIdx = when (st.playMode) {
-                PlayMode.SINGLE -> if (autoEnded) st.queueIndex else (st.queueIndex + 1) % q.size
+                PlayMode.SINGLE -> if (autoEnded) index else (index + 1) % q.size
                 PlayMode.SHUFFLE -> if (q.size > 1) Random.nextInt(q.size) else 0
-                PlayMode.ORDER -> (st.queueIndex + 1) % q.size
+                PlayMode.ORDER -> (index + 1) % q.size
             }
-            playFromList(q, nextIdx)
+            playFromList(q, nextIdx, background)
         }
     }
 
@@ -1191,8 +1254,10 @@ object UnifiedMusicController {
         }
     }
 
-    fun toggleLikeCurrent() {
-        val track = _state.value.currentTrack ?: return
+    fun toggleLikeCurrent() = toggleLike(_state.value.currentTrack)
+
+    fun toggleLike(track: TrackItem?) {
+        track ?: return
         val likedNow = _state.value.likedIds.contains(track.uniqueKey)
         val nextLiked = !likedNow
         _state.update {

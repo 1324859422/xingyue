@@ -151,8 +151,8 @@ private fun FullUnifiedPlayerModal(
     onExternalNext: () -> Unit,
     onExternalSeekTo: (Long) -> Unit
 ) {
-    val accent = remember(state.coverDominantArgb, palette.accent, state.activeSource) {
-        if (state.activeSource != SourceType.EXTERNAL && state.activeSource != SourceType.QQ && state.coverDominantArgb != 0) {
+    val accent = remember(state.coverDominantArgb, palette.accent, state.activeSource, state.currentTrack?.sourceType) {
+        if (state.currentTrack?.sourceType == state.activeSource && state.activeSource != SourceType.EXTERNAL && state.activeSource != SourceType.QQ && state.coverDominantArgb != 0) {
             blendColors(Color(state.coverDominantArgb), palette.accent, 0.42f)
         } else {
             palette.accent
@@ -335,7 +335,7 @@ private fun FullUnifiedPlayerModal(
                 Spacer(Modifier.height(12.dp))
 
                 // 主体区
-                if (state.drivingLyricMode) {
+                if (state.drivingLyricMode && state.currentTrack?.sourceType == state.activeSource) {
                     DrivingLyricFocusStage(
                         palette = palette,
                         accent = accent,
@@ -603,10 +603,10 @@ private fun PlayerControlColumn(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false)
                 )
-                if (!isExternalMode && (state.isTrialStream || track?.isVip == true)) {
+                if (!isExternalMode && (isSourceTrackMatch && state.isTrialStream || track?.isVip == true)) {
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = if (state.isTrialStream) "试听" else "VIP",
+                        text = if (isSourceTrackMatch && state.isTrialStream) "试听" else "VIP",
                         color = accent,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -642,43 +642,21 @@ private fun PlayerControlColumn(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            val playingTrack = state.currentTrack
-            if (!isExternalMode && playingTrack != null && playingTrack.sourceType != state.activeSource) {
-                Spacer(Modifier.height(6.dp))
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(accent.copy(alpha = 0.16f))
-                        .border(1.dp, accent.copy(alpha = 0.5f), RoundedCornerShape(999.dp))
-                        .clickable {
-                            UnifiedMusicController.selectSource(playingTrack.sourceType)
-                            UnifiedMusicController.setRightTab(PlayerRightTab.LYRICS)
-                        }
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
-                ) {
-                    Text(
-                        text = "${if (state.isPlaying) "♪ 正在播放" else "已暂停"}：${playingTrack.sourceType.shortLabel} · ${playingTrack.title}",
-                        color = accent,
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
         }
 
         // 粗进度条（拖动期间冻结外部回调，松手才 seek）
-        UnifiedProgressBar(
-            positionMs = effectivePosMs,
-            durationMs = effectiveDurMs,
-            accent = accent,
-            trackColor = palette.border.copy(alpha = 0.45f),
-            textColor = palette.textSecondary,
-            onSeekTo = { target ->
-                if (isExternalMode) onExternalSeekTo(target) else UnifiedMusicController.seekTo(target)
-            }
-        )
+        androidx.compose.runtime.key(state.activeSource, track?.uniqueKey) {
+            UnifiedProgressBar(
+                positionMs = effectivePosMs,
+                durationMs = effectiveDurMs,
+                accent = accent,
+                trackColor = palette.border.copy(alpha = 0.45f),
+                textColor = palette.textSecondary,
+                onSeekTo = { target ->
+                    if (isExternalMode) onExternalSeekTo(target) else if (isSourceTrackMatch) UnifiedMusicController.seekTo(target)
+                }
+            )
+        }
 
         // 主播控按钮行（纯净 5 键：循环 / 上一首 / 播放暂停 / 下一首 / 红心）
         Row(
@@ -742,7 +720,7 @@ private fun PlayerControlColumn(
                 active = liked,
                 accent = if (liked) palette.danger else accent,
                 palette = palette,
-                onClick = { if (!isExternalMode) UnifiedMusicController.toggleLikeCurrent() }
+                onClick = { if (!isExternalMode) UnifiedMusicController.toggleLike(track) }
             )
         }
     }
@@ -1689,7 +1667,7 @@ private fun SearchPane(
     accent: Color,
     state: UnifiedPlayerState
 ) {
-    var input by remember { mutableStateOf(state.searchQuery) }
+    var input by remember(state.activeSource) { mutableStateOf(state.searchQuery) }
     LaunchedEffect(state.searchQuery) {
         if (state.searchQuery.isNotBlank() && input != state.searchQuery) input = state.searchQuery
     }

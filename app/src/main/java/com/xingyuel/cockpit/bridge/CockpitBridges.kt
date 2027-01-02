@@ -735,7 +735,7 @@ object MediaNotificationStore {
         return runCatching {
             val mgr = context.getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager ?: return null
             val comp = ComponentName(context, CockpitNotificationListener::class.java)
-            val controllers = mgr.getActiveSessions(comp)
+            val controllers = mgr.getActiveSessions(comp).filterNot { it.packageName == context.packageName }
             if (controllers.isEmpty()) return null
             // 优先选择用户指定的活跃播放器，其次正在播放的会话，再其次已知音乐 App
             (if (targetPkg.isNotBlank()) controllers.firstOrNull { it.packageName == targetPkg } else null)
@@ -812,8 +812,9 @@ object MediaNotificationStore {
     }
 
     /** 通过系统 MediaSession 拖动音乐进度条到指定毫秒位置 */
-    fun seekActiveMediaSession(context: Context, positionMs: Long): Boolean {
+    fun seekActiveMediaSession(context: Context, positionMs: Long, requiredPackage: String = ""): Boolean {
         val ctrl = findBestMediaController(context) ?: return false
+        if (requiredPackage.isNotBlank() && ctrl.packageName != requiredPackage) return false
         return runCatching {
             val target = positionMs.coerceAtLeast(0L)
             ctrl.transportControls.seekTo(target)

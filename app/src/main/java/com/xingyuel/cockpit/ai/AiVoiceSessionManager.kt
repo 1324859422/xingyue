@@ -41,19 +41,19 @@ object AiVoiceSessionManager {
     fun ensureLoaded(context: Context) {
         if (!loadedFromDisk) {
             loadedFromDisk = true
-            _messages.value = AiChatHistoryStore.load(context.applicationContext)
+            _messages.value = AiChatHistoryStore.load(context.applicationContext).filterNot(::isDebugNoiseMessage)
         }
     }
 
-    private fun isDebugNoiseMessage(content: String): Boolean {
-        val c = content.trim()
-        if (c.startsWith("id:") && c.length < 80 && c.any { it.isDigit() }) return true
-        if (Regex("""^id:\s*[0-9a-zA-Z_-]{8,}$""").matches(c)) return true
-        return false
-    }
+    private val apiNoise = Regex(
+        """(?i)^(?:(?:request[ _-]?|trace[ _-]?)?id\s*[:=]\s*[\w-]{5,}|HTTP(?:/\d[.\d]*)?\s+[45]\d\d\b|接口返回错误 HTTP|\{\s*"error"\s*:)"""
+    )
+
+    private fun isDebugNoiseMessage(msg: AiChatMessage) =
+        !msg.isUser && apiNoise.containsMatchIn(msg.content.trimStart())
 
     fun appendMessage(context: Context, msg: AiChatMessage) {
-        if (isDebugNoiseMessage(msg.content)) return
+        if (isDebugNoiseMessage(msg)) return
         ensureLoaded(context)
         val next = _messages.value + msg
         _messages.value = next
@@ -61,13 +61,13 @@ object AiVoiceSessionManager {
     }
 
     fun appendMessageIfLoaded(msg: AiChatMessage) {
-        if (isDebugNoiseMessage(msg.content)) return
+        if (isDebugNoiseMessage(msg)) return
         _messages.value = _messages.value + msg
     }
 
     fun setMessages(context: Context, list: List<AiChatMessage>) {
         loadedFromDisk = true
-        val cleaned = list.filterNot { isDebugNoiseMessage(it.content) }
+        val cleaned = list.filterNot { isDebugNoiseMessage(it) }
         _messages.value = cleaned
         AiChatHistoryStore.save(context.applicationContext, cleaned)
     }

@@ -15,7 +15,7 @@ object AiMusicCommandRouter {
      * 若用户输入命中音乐/播放器指令，立即执行并返回中文反馈；否则返回 null 交给云端 AI 处理
      */
     fun tryHandleLocal(rawInput: String): String? {
-        val text = rawInput.trim()
+        val text = rawInput.trim().trimEnd('。', '！', '!', '，').trimEnd()
         if (text.isEmpty() || text.length > 36) return null
         val lower = text.lowercase()
 
@@ -82,7 +82,7 @@ object AiMusicCommandRouter {
             }
 
             // 5) 搜索并播放（要求明确动词开头）
-            val biliSearchRegex = Regex("""^(?:帮我)?(?:在)?\s*[bB]站(?:上)?(?:搜|搜索|找|播放|放)(?:一下)?\s*(.+)""")
+            val biliSearchRegex = Regex("""^(?:帮我)?(?:在)?\s*[bB]站(?:上)?(?:搜索|搜|找|播放|放)(?:一下)?\s*(.+)""")
             biliSearchRegex.find(text)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }?.let { kw ->
                 val cleaned = kw.removeSuffix("播放").removeSuffix("听听").trim()
                 if (cleaned.isNotEmpty()) {
@@ -92,7 +92,8 @@ object AiMusicCommandRouter {
 
             val playRegex = Regex("""^(?:帮我|给我)?(?:放一首|播放|来一首|来首|听一首|搜一首|搜索歌曲)\s*(.+)""")
             playRegex.find(text)?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }?.let { kw ->
-                val cleaned = kw.removePrefix("歌").removePrefix("歌曲").trim()
+                val cleaned = kw.removePrefix("歌曲").trim()
+                if (cleaned in setOf("器", "器设置", "速度", "列表", "模式") || cleaned.startsWith("器的")) return@runCatching null
                 if (cleaned.isNotEmpty() && !cleaned.contains("空调") && !cleaned.contains("360") && !cleaned.contains("车窗")) {
                     return@runCatching UnifiedMusicController.executeAiAction("search_play", cleaned)
                 }

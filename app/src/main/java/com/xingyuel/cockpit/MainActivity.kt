@@ -149,7 +149,6 @@ import com.xingyuel.cockpit.ui.CarProfileScreen
 import com.xingyuel.cockpit.ui.LiveMonitorScreen
 import com.xingyuel.cockpit.ui.MonitorDetailKind
 import com.xingyuel.cockpit.ui.MonitorDetailOverlay
-import com.xingyuel.cockpit.ui.MusicDetailOverlay
 import com.xingyuel.cockpit.automation.OneOsWheelKeyController
 import com.xingyuel.cockpit.automation.GeelyNaviBridge
 import com.xingyuel.cockpit.automation.KnobModeController
@@ -164,7 +163,6 @@ import com.xingyuel.cockpit.automation.AutomationEngine
 import com.xingyuel.cockpit.ui.AutoStartAppsOverlay
 import com.xingyuel.cockpit.ui.AutomationSettingsSection
 import com.xingyuel.cockpit.ui.CarQuickIconType
-import com.xingyuel.cockpit.ui.QnxBackupToolsSection
 import com.xingyuel.cockpit.ui.TactileIconButton
 import com.xingyuel.cockpit.ui.XiaomiFloatingLevelBar
 import com.xingyuel.cockpit.ui.CabinTempChip
@@ -724,7 +722,6 @@ private enum class CockpitTab(val title: String, val icon: String) {
     SOUND("音效提示", "♪"),
     AI_ASSISTANT("AI助手", "✦"),
     PROFILE("爱车档案", "☰"),
-    ADB("ADB终端", ">_"),
     TOOLS("系统设置", "⚙")
 }
 
@@ -833,7 +830,6 @@ private fun CockpitApp(
     var hideClusterMediaNav by remember { mutableStateOf(prefs.getBoolean("hide_cluster_media_nav", false)) }
     var showUiStylePicker by remember { mutableStateOf(false) }
     var activeMonitorDetail by remember { mutableStateOf<MonitorDetailKind?>(null) }
-    var showMusicDetailOverlay by remember { mutableStateOf(false) }
     var profileDatePickerMode by remember { mutableStateOf<String?>(null) }
     var showVinEditor by remember { mutableStateOf(false) }
     var vinInputText by remember { mutableStateOf("") }
@@ -1135,14 +1131,14 @@ private fun CockpitApp(
                         "SOUND" -> CockpitTab.SOUND
                         "AI_ASSISTANT" -> CockpitTab.AI_ASSISTANT
                         "PROFILE" -> CockpitTab.PROFILE
-                        "ADB" -> CockpitTab.ADB
+                        "ADB" -> { showAdbTerminalModal = true; null }
                         "SETTINGS" -> CockpitTab.TOOLS
                         else -> null
                     }
                     if (target != null) {
                         activeTab = target
                         true
-                    } else false
+                    } else intent.tabKey == "ADB"
                 }
             }
         }
@@ -3072,7 +3068,7 @@ private fun CockpitApp(
                     var dragNavIdx by remember { mutableStateOf(-1) }
                     var hoverNavIdx by remember { mutableStateOf(-1) }
 
-                    navTabOrder.filter { it != CockpitTab.ADB }.forEachIndexed { idx, tab ->
+                    navTabOrder.forEachIndexed { idx, tab ->
                         val selected = tab == activeTab
                         val isDragging = dragNavIdx == idx
                         val isHovered = hoverNavIdx == idx && dragNavIdx != idx
@@ -3262,45 +3258,6 @@ private fun CockpitApp(
                                 trunkStatusHint = trunkLastCmdText,
                                 palette = v8Palette,
                                 ui = ui,
-                                onSelectMusicSource = { name, pkg ->
-                                    selectedMusicSource = name
-                                    MediaNotificationStore.preferredPackage = pkg
-                                    prefs.edit().putString("music_src", name).putString("music_pkg", pkg).apply()
-                                    if (pkg.isNotBlank()) {
-                                        onToast("正在切换至 $name…")
-                                        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                                            val sessionSwitched = runCatching {
-                                                MediaNotificationStore.controlMediaSessionForPackage(context, pkg, KeyEvent.KEYCODE_MEDIA_PLAY)
-                                            }.getOrDefault(false)
-                                            if (sessionSwitched) {
-                                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                                                    isMusicPlaying = true
-                                                    onToast("✓ 已切换到 $name 并开始播放")
-                                                }
-                                            } else if (adbConnected) {
-                                                adbClient.launchAppInBackground(pkg, context.packageName)
-                                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                                                    onToast("✓ 已在后台唤醒 $name")
-                                                }
-                                            } else {
-                                                val launch = context.packageManager.getLaunchIntentForPackage(pkg)
-                                                if (launch != null) {
-                                                    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                                    val ok = runCatching { context.startActivity(launch) }.isSuccess
-                                                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                                                        onToast(if (ok) "✓ 已打开 $name（开始播放后切回即可同步）" else "! 切换 $name 失败")
-                                                    }
-                                                } else {
-                                                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
-                                                        onToast("! 未找到 $name 安装包")
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    } else {
-                                        onToast("✓ 已切换音源为 $name")
-                                    }
-                                },
                                 onMediaPrev = { sendMediaKeySmart(KeyEvent.KEYCODE_MEDIA_PREVIOUS) },
                                 onMediaPlayPause = {
                                     val nowClick = System.currentTimeMillis()
@@ -3593,22 +3550,6 @@ private fun CockpitApp(
                                 },
                                 onToast = onToast
                             )
-                            CockpitTab.ADB -> com.xingyuel.cockpit.ui.AdbTerminalScreen(
-                                adbClient = adbClient,
-                                adbConnected = adbConnected,
-                                logs = adbLogs,
-                                onAppendLog = { entry -> adbLogs = (adbLogs + entry).takeLast(120) },
-                                onClearLogs = { adbLogs = emptyList() },
-                                onReconnectAdb = { connectLocalAdb(silent = false) },
-                                bgPanel = ui.bgPanel,
-                                bgCard = ui.bgCard,
-                                border = ui.border,
-                                accent = ui.accent,
-                                accentSoft = v8Palette.accentSoft,
-                                textPrimary = ui.textPrimary,
-                                textSecondary = ui.textSecondary,
-                                onToast = onToast
-                            )
                             CockpitTab.WALLPAPER -> com.xingyuel.cockpit.ui.WallpaperCenterScreen(
                                 appDarkMode = darkMode,
                                 bgPanel = ui.bgPanel,
@@ -3744,7 +3685,7 @@ private fun CockpitApp(
                                                     "SOUND" -> { activeTab = CockpitTab.SOUND; executed.add("已打开音效提示") }
                                                     "AI", "AI_ASSISTANT" -> { activeTab = CockpitTab.AI_ASSISTANT; executed.add("已打开 AI 助手") }
                                                     "PROFILE" -> { activeTab = CockpitTab.PROFILE; executed.add("已打开爱车档案") }
-                                                    "ADB" -> { activeTab = CockpitTab.ADB; executed.add("已打开 ADB 终端") }
+                                                    "ADB" -> { showAdbTerminalModal = true; executed.add("已打开 ADB 终端") }
                                                     "TOOLS", "SETTINGS" -> { activeTab = CockpitTab.TOOLS; executed.add("已打开系统设置") }
                                                     else -> Unit
                                                 }
@@ -4237,7 +4178,7 @@ private fun CockpitApp(
 
             if (isCompactLayout) {
                 BottomCompactNavBar(
-                    tabs = navTabOrder.filter { it != CockpitTab.ADB },
+                    tabs = navTabOrder,
                     activeTab = activeTab,
                     onSelectTab = { activeTab = it },
                     onCheckUpdate = { triggerCheckUpdate() },
@@ -4435,14 +4376,31 @@ private fun CockpitApp(
             )
         }
 
+        val selectedPackage = inlineExternalApps.firstOrNull { it.label == selectedMusicSource }?.packageName.orEmpty()
+        val externalTrack = nowPlaying.takeIf {
+            it.packageName != context.packageName && (selectedPackage.isBlank() || it.packageName == selectedPackage)
+        }
+        fun controlExternal(keyCode: Int) {
+            if (selectedPackage.isBlank()) {
+                sendMediaKeySmart(keyCode)
+                return
+            }
+            scope.launch {
+                val sent = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    MediaNotificationStore.controlMediaSessionForPackage(context, selectedPackage, keyCode)
+                }
+                if (!sent) onToast("请先打开所选播放器并允许通知访问")
+            }
+        }
+
         com.xingyuel.cockpit.ui.UnifiedMusicOverlay(
             palette = v8Palette,
-            externalNowPlayingTitle = nowPlaying.title,
-            externalNowPlayingArtist = nowPlaying.artist,
-            externalNowPlayingLyric = nowPlaying.lyricCurrent,
-            externalIsPlaying = isMusicPlaying,
-            externalPositionMs = nowPlaying.positionMs,
-            externalDurationMs = nowPlaying.durationMs,
+            externalNowPlayingTitle = externalTrack?.title.orEmpty(),
+            externalNowPlayingArtist = externalTrack?.artist.orEmpty(),
+            externalNowPlayingLyric = externalTrack?.lyricCurrent.orEmpty(),
+            externalIsPlaying = externalTrack != null && isMusicPlaying,
+            externalPositionMs = externalTrack?.positionMs ?: 0L,
+            externalDurationMs = externalTrack?.durationMs ?: 0L,
             onSelectExternalApp = { name, pkg ->
                 selectedMusicSource = name
                 MediaNotificationStore.preferredPackage = pkg
@@ -4477,18 +4435,12 @@ private fun CockpitApp(
                     onToast("已切换外部音源为 $name")
                 }
             },
-            onExternalPrev = { sendMediaKeySmart(KeyEvent.KEYCODE_MEDIA_PREVIOUS) },
-            onExternalPlayPause = {
-                val nowClick = System.currentTimeMillis()
-                if (nowClick - lastMediaKeyDispatchMs >= 280L) {
-                    isMusicPlaying = !isMusicPlaying
-                    sendMediaKeySmart(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
-                }
-            },
-            onExternalNext = { sendMediaKeySmart(KeyEvent.KEYCODE_MEDIA_NEXT) },
+            onExternalPrev = { controlExternal(KeyEvent.KEYCODE_MEDIA_PREVIOUS) },
+            onExternalPlayPause = { controlExternal(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) },
+            onExternalNext = { controlExternal(KeyEvent.KEYCODE_MEDIA_NEXT) },
             onExternalSeekTo = { posMs ->
                 scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                    runCatching { MediaNotificationStore.seekActiveMediaSession(context, posMs) }
+                    MediaNotificationStore.seekActiveMediaSession(context, posMs, selectedPackage)
                 }
             }
         )
@@ -5984,7 +5936,6 @@ private fun HomeScreenV9(
     trunkStatusHint: String = "",
     palette: CockpitPalette,
     ui: UiPalette,
-    onSelectMusicSource: (String, String) -> Unit,
     onMediaPrev: () -> Unit,
     onMediaPlayPause: () -> Unit,
     onMediaNext: () -> Unit,
@@ -6033,7 +5984,6 @@ private fun HomeScreenV9(
     val slotBounds = remember { mutableStateMapOf<Int, Rect>() }
     var draggingSlotIdx by remember { mutableStateOf(-1) }
     var hoveredTargetIdx by remember { mutableStateOf(-1) }
-    var mediaPickerOpen by remember { mutableStateOf(false) }
 
     val renderCardById: @Composable (String) -> Unit = { cardId ->
         when (cardId) {
@@ -6135,7 +6085,6 @@ private fun HomeScreenV9(
                     volumePercent = volumePercent,
                     selectedSource = effectiveSourceLabel,
                     musicApps = musicApps,
-                    onSelectSource = onSelectMusicSource,
                     onPrev = {
                         if (useBuiltin) com.xingyuel.cockpit.music.UnifiedMusicController.playPrev()
                         else onMediaPrev()
@@ -6150,7 +6099,6 @@ private fun HomeScreenV9(
                     },
                     onVolumeStep = onVolumeStep,
                     onVolumeSet = onVolumeSet,
-                    onPickerOpenChange = { mediaPickerOpen = it },
                     onExpandDetail = onExpandMusicDetail,
                     onSeekTo = { posMs ->
                         if (useBuiltin) {
@@ -6387,7 +6335,7 @@ private fun HomeScreenV9(
                 draggingSlotIdx = -1
                 hoveredTargetIdx = -1
             },
-            dragEnabled = !dragLocked && !(cardId == "media" && mediaPickerOpen),
+            dragEnabled = !dragLocked,
             modifier = mod
         ) {
             renderCardById(cardId)

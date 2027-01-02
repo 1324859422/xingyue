@@ -52,7 +52,7 @@ class UnifiedMusicService : MediaSessionService() {
 
         val exo = ExoPlayer.Builder(this)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
-            .setAudioAttributes(audioAttrs, /* handleAudioFocus = */ true)
+            .setAudioAttributes(audioAttrs, audioAttrs.usage == C.USAGE_MEDIA)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()

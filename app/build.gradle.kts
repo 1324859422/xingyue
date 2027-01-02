@@ -11,8 +11,8 @@ android {
         applicationId = "com.xingyuel.cockpit"
         minSdk = 28
         targetSdk = 36
-        versionCode = 258
-        versionName = "17.31"
+        versionCode = 259
+        versionName = "17.32"
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }
@@ -59,5 +59,4 @@ dependencies {
     implementation(libs.androidx.media3.common)
     implementation(libs.androidx.media3.datasource)
     implementation(libs.google.zxing.core)
-    implementation("com.jcraft:jsch:0.1.55")
 }

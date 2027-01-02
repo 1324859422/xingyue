@@ -616,9 +616,6 @@ object AiAssistantClient {
             conn.disconnect()
 
             if (code !in 200..299) {
-                val errMsg = runCatching {
-                    JSONObject(respText).optJSONObject("error")?.optString("message").orEmpty()
-                }.getOrDefault("")
                 val friendly = when (code) {
                     401 -> "API Key 无效或未授权 (401)"
                     402 -> "账号余额不足，请前往平台充值 (402)"
@@ -626,7 +623,7 @@ object AiAssistantClient {
                     429 -> "请求太频繁或额度已用完 (429)"
                     else -> "接口返回错误 HTTP $code"
                 }
-                throw IllegalStateException(if (errMsg.isNotBlank()) "$friendly：$errMsg" else friendly)
+                throw IllegalStateException(friendly)
             }
 
             val root = JSONObject(respText)

@@ -695,7 +695,12 @@ object DoubaoRealtimeCallManager {
 
     private val client = DoubaoRealtimeVoiceClient(
         onStateChange = { state, hint ->
+            val wasActive = isActive
             _callState.value = state
+            if (wasActive != isActive) {
+                val music = com.xingyuel.cockpit.music.UnifiedMusicController
+                if (isActive) music.onVoiceCallStarted() else music.onVoiceCallEnded()
+            }
             _statusHint.value = hint
         },
         onUserTranscript = { txt ->
