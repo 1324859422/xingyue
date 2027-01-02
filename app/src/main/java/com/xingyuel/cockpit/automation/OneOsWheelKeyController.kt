@@ -207,7 +207,13 @@ object OneOsWheelKeyController {
 
     fun addOrUpdateBinding(context: Context, binding: CustomWheelKeyBinding) {
         ensureBindingsLoaded(context)
-        val next = _customBindings.value.filterNot { it.keyCode == binding.keyCode } + binding
+        val cur = _customBindings.value
+        val exists = cur.any { it.keyCode == binding.keyCode }
+        val next = if (exists) {
+            cur.map { if (it.keyCode == binding.keyCode) binding else it }
+        } else {
+            cur + binding
+        }
         saveCustomBindings(context, next)
     }
 

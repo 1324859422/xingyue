@@ -481,15 +481,15 @@ fun WheelKeySettingsSection(
                                         .weight(1f)
                                         .height(34.dp)
                                         .clip(RoundedCornerShape(999.dp))
-                                        .background(if (active) accent else bgCard)
-                                        .border(1.dp, if (active) accent else border, RoundedCornerShape(999.dp))
-                                        .bubbleClickable { onToggleGesture(origIdx) }
+                                        .background(if (active) accent else bgCard.copy(alpha = if (masterEnabled) 1f else 0.55f))
+                                        .border(1.dp, if (active) accent else border.copy(alpha = if (masterEnabled) 1f else 0.5f), RoundedCornerShape(999.dp))
+                                        .then(if (masterEnabled) Modifier.bubbleClickable { onToggleGesture(origIdx) } else Modifier)
                                         .padding(horizontal = 10.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
-                                        text = "$gLabel: ${gAction.label}" + if (!gEnabled) " (停)" else "",
-                                        color = if (active) Color.White else textSecondary,
+                                        text = "$gLabel: ${gAction.label}" + if (!masterEnabled || !gEnabled) " (停)" else "",
+                                        color = if (active) Color.White else textSecondary.copy(alpha = if (masterEnabled) 1f else 0.6f),
                                         fontSize = 11.sp,
                                         fontWeight = if (active) FontWeight.ExtraBold else FontWeight.Medium,
                                         maxLines = 1,
