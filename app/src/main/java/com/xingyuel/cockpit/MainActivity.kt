@@ -7401,6 +7401,7 @@ private fun ControlScreen(
                 var trunkProgress by remember { mutableStateOf(if (snapshot.trunkOpen) 1f else 0f) }
                 var trunkMoveStartMs by remember { mutableStateOf(0L) }
                 var trunkMoveDir by remember { mutableStateOf("") }
+                var trunkLastDir by remember { mutableStateOf("OPEN") }
                 val trunkMenuState by FloatingCapsuleBus.menuState.collectAsState()
                 val trunkScope = rememberCoroutineScope()
                 var trunkSimJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
@@ -7492,6 +7493,7 @@ private fun ControlScreen(
                         when (act) {
                             "OPEN" -> {
                                 trunkPhase = "OPENING"
+                                trunkLastDir = "OPEN"
                                 trunkMoveStartMs = System.currentTimeMillis()
                                 trunkMoveDir = "OPEN"
                                 trunkScope.launch(Dispatchers.IO) {
@@ -7526,6 +7528,7 @@ private fun ControlScreen(
                             }
                             "CLOSE" -> {
                                 trunkPhase = "CLOSING"
+                                trunkLastDir = "CLOSE"
                                 trunkMoveStartMs = System.currentTimeMillis()
                                 trunkMoveDir = "CLOSE"
                                 trunkScope.launch(Dispatchers.IO) {
@@ -7610,6 +7613,7 @@ private fun ControlScreen(
                         when (trunkPhase) {
                             "OPENING", "CLOSING" -> dispatchTrunkAction("STOP")
                             "OPEN" -> dispatchTrunkAction("CLOSE")
+                            "STOPPED" -> dispatchTrunkAction(if (trunkLastDir == "CLOSE") "CLOSE" else "OPEN")
                             else -> dispatchTrunkAction("OPEN")
                         }
                     }
