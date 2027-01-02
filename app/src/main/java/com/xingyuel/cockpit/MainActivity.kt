@@ -11785,6 +11785,26 @@ private fun ServiceStatusCenterOverlay(
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(50))
+                                    .background(Color(0xFF0EA5E9))
+                                    .bubbleClickable {
+                                        val linkSt = com.xingyuel.cockpit.link.CarPhoneLinkManager.state.value
+                                        if (!linkSt.wifiConnected && !linkSt.btConnected) {
+                                            onToast("请先连接手机通道（Wi-Fi 或蓝牙），即可一键传回手机")
+                                        } else {
+                                            val txt = com.xingyuel.cockpit.storage.ProcessLogStore.exportReport(context)
+                                            val outFile = java.io.File(context.cacheDir, "binz_process_log_${System.currentTimeMillis()}.txt")
+                                            outFile.writeText(txt, Charsets.UTF_8)
+                                            com.xingyuel.cockpit.link.CarPhoneLinkManager.sendFile(context, outFile, "log")
+                                            onToast("已通过双机通道发送进程日志到手机")
+                                        }
+                                    }
+                                    .padding(horizontal = 11.dp, vertical = 5.dp)
+                            ) {
+                                Text("发到手机", color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
                                     .background(palette.accent)
                                     .bubbleClickable {
                                         val txt = com.xingyuel.cockpit.storage.ProcessLogStore.exportReport(context)

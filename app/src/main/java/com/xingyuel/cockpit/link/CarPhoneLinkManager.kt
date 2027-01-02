@@ -2159,10 +2159,35 @@ object CarPhoneLinkManager {
         val prefs = app.getSharedPreferences("xyl_prefs", Context.MODE_PRIVATE)
         val mode = prefs.getString("auto_net_mode", null)
             ?: if (prefs.getBoolean("auto_wifi_on", false)) "wifi" else "off"
-        if (mode == "off") return
+        com.xingyuel.cockpit.automation.AutomationPrefs.init(app)
+        val autoBt = com.xingyuel.cockpit.automation.AutomationPrefs.current().autoEnableBluetooth
+        if (mode == "off" && !autoBt) return
         Thread({
             runCatching { Thread.sleep(5000L) }
-            applyAutoNetMode(app, mode, showFeedback = false)
+            if (autoBt) {
+                val btOk = runCatching {
+                    val adapter = BluetoothAdapter.getDefaultAdapter()
+                    if (adapter != null && !adapter.isEnabled) {
+                        @Suppress("DEPRECATION")
+                        adapter.enable()
+                    } else true
+                }.getOrDefault(false)
+                val btEnabledNow = runCatching { BluetoothAdapter.getDefaultAdapter()?.isEnabled == true }.getOrDefault(false)
+                if (!btEnabledNow) {
+                    val adbBt = runCatching {
+                        kotlinx.coroutines.runBlocking {
+                            com.xingyuel.cockpit.adb.LocalAdbClient(app).execShell("svc bluetooth enable").ok
+                        }
+                    }.getOrDefault(false)
+                    com.xingyuel.cockpit.storage.ProcessLogStore.log("AUTO_NET", "自启蓝牙: adapter=$btOk adb=$adbBt")
+                } else {
+                    com.xingyuel.cockpit.storage.ProcessLogStore.log("AUTO_NET", "自启蓝牙: 已开启")
+                }
+            }
+            if (mode != "off") {
+                com.xingyuel.cockpit.storage.ProcessLogStore.log("AUTO_NET", "执行自启网络模式: $mode")
+                applyAutoNetMode(app, mode, showFeedback = false)
+            }
         }, "BinzLink-AutoNetBoot").start()
     }
 
