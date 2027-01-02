@@ -471,7 +471,20 @@ object AutomationEngine {
      * 2. 外部播放器正在播 -> 放行原车逻辑
      * 3. 两边都暂停 -> 优先按最后活跃播放器；若最后是车外，放行后 1.1s 内检测未出声则自动兜底回退内置播放器续播
      */
+    @Volatile
+    private var lastMediaKeyCode: Int = -1
+    @Volatile
+    private var lastMediaKeyAtMs: Long = 0L
+
     fun handleSmartMediaKey(ctx: Context, keyCode: Int) {
+        val nowMs = System.currentTimeMillis()
+        if (keyCode == lastMediaKeyCode && nowMs - lastMediaKeyAtMs < 380L) {
+            com.xingyuel.cockpit.storage.ProcessLogStore.log("MEDIA_KEY", "防抖拦截重复媒体键 code=$keyCode (${nowMs - lastMediaKeyAtMs}ms)")
+            return
+        }
+        lastMediaKeyCode = keyCode
+        lastMediaKeyAtMs = nowMs
+        com.xingyuel.cockpit.storage.ProcessLogStore.log("MEDIA_KEY", "收到媒体键 code=$keyCode")
         val musicState = com.xingyuel.cockpit.music.UnifiedMusicController.state.value
         val builtinPlaying = musicState.isPlaying || musicState.isBuffering
         val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager

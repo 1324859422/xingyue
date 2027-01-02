@@ -2952,6 +2952,7 @@ private fun CockpitApp(
                                     }
                                     scope.launch(kotlinx.coroutines.Dispatchers.IO) {
                                         runCatching { com.xingyuel.cockpit.automation.AdvancedVhalBridge.setDayNightMode(context, false) }
+                                        runCatching { LocalAdbClient(context).setSystemNightMode("no") }
                                     }
                                     CockpitBannerBus.show("中控主题：浅色（白天）")
                                 }
@@ -2961,6 +2962,7 @@ private fun CockpitApp(
                                     }
                                     scope.launch(kotlinx.coroutines.Dispatchers.IO) {
                                         runCatching { com.xingyuel.cockpit.automation.AdvancedVhalBridge.setDayNightMode(context, true) }
+                                        runCatching { LocalAdbClient(context).setSystemNightMode("yes") }
                                     }
                                     CockpitBannerBus.show("中控主题：深色（黑夜）")
                                 }
@@ -2970,6 +2972,9 @@ private fun CockpitApp(
                                             dayNightEnabled = true,
                                             dayNightMode = com.xingyuel.cockpit.automation.DayNightTargetMode.FOLLOW_SENSOR
                                         )
+                                    }
+                                    scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                        runCatching { LocalAdbClient(context).setSystemNightMode("auto") }
                                     }
                                     AutomationEngine.syncSubServices(context)
                                     CockpitBannerBus.show("中控主题：自动随环境光")
@@ -7428,6 +7433,7 @@ private fun ControlScreen(
                 var trunkProgress by remember { mutableStateOf(if (snapshot.trunkOpen) 1f else 0f) }
                 var trunkMoveStartMs by remember { mutableStateOf(0L) }
                 var trunkMoveDir by remember { mutableStateOf("") }
+                var trunkLastDir by remember { mutableStateOf("OPEN") }
                 val trunkMenuState by FloatingCapsuleBus.menuState.collectAsState()
                 val trunkScope = rememberCoroutineScope()
                 var trunkSimJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
@@ -7519,6 +7525,7 @@ private fun ControlScreen(
                         when (act) {
                             "OPEN" -> {
                                 trunkPhase = "OPENING"
+                                trunkLastDir = "OPEN"
                                 trunkMoveStartMs = System.currentTimeMillis()
                                 trunkMoveDir = "OPEN"
                                 trunkScope.launch(Dispatchers.IO) {
@@ -7553,6 +7560,7 @@ private fun ControlScreen(
                             }
                             "CLOSE" -> {
                                 trunkPhase = "CLOSING"
+                                trunkLastDir = "CLOSE"
                                 trunkMoveStartMs = System.currentTimeMillis()
                                 trunkMoveDir = "CLOSE"
                                 trunkScope.launch(Dispatchers.IO) {
@@ -7637,6 +7645,7 @@ private fun ControlScreen(
                         when (trunkPhase) {
                             "OPENING", "CLOSING" -> dispatchTrunkAction("STOP")
                             "OPEN" -> dispatchTrunkAction("CLOSE")
+                            "STOPPED" -> dispatchTrunkAction(if (trunkLastDir == "CLOSE") "CLOSE" else "OPEN")
                             else -> dispatchTrunkAction("OPEN")
                         }
                     }

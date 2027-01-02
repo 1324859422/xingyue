@@ -233,9 +233,13 @@ object WallpaperStore {
             val bmp = BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })
                 ?: return false to "图片解码失败，请换一张 JPG/PNG 图片"
             val wm = WallpaperManager.getInstance(ctx.applicationContext)
-            wm.setBitmap(bmp)
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N) {
+                wm.setBitmap(bmp, null, true, WallpaperManager.FLAG_SYSTEM)
+            } else {
+                wm.setBitmap(bmp)
+            }
             bmp.recycle()
-            true to "已调用系统 WallpaperManager 设置桌面壁纸（若原车桌面未刷新，可用屏保模式）"
+            true to "已设置系统桌面壁纸！"
         }.getOrElse { err ->
             false to "原车桌面不支持直接设壁纸（${err.javaClass.simpleName}），已可改用屏保展示"
         }

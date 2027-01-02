@@ -927,7 +927,7 @@ class VehicleBridge(private val context: Context) {
         return ok to if (ok) "已同步副驾至 ${String.format("%.1f°C", driverTempC)}" else "已同步至 ${String.format("%.1f°C", driverTempC)} · $tMsg"
     }
 
-    private val fanAreas = intArrayOf(Int.MIN_VALUE, 0, 0x10000000, 1, 5, 4)
+    private val fanAreas = intArrayOf(0x10000000, 1, 0, Int.MIN_VALUE, 5, 4)
     @Volatile private var lastFanAttempt = "本次启动尚未调节"
 
     // 原车 IHvac 只声明 1..9 与 AUTO。属性 ID 本身不是关闭指令。
@@ -952,10 +952,11 @@ class VehicleBridge(private val context: Context) {
         val current = readFan(car)
         val area = current?.first ?: fanAreas.firstOrNull {
             runCatching { car.supportStatus(id, it) }.getOrNull().equals("active", true)
-        } ?: Int.MIN_VALUE
+        } ?: fanAreas.first()
         val result = runCatching { car.setIntProperty(id, area, id + level) }
         val ok = result.getOrDefault(false)
         lastFanAttempt = "时间=${java.util.Date()} 目标=$level 原挡=${current?.second} 区域=0x${area.toUInt().toString(16)} 返回=${result.exceptionOrNull()?.javaClass?.simpleName ?: ok}"
+        com.xingyuel.cockpit.storage.ProcessLogStore.log("HVAC_FAN", lastFanAttempt)
         return ok to if (ok) "已请求风量 ${level}挡，等待回读" else "风量请求失败，请采集接口报告"
     }
 
