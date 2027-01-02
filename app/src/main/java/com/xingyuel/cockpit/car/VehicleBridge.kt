@@ -976,13 +976,14 @@ class VehicleBridge(private val context: Context) {
         val lv = level.coerceIn(0, 9)
         val encoded = if (lv <= 0) CarProperties.HVAC_FUNC_FAN_SPEED else (CarProperties.HVAC_FUNC_FAN_SPEED + lv)
         val vals = if (lv <= 0) intArrayOf(CarProperties.HVAC_FUNC_FAN_SPEED, 0) else intArrayOf(encoded, lv)
-        val areas = intArrayOf(0, Int.MIN_VALUE, 0x10000000, 1, 5, 4)
+        val areas = intArrayOf(0x10000000, 1, 0, Int.MIN_VALUE, 5, 4)
         val label = if (lv <= 0) "关闭" else "${lv}挡"
         // 1) 优先尝试原生 ICarFunction.setFunctionValue / setCustomizeFunctionValue
         for (v in vals) {
             for (a in areas) {
                 if (tryEcarxFunctionWriteInt(CarProperties.HVAC_FUNC_FAN_SPEED, a, v)) {
                     val vTag = if (v == encoded && lv > 0) "enum" else "int"
+                    com.xingyuel.cockpit.storage.ProcessLogStore.log("HVAC_FAN", "fn ok lv=$lv v=0x${Integer.toHexString(v)} area=0x${Integer.toHexString(a)}")
                     return true to "已调风量至 $label (fn·$vTag@0x${Integer.toHexString(a)})"
                 }
             }
@@ -998,10 +999,12 @@ class VehicleBridge(private val context: Context) {
                 }
                 if (ok) {
                     val vTag = if (v == encoded && lv > 0) "enum" else "int"
+                    com.xingyuel.cockpit.storage.ProcessLogStore.log("HVAC_FAN", "prop ok lv=$lv v=0x${Integer.toHexString(v)} area=0x${Integer.toHexString(a)}")
                     return true to "已调风量至 $label (prop·$vTag@0x${Integer.toHexString(a)})"
                 }
             }
         }
+        com.xingyuel.cockpit.storage.ProcessLogStore.log("HVAC_FAN", "failed lv=$lv")
         return false to "风量指令暂未响应 (0x10020100)"
     }
 
