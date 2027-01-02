@@ -772,16 +772,26 @@ private fun CockpitApp(
     var brightness by remember { mutableStateOf(0.95f) }
     var uiStyle by remember { mutableStateOf(CockpitUiStyle.fromId(prefs.getString("ui_style", "deep_blue"))) }
     val v8Palette = resolveCockpitPalette(uiStyle, darkMode)
+    val themeAnimSpec = androidx.compose.animation.core.tween<Color>(durationMillis = 380)
+    val animBgMain by androidx.compose.animation.animateColorAsState(v8Palette.bgMain, themeAnimSpec, label = "theme_bgMain")
+    val animBgPanel by androidx.compose.animation.animateColorAsState(v8Palette.bgPanel, themeAnimSpec, label = "theme_bgPanel")
+    val animBgCard by androidx.compose.animation.animateColorAsState(v8Palette.bgCard, themeAnimSpec, label = "theme_bgCard")
+    val animBorder by androidx.compose.animation.animateColorAsState(v8Palette.border, themeAnimSpec, label = "theme_border")
+    val animTextPrimary by androidx.compose.animation.animateColorAsState(v8Palette.textPrimary, themeAnimSpec, label = "theme_textPrimary")
+    val animTextSecondary by androidx.compose.animation.animateColorAsState(v8Palette.textSecondary, themeAnimSpec, label = "theme_textSecondary")
+    val animAccent by androidx.compose.animation.animateColorAsState(v8Palette.accent, themeAnimSpec, label = "theme_accent")
+    val animAccentSoft by androidx.compose.animation.animateColorAsState(v8Palette.accentSoft, themeAnimSpec, label = "theme_accentSoft")
+    val animDanger by androidx.compose.animation.animateColorAsState(v8Palette.danger, themeAnimSpec, label = "theme_danger")
     val ui = UiPalette(
-        bgMain = v8Palette.bgMain,
-        bgPanel = v8Palette.bgPanel,
-        bgCard = v8Palette.bgCard,
-        border = v8Palette.border,
-        textPrimary = v8Palette.textPrimary,
-        textSecondary = v8Palette.textSecondary,
-        accent = v8Palette.accent,
-        accentSoft = v8Palette.accentSoft,
-        danger = v8Palette.danger
+        bgMain = animBgMain,
+        bgPanel = animBgPanel,
+        bgCard = animBgCard,
+        border = animBorder,
+        textPrimary = animTextPrimary,
+        textSecondary = animTextSecondary,
+        accent = animAccent,
+        accentSoft = animAccentSoft,
+        danger = animDanger
     )
     var showApiCenter by remember { mutableStateOf(false) }
     var showPermissionCenter by remember { mutableStateOf(false) }
@@ -2861,10 +2871,12 @@ private fun CockpitApp(
                                     AutomationEngine.notifyManualDayNight(true, "top_bar")
                                 }
                                 else -> {
+                                    carDisplayMode = 2
+                                    prefs.edit().putInt("car_theme_mode", 2).apply()
                                     com.xingyuel.cockpit.automation.AutomationPrefs.update(context) {
                                         it.copy(
                                             followCarDayNight = true,
-                                            dayNightEnabled = false,
+                                            dayNightEnabled = true,
                                             dayNightMode = com.xingyuel.cockpit.automation.DayNightTargetMode.FOLLOW_SENSOR
                                         )
                                     }
@@ -2883,7 +2895,7 @@ private fun CockpitApp(
                                     scope.launch(kotlinx.coroutines.Dispatchers.IO) {
                                         runCatching { com.xingyuel.cockpit.automation.AdvancedVhalBridge.setDayNightMode(context, false) }
                                     }
-                                    CockpitBannerBus.show("车内中控：白色（日间）")
+                                    CockpitBannerBus.show("中控主题：浅色（白天）")
                                 }
                                 1 -> {
                                     com.xingyuel.cockpit.automation.AutomationPrefs.update(context) {
@@ -2892,7 +2904,7 @@ private fun CockpitApp(
                                     scope.launch(kotlinx.coroutines.Dispatchers.IO) {
                                         runCatching { com.xingyuel.cockpit.automation.AdvancedVhalBridge.setDayNightMode(context, true) }
                                     }
-                                    CockpitBannerBus.show("车内中控：黑色（夜间）")
+                                    CockpitBannerBus.show("中控主题：深色（黑夜）")
                                 }
                                 else -> {
                                     com.xingyuel.cockpit.automation.AutomationPrefs.update(context) {
@@ -2902,7 +2914,7 @@ private fun CockpitApp(
                                         )
                                     }
                                     AutomationEngine.syncSubServices(context)
-                                    CockpitBannerBus.show("车内中控：自动随环境光")
+                                    CockpitBannerBus.show("中控主题：自动随环境光")
                                 }
                             }
                         }
@@ -7336,46 +7348,111 @@ private fun ControlScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 val btnMod2 = if (isCompact) Modifier else Modifier.weight(1f)
-                val avmOpenFlow by com.xingyuel.cockpit.ui.AvmSideDockController.isAvmWindowOpen.collectAsState()
-                var quickAvmOn by remember { mutableStateOf(false) }
-                var avmBusy by remember { mutableStateOf(false) }
-                val avmScope = rememberCoroutineScope()
-                LaunchedEffect(avmOpenFlow) {
-                    quickAvmOn = avmOpenFlow
+                var trunkPhase by remember { mutableStateOf(if (snapshot.trunkOpen) "OPEN" else "CLOSED") }
+                var trunkProgress by remember { mutableStateOf(if (snapshot.trunkOpen) 1f else 0f) }
+                val trunkScope = rememberCoroutineScope()
+                var trunkSimJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+                val dispatchTrunkAction: (String) -> Unit = { act ->
+                    trunkSimJob?.cancel()
+                    when (act) {
+                        "OPEN" -> {
+                            trunkPhase = "OPENING"
+                            trunkScope.launch(Dispatchers.IO) {
+                                runCatching { onBridge.setTrunkDirect(CarProperties.TRUNK_OPEN) }
+                            }
+                            FloatingCapsuleBus.updateIfOpen { cur ->
+                                if (cur is FloatingCapsuleMenu.TrunkControlCapsuleMenu) cur.copy(phase = "OPENING", progress = trunkProgress.coerceAtLeast(0.08f)) else cur
+                            }
+                            trunkSimJob = trunkScope.launch {
+                                var p = trunkProgress.coerceAtLeast(0.05f)
+                                while (p < 1f && trunkPhase == "OPENING") {
+                                    delay(160L)
+                                    p = (p + 0.06f).coerceAtMost(1f)
+                                    trunkProgress = p
+                                    FloatingCapsuleBus.updateIfOpen { cur ->
+                                        if (cur is FloatingCapsuleMenu.TrunkControlCapsuleMenu) cur.copy(phase = "OPENING", progress = p) else cur
+                                    }
+                                }
+                                if (trunkPhase == "OPENING") {
+                                    trunkPhase = "OPEN"
+                                    trunkProgress = 1f
+                                    onUpdate(snapshot.copy(trunkOpen = true))
+                                    FloatingCapsuleBus.updateIfOpen { cur ->
+                                        if (cur is FloatingCapsuleMenu.TrunkControlCapsuleMenu) cur.copy(phase = "OPEN", progress = 1f) else cur
+                                    }
+                                }
+                            }
+                        }
+                        "CLOSE" -> {
+                            trunkPhase = "CLOSING"
+                            trunkScope.launch(Dispatchers.IO) {
+                                runCatching { onBridge.setTrunkDirect(CarProperties.TRUNK_CLOSE) }
+                            }
+                            FloatingCapsuleBus.updateIfOpen { cur ->
+                                if (cur is FloatingCapsuleMenu.TrunkControlCapsuleMenu) cur.copy(phase = "CLOSING", progress = trunkProgress.coerceAtMost(0.95f)) else cur
+                            }
+                            trunkSimJob = trunkScope.launch {
+                                var p = trunkProgress.coerceAtMost(0.95f)
+                                while (p > 0f && trunkPhase == "CLOSING") {
+                                    delay(160L)
+                                    p = (p - 0.06f).coerceAtLeast(0f)
+                                    trunkProgress = p
+                                    FloatingCapsuleBus.updateIfOpen { cur ->
+                                        if (cur is FloatingCapsuleMenu.TrunkControlCapsuleMenu) cur.copy(phase = "CLOSING", progress = p) else cur
+                                    }
+                                }
+                                if (trunkPhase == "CLOSING") {
+                                    trunkPhase = "CLOSED"
+                                    trunkProgress = 0f
+                                    onUpdate(snapshot.copy(trunkOpen = false))
+                                    FloatingCapsuleBus.updateIfOpen { cur ->
+                                        if (cur is FloatingCapsuleMenu.TrunkControlCapsuleMenu) cur.copy(phase = "CLOSED", progress = 0f) else cur
+                                    }
+                                }
+                            }
+                        }
+                        else -> {
+                            trunkPhase = "STOPPED"
+                            trunkScope.launch(Dispatchers.IO) {
+                                runCatching { onBridge.setTrunkDirect(CarProperties.TRUNK_PAUSE) }
+                            }
+                            FloatingCapsuleBus.updateIfOpen { cur ->
+                                if (cur is FloatingCapsuleMenu.TrunkControlCapsuleMenu) cur.copy(phase = "STOPPED", progress = trunkProgress) else cur
+                            }
+                        }
+                    }
                 }
                 TactileIconButton(
-                    label = when {
-                        avmBusy -> "360切换中"
-                        quickAvmOn -> "关闭360"
-                        else -> "360全景"
+                    label = when (trunkPhase) {
+                        "OPENING" -> "打开中"
+                        "CLOSING" -> "关闭中"
+                        "OPEN" -> "尾门已开"
+                        "STOPPED" -> "已急停"
+                        else -> "后备箱"
                     },
-                    iconType = CarQuickIconType.CAMERA_360,
-                    active = quickAvmOn,
-                    activeColor = Color(0xFF06B6D4),
+                    iconType = CarQuickIconType.CAR_TRUNK,
+                    active = trunkPhase != "CLOSED",
+                    isAltIconState = trunkPhase != "CLOSED",
+                    activeColor = when (trunkPhase) {
+                        "OPENING" -> Color(0xFF0EA5E9)
+                        "CLOSING" -> Color(0xFFF59E0B)
+                        "OPEN" -> Color(0xFF10B981)
+                        "STOPPED" -> Color(0xFFEF4444)
+                        else -> ui.accent
+                    },
                     bgInactive = ui.bgPanel,
                     borderInactive = ui.border,
                     textInactive = ui.textPrimary,
                     modifier = btnMod2
                 ) {
-                    if (avmBusy) return@TactileIconButton
                     floatingSeatTarget = null
-                    avmBusy = true
-                    val wasOn = quickAvmOn
-                    avmScope.launch(Dispatchers.IO) {
-                        val nextOn = runCatching {
-                            com.xingyuel.cockpit.automation.AdvancedVhalBridge.toggleAvm360(context.applicationContext, wasOn)
-                        }.getOrDefault(false)
-                        kotlinx.coroutines.withContext(Dispatchers.Main) {
-                            quickAvmOn = nextOn
-                            hvacHint = when {
-                                wasOn && !nextOn -> "已发送关闭 360 指令"
-                                !wasOn && nextOn -> "已开启原厂 360 全景影像"
-                                else -> "360 冷却中或暂未响应，请稍后再试"
-                            }
-                            CockpitBannerBus.show(hvacHint)
-                            avmBusy = false
-                        }
-                    }
+                    FloatingCapsuleBus.show(
+                        FloatingCapsuleMenu.TrunkControlCapsuleMenu(
+                            phase = trunkPhase,
+                            progress = trunkProgress,
+                            onAction = dispatchTrunkAction
+                        )
+                    )
                 }
                 val autoCfgQuick by com.xingyuel.cockpit.automation.AutomationPrefs.config.collectAsState()
                 val curPassMode = autoCfgQuick.passengerScreenMode
@@ -7430,22 +7507,31 @@ private fun ControlScreen(
                     )
                 }
                 TactileIconButton(
-                    label = if (quickNightMode) "黑夜模式" else "白天模式",
-                    iconType = CarQuickIconType.DAY_NIGHT,
-                    active = true,
-                    activeColor = if (quickNightMode) Color(0xFF6366F1) else Color(0xFFF59E0B),
+                    label = if (snapshot.wiperServiceOn) "雨刮已竖" else "雨刮维修",
+                    iconType = CarQuickIconType.FRONT_DEFROST,
+                    active = snapshot.wiperServiceOn,
+                    activeColor = Color(0xFF0EA5E9),
                     bgInactive = ui.bgPanel,
                     borderInactive = ui.border,
                     textInactive = ui.textPrimary,
-                    isAltIconState = quickNightMode,
                     modifier = btnMod2
                 ) {
                     floatingSeatTarget = null
-                    val next = !quickNightMode
-                    quickNightMode = next
-                    com.xingyuel.cockpit.automation.AdvancedVhalBridge.setDayNightMode(context, next)
-                    hvacHint = if (next) "已切换中控至黑夜模式" else "已切换中控至白天模式"
-                    CockpitBannerBus.show(hvacHint)
+                    FloatingCapsuleBus.show(
+                        FloatingCapsuleMenu.WiperServiceCapsuleMenu(
+                            active = snapshot.wiperServiceOn,
+                            onSetActive = { targetOn ->
+                                onBridge.setToggle(
+                                    CarProperties.WIPER_SERVICE_POSITION,
+                                    CarProperties.AREA_FRONT_WIPER,
+                                    if (targetOn) 1 else 0
+                                )
+                                onUpdate(snapshot.copy(wiperServiceOn = targetOn))
+                                hvacHint = if (targetOn) "已开启雨刮维修位" else "已复位关闭雨刮维修"
+                                CockpitBannerBus.show(hvacHint)
+                            }
+                        )
+                    )
                 }
                 TactileIconButton(
                     label = "陡坡缓降",

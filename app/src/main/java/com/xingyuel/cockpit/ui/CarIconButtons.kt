@@ -49,7 +49,8 @@ enum class CarQuickIconType {
     DAY_NIGHT,
     HDC,
     SEAT_HEAT,
-    SEAT_VENT
+    SEAT_VENT,
+    CAR_TRUNK
 }
 
 /**
@@ -364,6 +365,24 @@ fun CarQuickVectorIcon(
                 drawPath(seat, color = tint, style = stroke)
                 drawLine(tint, Offset(w * 0.46f, h * 0.32f), Offset(w * 0.78f, h * 0.32f), strokeWidth = sw, cap = StrokeCap.Round)
                 drawLine(tint, Offset(w * 0.50f, h * 0.48f), Offset(w * 0.82f, h * 0.48f), strokeWidth = sw, cap = StrokeCap.Round)
+            }
+
+            CarQuickIconType.CAR_TRUNK -> {
+                // SUV 侧面尾部 + 掀起的电动后备箱尾门
+                val body = Path().apply {
+                    moveTo(w * 0.14f, h * 0.66f)
+                    lineTo(w * 0.78f, h * 0.66f)
+                    lineTo(w * 0.78f, h * 0.46f)
+                    lineTo(w * 0.54f, h * 0.46f)
+                    lineTo(w * 0.40f, h * 0.30f)
+                    lineTo(w * 0.14f, h * 0.30f)
+                }
+                drawPath(body, color = tint, style = stroke)
+                // 掀开的尾门
+                val lift = if (isAltState) h * 0.16f else h * 0.26f
+                drawLine(tint, Offset(w * 0.54f, h * 0.46f), Offset(w * 0.84f, lift), strokeWidth = sw, cap = StrokeCap.Round)
+                // 后轮
+                drawCircle(tint, radius = w * 0.10f, center = Offset(w * 0.34f, h * 0.70f), style = stroke)
             }
         }
     }
