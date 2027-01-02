@@ -74,59 +74,7 @@ fun AutomationSettingsSection(
 
     val leftColumn: @Composable (Modifier) -> Unit = { mod ->
         Column(modifier = mod, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            // 1. 自动昼夜切换
-            SettingsGroupCard(
-                badge = "夜",
-                badgeColor = Color(0xFF5E5CE6),
-                title = "自动昼夜切换",
-                subtitle = "根据环境光线或近光灯自动切换白天/黑夜模式",
-                bgPanel = bgPanel,
-                border = border,
-                textPrimary = textPrimary,
-                textSecondary = textSecondary
-            ) {
-                SettingsSwitchRow(
-                    title = "开启自动昼夜切换",
-                    subtitle = "进出隧道或夜晚开灯时自动切换主题",
-                    checked = cfg.dayNightEnabled,
-                    accent = accent, bgCard = bgCard, border = border,
-                    textPrimary = textPrimary, textSecondary = textSecondary
-                ) { updateCfg { it.copy(dayNightEnabled = !it.dayNightEnabled) } }
-
-                if (cfg.dayNightEnabled) {
-                    ModePillRow(
-                        label = "切换策略",
-                        options = DayNightTargetMode.values().map { it to it.label },
-                        selected = cfg.dayNightMode,
-                        accent = accent, bgCard = bgCard, border = border, textPrimary = textPrimary
-                    ) { m -> updateCfg { it.copy(dayNightMode = m) } }
-
-                    SettingsSwitchRow(
-                        title = "同步车机原厂昼夜",
-                        subtitle = "联动切换中控与高德地图日/夜间显示",
-                        checked = cfg.dayNightSyncCarDisplay,
-                        accent = accent, bgCard = bgCard, border = border,
-                        textPrimary = textPrimary, textSecondary = textSecondary
-                    ) { updateCfg { it.copy(dayNightSyncCarDisplay = !it.dayNightSyncCarDisplay) } }
-
-                    SettingsSwitchRow(
-                        title = "同步 Binz 深浅主题",
-                        subtitle = "同时自动切换本应用白天/黑夜皮肤",
-                        checked = cfg.dayNightSyncUiTheme,
-                        accent = accent, bgCard = bgCard, border = border,
-                        textPrimary = textPrimary, textSecondary = textSecondary
-                    ) { updateCfg { it.copy(dayNightSyncUiTheme = !it.dayNightSyncUiTheme) } }
-
-                    ModePillRow(
-                        label = "防误切延时（避免过桥阴影闪烁）",
-                        options = listOf(1 to "1秒", 3 to "3秒", 5 to "5秒", 8 to "8秒"),
-                        selected = cfg.dayNightDebounceSec,
-                        accent = accent, bgCard = bgCard, border = border, textPrimary = textPrimary
-                    ) { sec -> updateCfg { it.copy(dayNightDebounceSec = sec) } }
-                }
-            }
-
-            // 2. 360 全景智能联动
+            // 1. 360 全景智能联动
             SettingsGroupCard(
                 badge = "360",
                 badgeColor = Color(0xFF06B6D4),

@@ -225,6 +225,66 @@ fun CompactTopMenuOverlay(
                     Text(if (simDriving) "停止模拟" else "试驾模拟", color = if (simDriving) Color.White else textPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
                 }
             }
+            val menuCtx = androidx.compose.ui.platform.LocalContext.current
+            val menuAutoCfg by com.xingyuel.cockpit.automation.AutomationPrefs.config.collectAsState()
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                val syncCarOn = menuAutoCfg.dayNightEnabled
+                val followCarOn = menuAutoCfg.followCarDayNight
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(if (syncCarOn) accent.copy(alpha = 0.16f) else bgCard)
+                        .border(1.dp, if (syncCarOn) accent else border, RoundedCornerShape(11.dp))
+                        .bubbleClickable {
+                            val next = !syncCarOn
+                            com.xingyuel.cockpit.automation.AutomationPrefs.update(menuCtx) {
+                                it.copy(
+                                    dayNightEnabled = next,
+                                    followCarDayNight = if (next) false else it.followCarDayNight
+                                )
+                            }
+                            com.xingyuel.cockpit.automation.AutomationEngine.syncSubServices(menuCtx)
+                        }
+                        .padding(vertical = 7.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        if (syncCarOn) "软件→车机：开" else "软件→车机：关",
+                        color = if (syncCarOn) accent else textPrimary,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(if (followCarOn) accent.copy(alpha = 0.16f) else bgCard)
+                        .border(1.dp, if (followCarOn) accent else border, RoundedCornerShape(11.dp))
+                        .bubbleClickable {
+                            val next = !followCarOn
+                            com.xingyuel.cockpit.automation.AutomationPrefs.update(menuCtx) {
+                                it.copy(
+                                    followCarDayNight = next,
+                                    dayNightEnabled = if (next) false else it.dayNightEnabled
+                                )
+                            }
+                            com.xingyuel.cockpit.automation.AutomationEngine.syncSubServices(menuCtx)
+                        }
+                        .padding(vertical = 7.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        if (followCarOn) "车机→软件：开" else "车机→软件：关",
+                        color = if (followCarOn) accent else textPrimary,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
+            }
         }
     }
 }

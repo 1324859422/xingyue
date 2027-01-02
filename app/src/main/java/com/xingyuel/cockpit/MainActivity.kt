@@ -2999,6 +2999,56 @@ private fun CockpitApp(
                                                 .padding(horizontal = 8.dp, vertical = 3.dp)
                                         )
                                     }
+                                    if (syncCarOn || followCarOn) {
+                                        HorizontalDivider(color = ui.border.copy(alpha = 0.45f), thickness = 1.dp)
+                                        Text("切换策略", color = ui.textSecondary, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                            com.xingyuel.cockpit.automation.DayNightTargetMode.entries.forEach { m ->
+                                                val sel = autoCfgDayNight.dayNightMode == m
+                                                val shortLbl = when (m) {
+                                                    com.xingyuel.cockpit.automation.DayNightTargetMode.FOLLOW_SENSOR -> "自动"
+                                                    com.xingyuel.cockpit.automation.DayNightTargetMode.FORCE_DAY -> "白天"
+                                                    com.xingyuel.cockpit.automation.DayNightTargetMode.FORCE_NIGHT -> "黑夜"
+                                                }
+                                                Box(
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .background(if (sel) ui.accent else ui.bgPanel)
+                                                        .border(1.dp, if (sel) ui.accent else ui.border, RoundedCornerShape(8.dp))
+                                                        .bubbleClickable {
+                                                            com.xingyuel.cockpit.automation.AutomationPrefs.update(context) { it.copy(dayNightMode = m) }
+                                                            com.xingyuel.cockpit.automation.AutomationEngine.syncSubServices(context)
+                                                        }
+                                                        .padding(vertical = 4.dp),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Text(shortLbl, color = if (sel) Color.White else ui.textPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                                                }
+                                            }
+                                        }
+                                        Text("防误切延时", color = ui.textSecondary, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                            listOf(1, 3, 5, 8).forEach { sec ->
+                                                val sel = autoCfgDayNight.dayNightDebounceSec == sec
+                                                Box(
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .background(if (sel) ui.accent else ui.bgPanel)
+                                                        .border(1.dp, if (sel) ui.accent else ui.border, RoundedCornerShape(8.dp))
+                                                        .bubbleClickable {
+                                                            com.xingyuel.cockpit.automation.AutomationPrefs.update(context) { it.copy(dayNightDebounceSec = sec) }
+                                                            com.xingyuel.cockpit.automation.AutomationEngine.syncSubServices(context)
+                                                        }
+                                                        .padding(vertical = 4.dp),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Text("${sec}秒", color = if (sel) Color.White else ui.textPrimary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                                }
+                                            }
+                                        }
+                                    }
                                     LaunchedEffect(followCarOn) {
                                         if (followCarOn) {
                                             while (true) {
