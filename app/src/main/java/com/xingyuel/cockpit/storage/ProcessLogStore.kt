@@ -25,12 +25,39 @@ object ProcessLogStore {
 
     @Volatile
     private var appCtx: Context? = null
+    @Volatile
+    private var watchdogStarted = false
 
     fun init(context: Context) {
         if (appCtx == null) {
             appCtx = context.applicationContext
             loadFromDisk()
         }
+        startAnrWatchdog()
+    }
+
+    private fun startAnrWatchdog() {
+        if (watchdogStarted) return
+        watchdogStarted = true
+        val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        Thread({
+            var lastReportedFreezeAt = 0L
+            while (true) {
+                val responded = java.util.concurrent.CountDownLatch(1)
+                mainHandler.post { responded.countDown() }
+                val ok = runCatching { responded.await(8000L, java.util.concurrent.TimeUnit.MILLISECONDS) }.getOrDefault(true)
+                if (!ok) {
+                    val now = System.currentTimeMillis()
+                    if (now - lastReportedFreezeAt > 15_000L) {
+                        lastReportedFreezeAt = now
+                        val mainThread = android.os.Looper.getMainLooper().thread
+                        val stack = mainThread.stackTrace.take(18).joinToString(" <- ") { "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}" }
+                        log("ANR_8S", "主线程卡死超过8秒! 堆栈: $stack")
+                    }
+                }
+                runCatching { Thread.sleep(2500L) }
+            }
+        }, "BinzAnrWatchdog").apply { isDaemon = true }.start()
     }
 
     fun log(tag: String, message: String) {

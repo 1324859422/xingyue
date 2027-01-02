@@ -6962,16 +6962,16 @@ private fun ControlScreen(
                                     detectHorizontalDragGestures { change, _ ->
                                         change.consume()
                                         val wPx = size.width.coerceAtLeast(1)
-                                        val lv = ((change.position.x / wPx) * 7f).toInt().coerceIn(0, 6) + 1
+                                        val lv = ((change.position.x / wPx) * 9f).toInt().coerceIn(0, 8) + 1
                                         if (lv != fanLevel || !hvacPowerOn) applyFan(lv)
                                     }
                                 },
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
                             verticalAlignment = Alignment.Bottom
                         ) {
-                            (1..7).forEach { lv ->
+                            (1..9).forEach { lv ->
                                 val active = hvacPowerOn && lv <= fanLevel
-                                val barH = (7 + lv * 2.1f).dp
+                                val barH = (6 + lv * 1.7f).dp
                                 Box(
                                     modifier = Modifier
                                         .weight(1f)
@@ -6986,7 +6986,7 @@ private fun ControlScreen(
                     }
                     Box(
                         modifier = Modifier.size(32.dp).clip(CircleShape).background(ui.accentSoft).bubbleClickable {
-                            applyFan(if (!hvacPowerOn) 1 else (fanLevel + 1).coerceAtMost(7))
+                            applyFan(if (!hvacPowerOn) 1 else (fanLevel + 1).coerceAtMost(9))
                         },
                         contentAlignment = Alignment.Center
                     ) { Text("+", color = ui.accent, fontSize = 18.sp, fontWeight = FontWeight.Bold) }
@@ -7417,7 +7417,8 @@ private fun ControlScreen(
 
                 val isParkSafe: () -> Boolean = {
                     val g = snapshot.gear.trim().uppercase()
-                    g.isBlank() || g == "P" || g == "-"
+                    val movingGear = g.startsWith("R") || g.startsWith("D") || g.startsWith("N") || g.startsWith("M") || g.startsWith("S")
+                    !movingGear && (snapshot.speedKmh ?: 0) <= 2
                 }
 
                 // 实时监听原车 TRUNK_STATE，并在每次完整开/关结束时自动校准记忆耗时
