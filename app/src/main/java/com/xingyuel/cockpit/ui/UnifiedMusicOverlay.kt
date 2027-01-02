@@ -1769,7 +1769,17 @@ private fun TrackListPane(
         EmptyHintCard(palette, accent, emptyText, "")
         return
     }
+    val listState = rememberLazyListState()
+    LaunchedEffect(currentKey, tracks.size) {
+        if (!currentKey.isNullOrBlank() && tracks.isNotEmpty()) {
+            val targetIdx = tracks.indexOfFirst { it.uniqueKey == currentKey }
+            if (targetIdx >= 0) {
+                runCatching { listState.scrollToItem((targetIdx - 2).coerceAtLeast(0)) }
+            }
+        }
+    }
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {

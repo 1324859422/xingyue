@@ -179,6 +179,40 @@ object UnifiedMusicController {
         )
     }
 
+    private fun playlistToJson(p: PlaylistItem): org.json.JSONObject = org.json.JSONObject().apply {
+        put("id", p.id)
+        put("name", p.name)
+        put("coverUrl", p.coverUrl)
+        put("trackCount", p.trackCount)
+        put("description", p.description)
+        put("source", p.sourceType.id)
+    }
+
+    private fun jsonToPlaylist(j: org.json.JSONObject): PlaylistItem? {
+        val id = j.optString("id")
+        if (id.isBlank()) return null
+        return PlaylistItem(
+            id = id,
+            name = j.optString("name", "我的歌单"),
+            coverUrl = j.optString("coverUrl"),
+            trackCount = j.optInt("trackCount", 0),
+            description = j.optString("description"),
+            sourceType = SourceType.fromId(j.optString("source"))
+        )
+    }
+
+    private fun encodeQueueWindow(queue: List<TrackItem>, rawIdx: Int, maxKeep: Int = 200): Pair<String, Int> {
+        if (queue.isEmpty()) return "[]" to 0
+        val safeRaw = rawIdx.coerceIn(0, queue.lastIndex)
+        val winStart = if (queue.size <= maxKeep) 0 else (safeRaw - maxKeep / 2).coerceIn(0, queue.size - maxKeep)
+        val winEnd = (winStart + maxKeep).coerceAtMost(queue.size)
+        val arr = org.json.JSONArray()
+        for (i in winStart until winEnd) {
+            arr.put(trackToJson(queue[i]))
+        }
+        return arr.toString() to (safeRaw - winStart).coerceAtLeast(0)
+    }
+
     fun persistLastPlaybackState(force: Boolean = false) {
         val ctx = appContext ?: return
         val now = System.currentTimeMillis()
@@ -188,22 +222,80 @@ object UnifiedMusicController {
         val cur = st.currentTrack ?: return
         if (cur.sourceType == SourceType.EXTERNAL) return
         runCatching {
-            val qArr = org.json.JSONArray()
-            st.queue.take(30).forEach { qArr.put(trackToJson(it)) }
+            val (qJson, qIdx) = encodeQueueWindow(st.queue, st.queueIndex)
             val pos = (player?.currentPosition ?: st.positionMs).coerceAtLeast(0L)
-            ctx.getSharedPreferences(PREFS_LAST, Context.MODE_PRIVATE).edit()
-                .putString(KEY_LAST_SRC, cur.sourceType.id)
+            val srcId = cur.sourceType.id
+            val editor = ctx.getSharedPreferences(PREFS_LAST, Context.MODE_PRIVATE).edit()
+                // 全局最后活跃音源（用于上车自动续播）
+                .putString(KEY_LAST_SRC, srcId)
                 .putString(KEY_LAST_TRACK, trackToJson(cur).toString())
-                .putString(KEY_LAST_QUEUE, qArr.toString())
-                .putInt(KEY_LAST_IDX, st.queueIndex.coerceAtLeast(0))
+                .putString(KEY_LAST_QUEUE, qJson)
+                .putInt(KEY_LAST_IDX, qIdx)
                 .putLong(KEY_LAST_POS, pos)
-                .apply()
+                // 按音源分槽独立持久保存（含队列滑动窗口、精确索引与所属歌单）
+                .putString("src_track_$srcId", trackToJson(cur).toString())
+                .putString("src_queue_$srcId", qJson)
+                .putInt("src_idx_$srcId", qIdx)
+                .putLong("src_pos_$srcId", pos)
+            val curPl = if (st.activeSource == cur.sourceType) st.selectedPlaylist else st.sourceStates[cur.sourceType]?.selectedPlaylist
+            if (curPl != null) {
+                editor.putString("src_pl_$srcId", playlistToJson(curPl).toString())
+            }
+            // 同步落盘内存中其他音源已有的断点记忆（避免未保存的切源断点丢失）
+            st.sourceStates.forEach { (sType, tab) ->
+                if (sType != SourceType.EXTERNAL && sType != cur.sourceType && tab.lastTrack != null) {
+                    val sId = sType.id
+                    editor.putString("src_track_$sId", trackToJson(tab.lastTrack).toString())
+                    editor.putLong("src_pos_$sId", tab.lastPositionMs.coerceAtLeast(0L))
+                    if (tab.selectedPlaylist != null) {
+                        editor.putString("src_pl_$sId", playlistToJson(tab.selectedPlaylist).toString())
+                    }
+                    if (tab.queue.isNotEmpty()) {
+                        val (sQJson, sQIdx) = encodeQueueWindow(tab.queue, tab.queueIndex)
+                        editor.putString("src_queue_$sId", sQJson)
+                        editor.putInt("src_idx_$sId", sQIdx)
+                    }
+                }
+            }
+            editor.apply()
         }
     }
 
     private fun restoreLastPlaybackState(ctx: Context) {
         runCatching {
             val prefs = ctx.getSharedPreferences(PREFS_LAST, Context.MODE_PRIVATE)
+            val srcMap = mutableMapOf<SourceType, SourceTabState>()
+
+            // 1. 先一次性恢复所有音源各自的独立播放记录（含歌单与 200 首窗口队列及精确索引）
+            listOf(SourceType.NETEASE, SourceType.QQ, SourceType.BILIBILI, SourceType.LOCAL).forEach { sType ->
+                val sId = sType.id
+                val tStr = prefs.getString("src_track_$sId", null) ?: return@forEach
+                val t = jsonToTrack(org.json.JSONObject(tStr)) ?: return@forEach
+                val qStr = prefs.getString("src_queue_$sId", null)
+                val q = if (!qStr.isNullOrBlank()) {
+                    val arr = org.json.JSONArray(qStr)
+                    buildList {
+                        for (i in 0 until arr.length()) {
+                            arr.optJSONObject(i)?.let { jsonToTrack(it)?.let(::add) }
+                        }
+                    }
+                } else emptyList()
+                val plStr = prefs.getString("src_pl_$sId", null)
+                val pl = if (!plStr.isNullOrBlank()) runCatching { jsonToPlaylist(org.json.JSONObject(plStr)) }.getOrNull() else null
+                val rawIdx = prefs.getInt("src_idx_$sId", 0).coerceIn(0, (q.size - 1).coerceAtLeast(0))
+                val exactIdx = q.indexOfFirst { it.uniqueKey == t.uniqueKey }.takeIf { it >= 0 } ?: rawIdx
+                val pos = prefs.getLong("src_pos_$sId", 0L).coerceAtLeast(0L)
+                srcMap[sType] = SourceTabState(
+                    selectedPlaylist = pl,
+                    playlistTracks = if (pl != null) q else emptyList(),
+                    queue = if (q.isNotEmpty()) q else listOf(t),
+                    queueIndex = exactIdx,
+                    lastTrack = t,
+                    lastPositionMs = pos
+                )
+            }
+
+            // 2. 再恢复全局最后活跃音源（兼容旧版本仅保存全局 last_* 的情况）
             val trackStr = prefs.getString(KEY_LAST_TRACK, null) ?: return
             val track = jsonToTrack(org.json.JSONObject(trackStr)) ?: return
             val src = SourceType.fromId(prefs.getString(KEY_LAST_SRC, track.sourceType.id))
@@ -216,20 +308,26 @@ object UnifiedMusicController {
                     }
                 }
             } else emptyList()
-            val idx = prefs.getInt(KEY_LAST_IDX, 0).coerceIn(0, (restoredQueue.size - 1).coerceAtLeast(0))
+            val rawIdx = prefs.getInt(KEY_LAST_IDX, 0).coerceIn(0, (restoredQueue.size - 1).coerceAtLeast(0))
+            val idx = restoredQueue.indexOfFirst { it.uniqueKey == track.uniqueKey }.takeIf { it >= 0 } ?: rawIdx
             val pos = prefs.getLong(KEY_LAST_POS, 0L).coerceAtLeast(0L)
-            val srcMap = mapOf(
-                src to SourceTabState(
+            if (!srcMap.containsKey(src)) {
+                srcMap[src] = SourceTabState(
                     queue = if (restoredQueue.isNotEmpty()) restoredQueue else listOf(track),
-                    queueIndex = idx
+                    queueIndex = idx,
+                    lastTrack = track,
+                    lastPositionMs = pos
                 )
-            )
+            }
+            val srcRestored = srcMap[src]
             _state.update {
                 it.copy(
                     activeSource = src,
                     currentTrack = track,
-                    queue = if (restoredQueue.isNotEmpty()) restoredQueue else listOf(track),
-                    queueIndex = idx,
+                    selectedPlaylist = srcRestored?.selectedPlaylist,
+                    playlistTracks = srcRestored?.playlistTracks ?: emptyList(),
+                    queue = srcRestored?.queue?.ifEmpty { listOf(track) } ?: (if (restoredQueue.isNotEmpty()) restoredQueue else listOf(track)),
+                    queueIndex = srcRestored?.queueIndex ?: idx,
                     positionMs = pos,
                     durationMs = track.durationMs,
                     sourceStates = it.sourceStates + srcMap
@@ -620,6 +718,7 @@ object UnifiedMusicController {
                 statusMessage = ""
             )
         }
+        persistLastPlaybackState(force = true)
         refreshActiveSourceListsIfNeeded()
     }
 
