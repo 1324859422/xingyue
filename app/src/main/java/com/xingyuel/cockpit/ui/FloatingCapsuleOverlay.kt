@@ -28,6 +28,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -601,24 +602,6 @@ fun GlobalFloatingCapsuleOverlay(
                                     Text("×", color = capsuleTextSecondary, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
-                            // 固定预留 5dp 进度条槽位，任何状态切换零高度跳动
-                            Box(
-                                modifier = Modifier
-                                    .width(236.dp)
-                                    .height(5.dp)
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(if (menu.phase == "CLOSED") capsulePillBg.copy(alpha = 0.45f) else capsulePillBg)
-                            ) {
-                                if (animProg > 0.01f) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth(animProg.coerceAtLeast(0.05f))
-                                            .fillMaxHeight()
-                                            .clip(RoundedCornerShape(999.dp))
-                                            .background(animPhaseCol)
-                                    )
-                                }
-                            }
                             androidx.compose.animation.AnimatedContent(
                                 targetState = isMoving,
                                 transitionSpec = {
@@ -683,6 +666,30 @@ fun GlobalFloatingCapsuleOverlay(
                                             }
                                         }
                                     }
+                                }
+                            }
+                            // 进度条固定放在按钮下方预留 5dp 槽位中，永不挤压上方按钮、零跳动
+                            val barAlpha by androidx.compose.animation.core.animateFloatAsState(
+                                targetValue = if (menu.phase == "CLOSED") 0f else 1f,
+                                animationSpec = tween(220),
+                                label = "trunk_bar_alpha"
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .width(236.dp)
+                                    .height(5.dp)
+                                    .graphicsLayer { alpha = barAlpha }
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(capsulePillBg)
+                            ) {
+                                if (animProg > 0.01f) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth(animProg.coerceAtLeast(0.05f))
+                                            .fillMaxHeight()
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(animPhaseCol)
+                                    )
                                 }
                             }
                         }

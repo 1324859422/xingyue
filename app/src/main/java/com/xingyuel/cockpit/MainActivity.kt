@@ -11645,11 +11645,12 @@ private fun ServiceStatusCenterOverlay(
             .noRippleClickable { onDismiss() },
         contentAlignment = Alignment.Center
     ) {
+        val svcModalH = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp - 48).coerceIn(300, 460).dp
         Column(
             modifier = Modifier
                 .widthIn(max = 820.dp)
                 .fillMaxWidth(0.94f)
-                .heightIn(max = 560.dp)
+                .height(svcModalH)
                 .noRippleClickable {}
                 .clip(RoundedCornerShape(22.dp))
                 .background(palette.modalBg)
