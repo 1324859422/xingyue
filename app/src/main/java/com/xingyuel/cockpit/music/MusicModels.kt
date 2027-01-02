@@ -142,7 +142,13 @@ data class QqAccount(
     val method: QqLoginMethod = QqLoginMethod.QQ_QR
 ) {
     val isLoggedIn: Boolean
-        get() = cookie.isNotBlank() && (cookie.contains("qqmusic_key=") || cookie.contains("qm_keyst="))
+        get() = cookie.isNotBlank() && (
+            cookie.contains("qqmusic_key=") ||
+                cookie.contains("qm_keyst=") ||
+                cookie.contains("p_skey=") ||
+                cookie.contains("skey=") ||
+                uin.isNotBlank()
+            )
 }
 
 data class QqQrLoginState(

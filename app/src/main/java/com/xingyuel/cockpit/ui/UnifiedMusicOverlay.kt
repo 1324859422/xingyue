@@ -728,16 +728,24 @@ private fun PlayerControlColumn(
             )
             Box(
                 modifier = Modifier
-                    .size(if (compactPortrait) 48.dp else 58.dp)
+                    .requiredSize(if (compactPortrait) 48.dp else 54.dp)
                     .clip(CircleShape)
                     .background(accent)
-                    .clickable { if (isExternalMode) onExternalPlayPause() else UnifiedMusicController.togglePlayPause() },
+                    .clickable {
+                        when {
+                            isExternalMode -> onExternalPlayPause()
+                            isSourceTrackMatch -> UnifiedMusicController.togglePlayPause()
+                            state.queue.isNotEmpty() -> UnifiedMusicController.playFromList(state.queue, 0)
+                            state.recommendations.isNotEmpty() -> UnifiedMusicController.playFromList(state.recommendations, 0)
+                            else -> CockpitBannerBus.show("请先在右侧选择「${state.activeSource.shortLabel}」要播放的歌曲")
+                        }
+                    },
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = if (!isExternalMode && state.isBuffering) "…" else if (effectiveIsPlaying) "⏸" else "▶",
+                    text = if (!isExternalMode && isSourceTrackMatch && state.isBuffering) "…" else if (effectiveIsPlaying) "⏸" else "▶",
                     color = if ((!palette.isDark)) Color.White else Color(0xFF0A121C),
-                    fontSize = if (compactPortrait) 18.sp else 21.sp,
+                    fontSize = if (compactPortrait) 18.sp else 20.sp,
                     fontWeight = FontWeight.Bold
                 )
             }
