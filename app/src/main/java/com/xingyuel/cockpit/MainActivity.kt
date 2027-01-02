@@ -2829,244 +2829,140 @@ private fun CockpitApp(
                             )
                             Text(uiStyle.label, color = ui.textPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
                         }
-                        var showDayNightPopover by remember { mutableStateOf(false) }
                         val autoCfgDayNight by com.xingyuel.cockpit.automation.AutomationPrefs.config.collectAsState()
-                        Box {
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .background(if (darkMode) ui.accent.copy(alpha = 0.22f) else ui.bgCard)
-                                    .border(1.dp, if (darkMode) ui.accent.copy(alpha = 0.65f) else ui.border, RoundedCornerShape(50))
-                                    .bubbleClickable { showDayNightPopover = !showDayNightPopover }
-                                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                CarQuickVectorIcon(
-                                    type = CarQuickIconType.DAY_NIGHT,
-                                    tint = if (darkMode) ui.accent else ui.textPrimary,
-                                    isAltState = darkMode,
-                                    modifier = Modifier.size(13.dp)
-                                )
-                                Text(
-                                    text = if (darkMode) "夜间" else "日间",
-                                    color = if (darkMode) ui.accent else ui.textPrimary,
-                                    fontSize = 10.5.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
+                        val dnMenuState by FloatingCapsuleBus.menuState.collectAsState()
+                        var carDisplayMode by remember { mutableIntStateOf(prefs.getInt("car_theme_mode", 2)) } // 0=白色, 1=黑色, 2=自动
+                        val curAppDnMode = when {
+                            autoCfgDayNight.followCarDayNight -> 2
+                            darkMode -> 1
+                            else -> 0
+                        }
+                        val applyAppDnMode: (Int) -> Unit = { m ->
+                            when (m) {
+                                0 -> {
+                                    darkMode = false
+                                    prefs.edit().putBoolean("dark_mode", false).apply()
+                                    com.xingyuel.cockpit.automation.AutomationPrefs.update(context) {
+                                        it.copy(followCarDayNight = false)
+                                    }
+                                    AutomationEngine.notifyManualDayNight(false, "top_bar")
+                                }
+                                1 -> {
+                                    darkMode = true
+                                    prefs.edit().putBoolean("dark_mode", true).apply()
+                                    com.xingyuel.cockpit.automation.AutomationPrefs.update(context) {
+                                        it.copy(followCarDayNight = false)
+                                    }
+                                    AutomationEngine.notifyManualDayNight(true, "top_bar")
+                                }
+                                else -> {
+                                    com.xingyuel.cockpit.automation.AutomationPrefs.update(context) {
+                                        it.copy(
+                                            followCarDayNight = true,
+                                            dayNightEnabled = false,
+                                            dayNightMode = com.xingyuel.cockpit.automation.DayNightTargetMode.FOLLOW_SENSOR
+                                        )
+                                    }
+                                    AutomationEngine.syncSubServices(context)
+                                }
                             }
-                            androidx.compose.material3.DropdownMenu(
-                                expanded = showDayNightPopover,
-                                onDismissRequest = { showDayNightPopover = false },
-                                modifier = Modifier
-                                    .width(216.dp)
-                                    .background(ui.bgCard)
-                                    .border(1.dp, ui.border, RoundedCornerShape(14.dp))
-                                    .padding(horizontal = 10.dp, vertical = 8.dp)
-                            ) {
-                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        val dayActive = !darkMode
-                                        Box(
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .height(34.dp)
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .background(if (dayActive) ui.accent.copy(alpha = 0.18f) else ui.bgPanel)
-                                                .border(1.dp, if (dayActive) ui.accent else ui.border, RoundedCornerShape(10.dp))
-                                                .bubbleClickable {
-                                                    darkMode = false
-                                                    prefs.edit().putBoolean("dark_mode", false).apply()
-                                                    AutomationEngine.notifyManualDayNight(false, "top_bar")
-                                                },
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Text(
-                                                "☀ 日间",
-                                                color = if (dayActive) ui.accent else ui.textPrimary,
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.SemiBold
-                                            )
-                                        }
-                                        val nightActive = darkMode
-                                        Box(
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .height(34.dp)
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .background(if (nightActive) ui.accent.copy(alpha = 0.18f) else ui.bgPanel)
-                                                .border(1.dp, if (nightActive) ui.accent else ui.border, RoundedCornerShape(10.dp))
-                                                .bubbleClickable {
-                                                    darkMode = true
-                                                    prefs.edit().putBoolean("dark_mode", true).apply()
-                                                    AutomationEngine.notifyManualDayNight(true, "top_bar")
-                                                },
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Text(
-                                                "☾ 夜间",
-                                                color = if (nightActive) ui.accent else ui.textPrimary,
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.SemiBold
-                                            )
-                                        }
+                        }
+                        val applyCarDnMode: (Int) -> Unit = { cm ->
+                            carDisplayMode = cm
+                            prefs.edit().putInt("car_theme_mode", cm).apply()
+                            when (cm) {
+                                0 -> {
+                                    com.xingyuel.cockpit.automation.AutomationPrefs.update(context) {
+                                        it.copy(dayNightEnabled = false)
                                     }
-                                    HorizontalDivider(color = ui.border.copy(alpha = 0.6f), thickness = 1.dp)
-                                    val syncCarOn = autoCfgDayNight.dayNightEnabled
-                                    val followCarOn = autoCfgDayNight.followCarDayNight
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(if (syncCarOn) ui.accent.copy(alpha = 0.10f) else ui.bgPanel)
-                                            .border(
-                                                1.dp,
-                                                if (syncCarOn) ui.accent.copy(alpha = 0.45f) else Color.Transparent,
-                                                RoundedCornerShape(10.dp)
-                                            )
-                                            .bubbleClickable {
-                                                val next = !syncCarOn
-                                                com.xingyuel.cockpit.automation.AutomationPrefs.update(context) {
-                                                    it.copy(
-                                                        dayNightEnabled = next,
-                                                        followCarDayNight = if (next) false else it.followCarDayNight
-                                                    )
-                                                }
-                                                CockpitBannerBus.show(
-                                                    if (next) "已开启：软件 → 车机日夜（已自动关闭反向跟随）" else "已关闭车内日夜同步"
-                                                )
-                                            }
-                                            .padding(horizontal = 10.dp, vertical = 7.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text("同步车内日夜", color = ui.textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
-                                            Text("软件 → 车机 · 车机跟随本软件", color = ui.textSecondary, fontSize = 9.5.sp)
-                                        }
-                                        Text(
-                                            text = if (syncCarOn) "开" else "关",
-                                            color = if (syncCarOn) ui.accent else ui.textSecondary,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(999.dp))
-                                                .background(if (syncCarOn) ui.accent.copy(alpha = 0.16f) else ui.bgCard)
-                                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                                    scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                        runCatching { com.xingyuel.cockpit.automation.AdvancedVhalBridge.setDayNightMode(context, false) }
+                                    }
+                                    CockpitBannerBus.show("车内中控：白色（日间）")
+                                }
+                                1 -> {
+                                    com.xingyuel.cockpit.automation.AutomationPrefs.update(context) {
+                                        it.copy(dayNightEnabled = false)
+                                    }
+                                    scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                        runCatching { com.xingyuel.cockpit.automation.AdvancedVhalBridge.setDayNightMode(context, true) }
+                                    }
+                                    CockpitBannerBus.show("车内中控：黑色（夜间）")
+                                }
+                                else -> {
+                                    com.xingyuel.cockpit.automation.AutomationPrefs.update(context) {
+                                        it.copy(
+                                            dayNightEnabled = true,
+                                            dayNightMode = com.xingyuel.cockpit.automation.DayNightTargetMode.FOLLOW_SENSOR
                                         )
                                     }
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(if (followCarOn) ui.accent.copy(alpha = 0.10f) else ui.bgPanel)
-                                            .border(
-                                                1.dp,
-                                                if (followCarOn) ui.accent.copy(alpha = 0.45f) else Color.Transparent,
-                                                RoundedCornerShape(10.dp)
+                                    AutomationEngine.syncSubServices(context)
+                                    CockpitBannerBus.show("车内中控：自动随环境光")
+                                }
+                            }
+                        }
+                        LaunchedEffect(autoCfgDayNight.followCarDayNight) {
+                            if (autoCfgDayNight.followCarDayNight) {
+                                while (true) {
+                                    val nightNow = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                        runCatching {
+                                            com.xingyuel.cockpit.automation.AdvancedVhalBridge.isNightBySensor(context)
+                                        }.getOrNull()
+                                    }
+                                    if (nightNow != null && nightNow != darkMode) {
+                                        darkMode = nightNow
+                                        prefs.edit().putBoolean("dark_mode", nightNow).apply()
+                                    }
+                                    kotlinx.coroutines.delay(2500L)
+                                }
+                            }
+                        }
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(if (curAppDnMode == 1 || curAppDnMode == 2) ui.accent.copy(alpha = 0.22f) else ui.bgCard)
+                                .border(1.dp, if (curAppDnMode == 1 || curAppDnMode == 2) ui.accent.copy(alpha = 0.65f) else ui.border, RoundedCornerShape(50))
+                                .bubbleClickable {
+                                    val isOpen = dnMenuState.menu is FloatingCapsuleMenu.DayNightCapsuleMenu
+                                    if (!isOpen) {
+                                        // 第一下点击：不切换模式，仅弹出顶部双排昼夜胶囊
+                                        FloatingCapsuleBus.show(
+                                            FloatingCapsuleMenu.DayNightCapsuleMenu(
+                                                appMode = curAppDnMode,
+                                                carMode = carDisplayMode,
+                                                onSelectAppMode = applyAppDnMode,
+                                                onSelectCarMode = applyCarDnMode
                                             )
-                                            .bubbleClickable {
-                                                val next = !followCarOn
-                                                com.xingyuel.cockpit.automation.AutomationPrefs.update(context) {
-                                                    it.copy(
-                                                        followCarDayNight = next,
-                                                        dayNightEnabled = if (next) false else it.dayNightEnabled
-                                                    )
-                                                }
-                                                CockpitBannerBus.show(
-                                                    if (next) "已开启：车机 → 软件日夜（已自动关闭反向同步）" else "已关闭跟随车机日夜"
-                                                )
-                                            }
-                                            .padding(horizontal = 10.dp, vertical = 7.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text("跟随车机日夜", color = ui.textPrimary, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
-                                            Text("车机 → 软件 · 本软件跟随原车", color = ui.textSecondary, fontSize = 9.5.sp)
-                                        }
-                                        Text(
-                                            text = if (followCarOn) "开" else "关",
-                                            color = if (followCarOn) ui.accent else ui.textSecondary,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(999.dp))
-                                                .background(if (followCarOn) ui.accent.copy(alpha = 0.16f) else ui.bgCard)
-                                                .padding(horizontal = 8.dp, vertical = 3.dp)
                                         )
-                                    }
-                                    if (syncCarOn || followCarOn) {
-                                        HorizontalDivider(color = ui.border.copy(alpha = 0.45f), thickness = 1.dp)
-                                        Text("切换策略", color = ui.textSecondary, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
-                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                            com.xingyuel.cockpit.automation.DayNightTargetMode.entries.forEach { m ->
-                                                val sel = autoCfgDayNight.dayNightMode == m
-                                                val shortLbl = when (m) {
-                                                    com.xingyuel.cockpit.automation.DayNightTargetMode.FOLLOW_SENSOR -> "自动"
-                                                    com.xingyuel.cockpit.automation.DayNightTargetMode.FORCE_DAY -> "白天"
-                                                    com.xingyuel.cockpit.automation.DayNightTargetMode.FORCE_NIGHT -> "黑夜"
-                                                }
-                                                Box(
-                                                    modifier = Modifier
-                                                        .weight(1f)
-                                                        .clip(RoundedCornerShape(8.dp))
-                                                        .background(if (sel) ui.accent else ui.bgPanel)
-                                                        .border(1.dp, if (sel) ui.accent else ui.border, RoundedCornerShape(8.dp))
-                                                        .bubbleClickable {
-                                                            com.xingyuel.cockpit.automation.AutomationPrefs.update(context) { it.copy(dayNightMode = m) }
-                                                            com.xingyuel.cockpit.automation.AutomationEngine.syncSubServices(context)
-                                                        }
-                                                        .padding(vertical = 4.dp),
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    Text(shortLbl, color = if (sel) Color.White else ui.textPrimary, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
-                                                }
-                                            }
-                                        }
-                                        Text("防误切延时", color = ui.textSecondary, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
-                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                            listOf(1, 3, 5, 8).forEach { sec ->
-                                                val sel = autoCfgDayNight.dayNightDebounceSec == sec
-                                                Box(
-                                                    modifier = Modifier
-                                                        .weight(1f)
-                                                        .clip(RoundedCornerShape(8.dp))
-                                                        .background(if (sel) ui.accent else ui.bgPanel)
-                                                        .border(1.dp, if (sel) ui.accent else ui.border, RoundedCornerShape(8.dp))
-                                                        .bubbleClickable {
-                                                            com.xingyuel.cockpit.automation.AutomationPrefs.update(context) { it.copy(dayNightDebounceSec = sec) }
-                                                            com.xingyuel.cockpit.automation.AutomationEngine.syncSubServices(context)
-                                                        }
-                                                        .padding(vertical = 4.dp),
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    Text("${sec}秒", color = if (sel) Color.White else ui.textPrimary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                                                }
-                                            }
-                                        }
-                                    }
-                                    LaunchedEffect(followCarOn) {
-                                        if (followCarOn) {
-                                            while (true) {
-                                                val nightNow = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                                    runCatching {
-                                                        com.xingyuel.cockpit.automation.AdvancedVhalBridge.isNightBySensor(context)
-                                                    }.getOrNull()
-                                                }
-                                                if (nightNow != null && nightNow != darkMode) {
-                                                    darkMode = nightNow
-                                                    prefs.edit().putBoolean("dark_mode", nightNow).apply()
-                                                }
-                                                kotlinx.coroutines.delay(2500L)
-                                            }
+                                    } else {
+                                        // 胶囊已打开时再次点击：白天 → 黑夜 → 自动 循环切换
+                                        val nextMode = (curAppDnMode + 1) % 3
+                                        applyAppDnMode(nextMode)
+                                        FloatingCapsuleBus.updateIfOpen { cur ->
+                                            if (cur is FloatingCapsuleMenu.DayNightCapsuleMenu) cur.copy(appMode = nextMode) else cur
                                         }
                                     }
                                 }
-                            }
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            CarQuickVectorIcon(
+                                type = CarQuickIconType.DAY_NIGHT,
+                                tint = if (curAppDnMode != 0) ui.accent else ui.textPrimary,
+                                isAltState = darkMode,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = when (curAppDnMode) {
+                                    0 -> "日间"
+                                    1 -> "夜间"
+                                    else -> "自动"
+                                },
+                                color = if (curAppDnMode != 0) ui.accent else ui.textPrimary,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
                         }
                     }
                 }

@@ -85,7 +85,15 @@ sealed class FloatingCapsuleMenu {
     data class PassengerScreenMenu(
         val selectedMode: com.xingyuel.cockpit.automation.PassengerScreenMode,
         val onSelect: (com.xingyuel.cockpit.automation.PassengerScreenMode) -> Unit,
-        override val autoDismissMs: Long = 4000L
+        override val autoDismissMs: Long = 4500L
+    ) : FloatingCapsuleMenu()
+
+    data class DayNightCapsuleMenu(
+        val appMode: Int, // 0=白天, 1=黑夜, 2=自动(随车光感)
+        val carMode: Int, // 0=白色, 1=黑色, 2=自动
+        val onSelectAppMode: (Int) -> Unit,
+        val onSelectCarMode: (Int) -> Unit,
+        override val autoDismissMs: Long = 5500L
     ) : FloatingCapsuleMenu()
 }
 
@@ -119,7 +127,7 @@ object FloatingCapsuleBus {
 
 /**
  * 根布局最顶层统一的「顶部悬浮灵动胶囊」Overlay：
- * - 层 1（点击外部遮罩）：仅在交互菜单展开时显示（档位/副驾屏快捷胶囊不拦截下方点击，支持连点原地刷新）
+ * - 层 1（点击外部遮罩）：仅在交互菜单展开时显示（档位/副驾屏/昼夜快捷胶囊不拦截下方点击，支持连点原地刷新）
  * - 层 2（交互悬浮菜单）：固定锚定 top = 58.dp，绝不受上方状态提示出现/消失影响（0px 位移）
  * - 层 3（单槽位状态提示胶囊）：固定锚定 top = 10.dp，新消息平滑覆盖，禁止叠罗汉
  */
@@ -160,7 +168,8 @@ fun GlobalFloatingCapsuleOverlay(
 
     val blocksOutsideTouch = activeMenu != null &&
         activeMenu !is FloatingCapsuleMenu.SeatLevelMenu &&
-        activeMenu !is FloatingCapsuleMenu.PassengerScreenMenu
+        activeMenu !is FloatingCapsuleMenu.PassengerScreenMenu &&
+        activeMenu !is FloatingCapsuleMenu.DayNightCapsuleMenu
 
     Box(modifier = Modifier.fillMaxSize()) {
         // 层 1：点击外部收起交互式悬浮胶囊（档位/副驾屏快捷胶囊不遮挡不拦截，可连续点底栏原地换挡）
@@ -196,23 +205,23 @@ fun GlobalFloatingCapsuleOverlay(
                         )
                         Row(
                             modifier = Modifier
-                                .shadow(10.dp, RoundedCornerShape(999.dp))
+                                .shadow(14.dp, RoundedCornerShape(999.dp))
                                 .clip(RoundedCornerShape(999.dp))
                                 .background(capsuleBg)
-                                .border(1.3.dp, activeAccent.copy(alpha = 0.72f), RoundedCornerShape(999.dp))
+                                .border(1.4.dp, activeAccent.copy(alpha = 0.78f), RoundedCornerShape(999.dp))
                                 .noRippleClickable {}
-                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
                                 text = menu.title,
                                 color = capsuleTextPrimary,
-                                fontSize = 12.sp,
+                                fontSize = 13.5.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 maxLines = 1,
                                 softWrap = false,
-                                modifier = Modifier.padding(end = 4.dp)
+                                modifier = Modifier.padding(end = 6.dp)
                             )
                             listOf(0 to "关", 1 to "1档", 2 to "2档", 3 to "3档").forEach { (lv, lbl) ->
                                 val sel = menu.selectedLevel == lv
@@ -243,13 +252,13 @@ fun GlobalFloatingCapsuleOverlay(
                                                 if (cur is FloatingCapsuleMenu.SeatLevelMenu) cur.copy(selectedLevel = lv) else cur
                                             }
                                         }
-                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                        .padding(horizontal = 16.dp, vertical = 9.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
                                         text = lbl,
                                         color = pillText,
-                                        fontSize = 11.5.sp,
+                                        fontSize = 13.sp,
                                         fontWeight = FontWeight.ExtraBold,
                                         maxLines = 1,
                                         softWrap = false
@@ -258,13 +267,13 @@ fun GlobalFloatingCapsuleOverlay(
                             }
                             Box(
                                 modifier = Modifier
-                                    .size(26.dp)
+                                    .size(32.dp)
                                     .clip(CircleShape)
                                     .background(capsulePillBg)
                                     .noRippleClickable { FloatingCapsuleBus.dismiss() },
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text("×", color = capsuleTextSecondary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                Text("×", color = capsuleTextSecondary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -284,23 +293,23 @@ fun GlobalFloatingCapsuleOverlay(
                         )
                         Row(
                             modifier = Modifier
-                                .shadow(10.dp, RoundedCornerShape(999.dp))
+                                .shadow(14.dp, RoundedCornerShape(999.dp))
                                 .clip(RoundedCornerShape(999.dp))
                                 .background(capsuleBg)
-                                .border(1.3.dp, activeAccent.copy(alpha = 0.72f), RoundedCornerShape(999.dp))
+                                .border(1.4.dp, activeAccent.copy(alpha = 0.78f), RoundedCornerShape(999.dp))
                                 .noRippleClickable {}
-                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
                                 text = "副驾屏",
                                 color = capsuleTextPrimary,
-                                fontSize = 12.sp,
+                                fontSize = 13.5.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 maxLines = 1,
                                 softWrap = false,
-                                modifier = Modifier.padding(end = 4.dp)
+                                modifier = Modifier.padding(end = 6.dp)
                             )
                             listOf(
                                 com.xingyuel.cockpit.automation.PassengerScreenMode.DEFAULT to "默认",
@@ -335,13 +344,13 @@ fun GlobalFloatingCapsuleOverlay(
                                                 if (cur is FloatingCapsuleMenu.PassengerScreenMenu) cur.copy(selectedMode = mode) else cur
                                             }
                                         }
-                                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                                        .padding(horizontal = 18.dp, vertical = 9.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
                                         text = lbl,
                                         color = pillText,
-                                        fontSize = 11.5.sp,
+                                        fontSize = 13.sp,
                                         fontWeight = FontWeight.ExtraBold,
                                         maxLines = 1,
                                         softWrap = false
@@ -350,13 +359,147 @@ fun GlobalFloatingCapsuleOverlay(
                             }
                             Box(
                                 modifier = Modifier
-                                    .size(26.dp)
+                                    .size(32.dp)
                                     .clip(CircleShape)
                                     .background(capsulePillBg)
                                     .noRippleClickable { FloatingCapsuleBus.dismiss() },
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text("×", color = capsuleTextSecondary, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                Text("×", color = capsuleTextSecondary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+
+                    is FloatingCapsuleMenu.DayNightCapsuleMenu -> {
+                        val activeAccent by androidx.compose.animation.animateColorAsState(
+                            targetValue = when (menu.appMode) {
+                                0 -> Color(0xFFF59E0B)
+                                1 -> Color(0xFF6366F1)
+                                else -> accent
+                            },
+                            animationSpec = tween(200),
+                            label = "capsule_dn_accent"
+                        )
+                        Column(
+                            modifier = Modifier
+                                .shadow(16.dp, RoundedCornerShape(24.dp))
+                                .clip(RoundedCornerShape(24.dp))
+                                .background(capsuleBg)
+                                .border(1.4.dp, activeAccent.copy(alpha = 0.72f), RoundedCornerShape(24.dp))
+                                .noRippleClickable {}
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    "软件",
+                                    color = capsuleTextSecondary,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(end = 2.dp)
+                                )
+                                listOf(
+                                    0 to "☀ 白天",
+                                    1 to "☾ 黑夜",
+                                    2 to "◐ 自动"
+                                ).forEach { (mode, lbl) ->
+                                    val sel = menu.appMode == mode
+                                    val col = when (mode) {
+                                        0 -> Color(0xFFF59E0B)
+                                        1 -> Color(0xFF6366F1)
+                                        else -> accent
+                                    }
+                                    val pillBg by androidx.compose.animation.animateColorAsState(
+                                        targetValue = if (sel) col else capsulePillBg,
+                                        animationSpec = tween(180),
+                                        label = "dn_app_bg_$mode"
+                                    )
+                                    val pillText by androidx.compose.animation.animateColorAsState(
+                                        targetValue = if (sel) Color.White else capsuleTextPrimary,
+                                        animationSpec = tween(180),
+                                        label = "dn_app_tx_$mode"
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(pillBg)
+                                            .border(1.dp, if (sel) col else capsuleBorder, RoundedCornerShape(999.dp))
+                                            .bubbleClickable {
+                                                menu.onSelectAppMode(mode)
+                                                FloatingCapsuleBus.updateIfOpen { cur ->
+                                                    if (cur is FloatingCapsuleMenu.DayNightCapsuleMenu) cur.copy(appMode = mode) else cur
+                                                }
+                                            }
+                                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(lbl, color = pillText, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1, softWrap = false)
+                                    }
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .clip(CircleShape)
+                                        .background(capsulePillBg)
+                                        .noRippleClickable { FloatingCapsuleBus.dismiss() },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text("×", color = capsuleTextSecondary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    "车内",
+                                    color = capsuleTextSecondary,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(end = 2.dp)
+                                )
+                                listOf(
+                                    0 to "白色",
+                                    1 to "黑色",
+                                    2 to "自动"
+                                ).forEach { (cm, lbl) ->
+                                    val sel = menu.carMode == cm
+                                    val col = when (cm) {
+                                        0 -> Color(0xFF0EA5E9)
+                                        1 -> Color(0xFF475569)
+                                        else -> Color(0xFF10B981)
+                                    }
+                                    val pillBg by androidx.compose.animation.animateColorAsState(
+                                        targetValue = if (sel) col else capsulePillBg,
+                                        animationSpec = tween(180),
+                                        label = "dn_car_bg_$cm"
+                                    )
+                                    val pillText by androidx.compose.animation.animateColorAsState(
+                                        targetValue = if (sel) Color.White else capsuleTextPrimary,
+                                        animationSpec = tween(180),
+                                        label = "dn_car_tx_$cm"
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(pillBg)
+                                            .border(1.dp, if (sel) col else capsuleBorder, RoundedCornerShape(999.dp))
+                                            .bubbleClickable {
+                                                menu.onSelectCarMode(cm)
+                                                FloatingCapsuleBus.updateIfOpen { cur ->
+                                                    if (cur is FloatingCapsuleMenu.DayNightCapsuleMenu) cur.copy(carMode = cm) else cur
+                                                }
+                                            }
+                                            .padding(horizontal = 18.dp, vertical = 7.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(lbl, color = pillText, fontSize = 12.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                                    }
+                                }
                             }
                         }
                     }
