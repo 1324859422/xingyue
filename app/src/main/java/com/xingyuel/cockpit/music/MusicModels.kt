@@ -114,6 +114,7 @@ data class ChannelCheckResult(
 )
 
 data class SourceTabState(
+    val playMode: PlayMode = PlayMode.ORDER,
     val rightTab: PlayerRightTab? = null,
     val recommendations: List<TrackItem> = emptyList(),
     val playlists: List<PlaylistItem> = emptyList(),
@@ -203,7 +204,7 @@ data class UnifiedPlayerState(
     val isCheckingConnectivity: Boolean = false,
     val audioChannel: MusicAudioChannel = MusicAudioChannel.MEDIA
 ) {
-    val controlsBuiltin: Boolean get() = currentTrack != null && !externalSelected
+    val controlsBuiltin: Boolean get() = currentTrack?.sourceType == activeSource && !externalSelected
     val canShowDrivingLyrics: Boolean get() = controlsBuiltin && currentTrack?.sourceType == activeSource
     val effectiveSpeed: Float get() = if (currentTrack?.sourceType == SourceType.BILIBILI) playbackSpeed else 1f
 
@@ -220,4 +221,36 @@ enum class MusicAudioChannel(val id: String, val label: String) {
         fun fromId(id: String?): MusicAudioChannel =
             entries.firstOrNull { it.id == id } ?: MEDIA
     }
+}
+
+/** 切换到目标音源的暂停快照，过滤旧版本可能写入的跨平台队列。 */
+internal fun UnifiedPlayerState.switchTo(
+    source: SourceType,
+    saved: Map<SourceType, SourceTabState>
+): UnifiedPlayerState {
+    val tab = saved[source] ?: SourceTabState()
+    val track = tab.lastTrack?.takeIf { it.sourceType == source }
+    val tracks = tab.queue.filter { it.sourceType == source }
+    val playlist = tab.selectedPlaylist?.takeIf { it.sourceType == source }
+    val page = tab.rightTab ?: when (source) {
+        SourceType.LOCAL -> PlayerRightTab.DAILY
+        SourceType.QQ -> if (qqAccount.isLoggedIn) PlayerRightTab.LYRICS else PlayerRightTab.PLAYLISTS
+        SourceType.NETEASE -> if (neteaseAccount.isLoggedIn) PlayerRightTab.LYRICS else PlayerRightTab.PLAYLISTS
+        else -> PlayerRightTab.PLAYLISTS
+    }
+    return copy(
+        activeSource = source, externalSelected = source == SourceType.EXTERNAL,
+        currentTrack = track, isPlaying = false, isBuffering = false, isTrialStream = false,
+        positionMs = if (track == null) 0L else tab.lastPositionMs.coerceAtLeast(0L),
+        durationMs = track?.durationMs ?: 0L, coverDominantArgb = 0,
+        lyrics = if (track == null) emptyList() else tab.lyrics, activeLyricIndex = -1,
+        playMode = tab.playMode, drivingLyricMode = false, rightTab = page, sourceStates = saved,
+        recommendations = tab.recommendations.filter { it.sourceType == source },
+        playlists = tab.playlists.filter { it.sourceType == source },
+        selectedPlaylist = playlist,
+        playlistTracks = if (playlist == null) emptyList() else tab.playlistTracks.filter { it.sourceType == source },
+        searchQuery = tab.searchQuery, searchResults = tab.searchResults.filter { it.sourceType == source },
+        queue = tracks, queueIndex = tracks.indexOfFirst { it.uniqueKey == track?.uniqueKey },
+        isLoadingList = false, lastError = "", statusMessage = ""
+    )
 }

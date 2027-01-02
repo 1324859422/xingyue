@@ -482,13 +482,7 @@ private fun PlayerControlColumn(
 ) {
     val isExternalMode = state.activeSource == SourceType.EXTERNAL
     val isSourceTrackMatch = !isExternalMode && state.currentTrack?.sourceType == state.activeSource
-    val srcTabState = state.sourceStates[state.activeSource]
-    val rememberedTrack = if (!isExternalMode && !isSourceTrackMatch) srcTabState?.lastTrack else null
-    val rememberedPosMs = if (!isExternalMode && !isSourceTrackMatch) (srcTabState?.lastPositionMs ?: 0L) else 0L
-    val track = when {
-        isSourceTrackMatch -> state.currentTrack
-        else -> rememberedTrack
-    }
+    val track = state.currentTrack?.takeIf { isSourceTrackMatch }
     val liked = track != null && state.likedIds.contains(track.uniqueKey)
     val effectiveIsPlaying = when {
         isExternalMode -> externalIsPlaying
@@ -498,13 +492,11 @@ private fun PlayerControlColumn(
     val effectivePosMs = when {
         isExternalMode -> externalPositionMs
         isSourceTrackMatch -> state.positionMs
-        rememberedTrack != null -> rememberedPosMs
         else -> 0L
     }
     val effectiveDurMs = when {
         isExternalMode -> externalDurationMs
         isSourceTrackMatch -> state.durationMs
-        rememberedTrack != null -> rememberedTrack.durationMs
         else -> 0L
     }
     val displayTitle = when {
@@ -642,7 +634,11 @@ private fun PlayerControlColumn(
                 if (state.sceneDucked) "360 全景已自动压低音量" else ""
             } else {
                 state.lastError.ifBlank { state.statusMessage }.ifBlank {
-                    if (state.sceneDucked) "360 全景已自动压低音量" else ""
+                    when {
+                        state.sceneDucked -> "360 全景已自动压低音量"
+                        isSourceTrackMatch && !effectiveIsPlaying && !state.isBuffering -> "已暂停 · 点击播放继续"
+                        else -> ""
+                    }
                 }
             }
             if (feedback.isNotBlank()) {
@@ -658,7 +654,7 @@ private fun PlayerControlColumn(
         }
 
         // 粗进度条（拖动期间冻结外部回调，松手才 seek）
-        androidx.compose.runtime.key(state.activeSource, track?.uniqueKey) {
+        androidx.compose.runtime.key(state.activeSource, track?.uniqueKey, isSourceTrackMatch, state.selectedExternalPkg) {
             UnifiedProgressBar(
                 positionMs = effectivePosMs,
                 durationMs = effectiveDurMs,
@@ -667,7 +663,6 @@ private fun PlayerControlColumn(
                 textColor = palette.textSecondary,
                 onSeekTo = { target ->
                     if (isExternalMode) onExternalSeekTo(target) else if (isSourceTrackMatch) UnifiedMusicController.seekTo(target)
-                    else if (rememberedTrack != null) UnifiedMusicController.rememberSourcePosition(rememberedTrack, target)
                 }
             )
         }
@@ -696,7 +691,7 @@ private fun PlayerControlColumn(
                 active = false,
                 accent = accent,
                 palette = palette,
-                onClick = { if (isExternalMode) onExternalPrev() else UnifiedMusicController.playPrev(browse = true) }
+                onClick = { if (isExternalMode) onExternalPrev() else UnifiedMusicController.playPrev() }
             )
             Box(
                 modifier = Modifier
@@ -707,7 +702,6 @@ private fun PlayerControlColumn(
                         when {
                             isExternalMode -> onExternalPlayPause()
                             isSourceTrackMatch -> UnifiedMusicController.togglePlayPause()
-                            rememberedTrack != null -> UnifiedMusicController.resumeSourceTrack(rememberedTrack, rememberedPosMs)
                             state.queue.isNotEmpty() -> UnifiedMusicController.playFromList(state.queue, state.queueIndex.coerceIn(0, state.queue.lastIndex))
                             state.recommendations.isNotEmpty() -> UnifiedMusicController.playFromList(state.recommendations, 0)
                             else -> CockpitBannerBus.show("请先在右侧选择「${state.activeSource.shortLabel}」要播放的歌曲")
@@ -716,7 +710,11 @@ private fun PlayerControlColumn(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = if (!isExternalMode && isSourceTrackMatch && state.isBuffering) "…" else if (effectiveIsPlaying) "⏸" else "▶",
+                    text = when {
+                        isSourceTrackMatch && state.isBuffering -> "…"
+                        effectiveIsPlaying -> "Ⅱ"
+                        else -> "▶︎"
+                    },
                     color = if ((!palette.isDark)) Color.White else Color(0xFF0A121C),
                     fontSize = if (compactPortrait) 18.sp else 20.sp,
                     fontWeight = FontWeight.Bold
@@ -727,7 +725,7 @@ private fun PlayerControlColumn(
                 active = false,
                 accent = accent,
                 palette = palette,
-                onClick = { if (isExternalMode) onExternalNext() else UnifiedMusicController.playNext(browse = true) }
+                onClick = { if (isExternalMode) onExternalNext() else UnifiedMusicController.playNext() }
             )
             if (!isExternalMode && track != null) SmallControlPill(
                 label = if (liked) "♥" else "♡",
@@ -1067,7 +1065,7 @@ private fun PlayerContentColumn(
                     lyrics = if (state.currentTrack?.sourceType == state.activeSource) {
                         state.lyrics
                     } else {
-                        state.sourceStates[state.activeSource]?.lyrics.orEmpty()
+                        emptyList()
                     },
                     activeIndex = if (state.currentTrack?.sourceType == state.activeSource) state.activeLyricIndex else -1
                 )
@@ -1786,7 +1784,7 @@ private fun TrackListPane(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = if (playing) "♪" else "${idx + 1}",
+                    text = if (playing) "●" else "${idx + 1}",
                     color = if (playing) accent else palette.textSecondary,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,

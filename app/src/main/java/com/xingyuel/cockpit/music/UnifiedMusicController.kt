@@ -123,7 +123,7 @@ object UnifiedMusicController {
                         it.copy(
                             neteaseAccount = NeteaseAccount(),
                             qrLoginState = QrLoginState(stage = QrLoginStage.EXPIRED, message = reason),
-                            lastError = reason
+                            lastError = if (it.activeSource == SourceType.NETEASE) reason else it.lastError
                         )
                     }
                 }
@@ -138,7 +138,7 @@ object UnifiedMusicController {
                         it.copy(
                             qqAccount = QqAccount(),
                             qqQrLoginState = QqQrLoginState(stage = QrLoginStage.EXPIRED, message = reason),
-                            lastError = reason
+                            lastError = if (it.activeSource == SourceType.QQ) reason else it.lastError
                         )
                     }
                 }
@@ -250,8 +250,8 @@ object UnifiedMusicController {
         val cur = st.currentTrack ?: return
         if (cur.sourceType == SourceType.EXTERNAL) return
         runCatching {
-            val background = st.sourceStates[cur.sourceType]?.takeIf { st.activeSource != cur.sourceType }
-            val (qJson, qIdx) = encodeQueueWindow(background?.queue ?: st.queue, background?.queueIndex ?: st.queueIndex)
+            if (cur.sourceType != st.activeSource) return
+            val (qJson, qIdx) = encodeQueueWindow(st.queue, st.queueIndex)
             val pos = positionFor(st)
             val srcId = cur.sourceType.id
             val editor = ctx.getSharedPreferences(PREFS_LAST, Context.MODE_PRIVATE).edit()
@@ -266,7 +266,7 @@ object UnifiedMusicController {
                 .putString("src_queue_$srcId", qJson)
                 .putInt("src_idx_$srcId", qIdx)
                 .putLong("src_pos_$srcId", pos)
-            val curPl = if (st.activeSource == cur.sourceType) st.selectedPlaylist else st.sourceStates[cur.sourceType]?.selectedPlaylist
+            val curPl = st.selectedPlaylist
             if (curPl != null) {
                 editor.putString("src_pl_$srcId", playlistToJson(curPl).toString())
             }
@@ -402,9 +402,9 @@ object UnifiedMusicController {
             val st = _state.value
             val track = st.currentTrack ?: return@runOnMain
             if (track.sourceType == SourceType.EXTERNAL) return@runOnMain
-            if (st.isPlaying) return@runOnMain
+            if (st.isPlaying || st.externalSelected || track.sourceType != st.activeSource) return@runOnMain
             val savedPos = st.positionMs.takeIf {
-                it > 2_000L && (track.durationMs <= 0L || it < track.durationMs - 5_000L)
+                it >= 0L && (track.durationMs <= 0L || it < track.durationMs)
             } ?: 0L
             com.xingyuel.cockpit.storage.ProcessLogStore.log(
                 "MUSIC",
@@ -414,30 +414,6 @@ object UnifiedMusicController {
             playJob?.cancel()
             playJob = scope.launch {
                 playTrackInternal(track, keepQueue = true, isRetry = false, startPositionMs = savedPos)
-            }
-        }
-    }
-
-    /**
-     * V17.24 按音源断点续播：切回原音源后点播放直接恢复该音源记忆的歌曲与进度（不跳回第一首）
-     */
-    fun rememberSourcePosition(track: TrackItem, positionMs: Long) {
-        _state.update { st ->
-            val tab = st.sourceStates[track.sourceType] ?: return@update st
-            if (tab.lastTrack?.uniqueKey != track.uniqueKey) return@update st
-            st.copy(sourceStates = st.sourceStates + (track.sourceType to tab.copy(lastPositionMs = positionMs)))
-        }
-    }
-
-    fun resumeSourceTrack(track: TrackItem, positionMs: Long) {
-        runOnMain {
-            val safePos = positionMs.takeIf {
-                it > 2_000L && (track.durationMs <= 0L || it < track.durationMs - 5_000L)
-            } ?: 0L
-            com.xingyuel.cockpit.automation.AutomationEngine.markBuiltinMediaActive()
-            playJob?.cancel()
-            playJob = scope.launch {
-                playTrackInternal(track, keepQueue = true, isRetry = false, startPositionMs = safePos)
             }
         }
     }
@@ -552,6 +528,7 @@ object UnifiedMusicController {
     private fun attachPlayerListener(exo: ExoPlayer) {
         exo.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (exo !== player || exo.currentMediaItem?.mediaId != _state.value.currentTrack?.uniqueKey) return
                 _state.update { it.copy(isPlaying = isPlaying, externalSelected = it.externalSelected && !isPlaying) }
                 val cur = _state.value.currentTrack
                 com.xingyuel.cockpit.storage.ProcessLogStore.log(
@@ -586,6 +563,7 @@ object UnifiedMusicController {
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
+                if (exo !== player || exo.currentMediaItem == null || exo.currentMediaItem?.mediaId != _state.value.currentTrack?.uniqueKey) return
                 when (playbackState) {
                     Player.STATE_BUFFERING -> _state.update { it.copy(isBuffering = true) }
                     Player.STATE_READY -> _state.update {
@@ -603,6 +581,7 @@ object UnifiedMusicController {
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                if (exo !== player || exo.currentMediaItem == null || exo.currentMediaItem?.mediaId != _state.value.currentTrack?.uniqueKey) return
                 com.xingyuel.cockpit.storage.ProcessLogStore.log(
                     "EXO_ERR",
                     "${error.errorCodeName}: ${error.localizedMessage?.take(80)}"
@@ -735,6 +714,11 @@ object UnifiedMusicController {
     }
 
     fun selectExternalApp(label: String, pkg: String) = runOnMain {
+        val previous = _state.value
+        if (previous.activeSource != SourceType.EXTERNAL) return@runOnMain
+        if (previous.selectedExternalPkg.isNotBlank() && previous.selectedExternalPkg != pkg) {
+            routeExternalKey(KeyEvent.KEYCODE_MEDIA_PAUSE)
+        }
         pause()
         com.xingyuel.cockpit.automation.AutomationEngine.markExternalMediaActive()
         _state.update {
@@ -752,6 +736,7 @@ object UnifiedMusicController {
         val prev = st.sourceStates[st.activeSource] ?: SourceTabState()
         val ownTrack = st.currentTrack?.takeIf { it.sourceType == st.activeSource }
         val updatedCur = prev.copy(
+            playMode = st.playMode,
             rightTab = st.rightTab,
             recommendations = st.recommendations,
             playlists = st.playlists,
@@ -775,43 +760,34 @@ object UnifiedMusicController {
         return map
     }
 
-    fun selectSource(source: SourceType) {
+    fun selectSource(source: SourceType) = runOnMain {
         val cur = _state.value
         if (cur.activeSource == source) {
             refreshActiveSourceListsIfNeeded()
-            return
+            return@runOnMain
         }
+
+        // 切源是一次播放边界。先取旧媒体断点，再清空解码器，最后一次性提交新界面。
+        val outgoing = cur.copy(positionMs = positionFor(cur))
+        val saved = saveCurrentIntoSourceMap(outgoing)
         searchJob?.cancel()
-        val savedMap = saveCurrentIntoSourceMap(cur)
-        val restored = savedMap[source] ?: SourceTabState()
-        val nextTab = restored.rightTab ?: when {
-            source == SourceType.EXTERNAL -> PlayerRightTab.PLAYLISTS
-            source == SourceType.LOCAL -> PlayerRightTab.DAILY
-            source == SourceType.QQ && !cur.qqAccount.isLoggedIn -> PlayerRightTab.PLAYLISTS
-            source == SourceType.BILIBILI -> PlayerRightTab.PLAYLISTS
-            source == SourceType.NETEASE && !cur.neteaseAccount.isLoggedIn -> PlayerRightTab.PLAYLISTS
-            else -> PlayerRightTab.LYRICS
+        playJob?.cancel()
+        wasPlayingBeforeCall = false
+        retriedCurrentStream = false
+        persistOnMain(true)
+        if (cur.externalSelected && cur.selectedExternalPkg.isNotBlank()) {
+            routeExternalKey(KeyEvent.KEYCODE_MEDIA_PAUSE)
         }
-        _state.update {
-            it.copy(
-                activeSource = source,
-                drivingLyricMode = false,
-                rightTab = nextTab,
-                sourceStates = savedMap,
-                recommendations = restored.recommendations,
-                playlists = restored.playlists,
-                selectedPlaylist = restored.selectedPlaylist,
-                playlistTracks = restored.playlistTracks,
-                searchQuery = restored.searchQuery,
-                searchResults = restored.searchResults,
-                queue = restored.queue,
-                queueIndex = restored.queueIndex,
-                isLoadingList = false,
-                lastError = "",
-                statusMessage = ""
-            )
+        player?.apply {
+            pause()
+            stop()
+            clearMediaItems()
         }
-        persistLastPlaybackState(force = true)
+        _state.update { it.switchTo(source, saved) }
+        val selected = _state.value.currentTrack
+        serviceRef?.updatePlaybackNotification(
+            selected?.title ?: source.shortLabel, selected?.artist ?: "等待选曲", false
+        )
         refreshActiveSourceListsIfNeeded()
     }
 
@@ -991,37 +967,34 @@ object UnifiedMusicController {
         }
     }
 
-    fun playFromList(list: List<TrackItem>, index: Int, backgroundAdvance: Boolean = false) {
-        if (list.isEmpty()) return
-        runOnMain {
-            val safeIdx = index.coerceIn(0, list.lastIndex)
-            val track = list[safeIdx]
-            if (!backgroundAdvance) {
-                searchJob?.cancel()
-                if (_state.value.activeSource != track.sourceType) selectSource(track.sourceType)
-            }
-            _state.update { st ->
-                val src = track.sourceType
-                val prev = st.sourceStates[src] ?: SourceTabState()
-                st.copy(
-                    queue = if (backgroundAdvance) st.queue else list,
-                    queueIndex = if (backgroundAdvance) st.queueIndex else safeIdx,
-                    sourceStates = st.sourceStates + (src to prev.copy(queue = list, queueIndex = safeIdx))
-                )
-            }
-            retriedCurrentStream = false
-            playJob?.cancel()
-            playJob = scope.launch { playTrackInternal(track, keepQueue = true, isRetry = false) }
+    fun playFromList(list: List<TrackItem>, index: Int) = runOnMain {
+        val track = list.getOrNull(index) ?: return@runOnMain
+        // 已离开页面的点击或异步结果不得隐式切回旧音源。
+        if (track.sourceType != _state.value.activeSource) return@runOnMain
+        searchJob?.cancel()
+        val queue = list.filter { it.sourceType == track.sourceType }
+        val safeIdx = if (queue.size == list.size) index else queue.indexOf(track)
+        _state.update { st ->
+            val prev = st.tabStateFor(track.sourceType)
+            st.copy(
+                queue = queue,
+                queueIndex = safeIdx,
+                sourceStates = st.sourceStates + (track.sourceType to prev.copy(queue = queue, queueIndex = safeIdx))
+            )
         }
+        retriedCurrentStream = false
+        playJob?.cancel()
+        playJob = scope.launch { playTrackInternal(track, keepQueue = true, isRetry = false) }
     }
 
     private suspend fun playTrackInternal(
         track: TrackItem,
         keepQueue: Boolean,
         isRetry: Boolean,
-        startPositionMs: Long = 0L
+        startPositionMs: Long = -1L
     ) {
-        persistCurrentBiliPosition()
+        if (_state.value.activeSource != track.sourceType) return
+        if (player?.currentMediaItem != null) persistCurrentBiliPosition()
         com.xingyuel.cockpit.automation.AutomationEngine.markBuiltinMediaActive()
         val provider = providerFor(track.sourceType) ?: run {
             _state.update { it.copy(lastError = "不支持的音源: ${track.sourceType.label}") }
@@ -1029,7 +1002,7 @@ object UnifiedMusicController {
         }
         val outgoingPos = positionFor(_state.value)
         // 解析新地址期间不让旧媒体的完成事件触发下一首或覆盖新进度。
-        if (player?.currentMediaItem?.mediaId != track.uniqueKey) {
+        if (player?.currentMediaItem != null) {
             player?.pause()
             player?.clearMediaItems()
             wasPlayingBeforeCall = false
@@ -1056,6 +1029,7 @@ object UnifiedMusicController {
             )
             st.copy(
                 currentTrack = track,
+                isPlaying = false,
                 externalSelected = false,
                 coverDominantArgb = 0,
                 isTrialStream = false,
@@ -1096,6 +1070,7 @@ object UnifiedMusicController {
 
         val streamRes = provider.getPlayUrl(track)
         currentCoroutineContext().ensureActive()
+        if (_state.value.currentTrack?.uniqueKey != track.uniqueKey || _state.value.activeSource != track.sourceType) return
         val stream = streamRes.getOrNull()
         if (stream == null || stream.url.isBlank()) {
             _state.update {
@@ -1133,8 +1108,10 @@ object UnifiedMusicController {
         }
 
         // V17.24 直接在 setMediaItem 中传入初始续播位置（B站若未传 startPositionMs 则读自身断点）
+        val requested = _state.value.positionMs
         val initialPos = when {
-            startPositionMs > 2_000L -> startPositionMs
+            requested != startPositionMs.coerceAtLeast(0L) -> requested
+            startPositionMs >= 0L -> startPositionMs
             track.sourceType == SourceType.BILIBILI -> {
                 val savedPos = bilibiliProvider?.getResumePosition(track.extra["bvid"].orEmpty().ifBlank { track.id }) ?: 0L
                 if (savedPos > 3_000L && (track.durationMs <= 0L || savedPos < track.durationMs - 5_000L)) savedPos else 0L
@@ -1166,7 +1143,7 @@ object UnifiedMusicController {
                 pause()
                 return@runOnMain
             }
-            if (exo == null || exo.mediaItemCount == 0) {
+            if (exo == null || exo.mediaItemCount == 0 || exo.playerError != null) {
                 val cur = _state.value.currentTrack
                 if (cur != null) {
                     autoResumeLastTrack()
@@ -1191,7 +1168,7 @@ object UnifiedMusicController {
         runOnMain {
             when {
                 playJob?.isActive == true -> Unit
-                player?.currentMediaItem == null -> autoResumeLastTrack()
+                player?.currentMediaItem == null || player?.playerError != null -> autoResumeLastTrack()
                 inVoiceCall -> wasPlayingBeforeCall = true
                 else -> player?.play()
             }
@@ -1225,25 +1202,22 @@ object UnifiedMusicController {
     fun seekTo(positionMs: Long) {
         val safePos = positionMs.coerceAtLeast(0L)
         runOnMain {
-            player?.seekTo(safePos)
+            if (player?.currentMediaItem != null) player?.seekTo(safePos)
             _state.update { it.copy(positionMs = safePos) }
         }
     }
 
-    // 方向盘、语音、首页和小卡跟随正在播放的队列。大窗可主动切换到浏览中的队列。
-    fun playNext(autoEnded: Boolean = false, browse: Boolean = false) =
-        stepQueue(1, autoEnded, browse)
+    fun playNext(autoEnded: Boolean = false) = stepQueue(1, autoEnded)
+    fun playPrev() = stepQueue(-1, false)
 
-    fun playPrev(browse: Boolean = false) = stepQueue(-1, false, browse)
-
-    private fun stepQueue(direction: Int, autoEnded: Boolean, browse: Boolean) = runOnMain {
+    private fun stepQueue(direction: Int, autoEnded: Boolean) = runOnMain {
         val st = _state.value
-        val playing = st.currentTrack?.sourceType
-        val background = !browse && playing != null && playing != st.activeSource
-        val tab = if (background) st.sourceStates[playing] ?: return@runOnMain else null
-        val queue = tab?.queue ?: st.queue
-        if (queue.isEmpty()) return@runOnMain
-        val index = tab?.queueIndex ?: st.queueIndex
+        val queue = st.queue
+        if (queue.isEmpty()) {
+            if (!autoEnded) _state.update { it.copy(statusMessage = "当前音源队列为空，请先选曲") }
+            return@runOnMain
+        }
+        val index = st.queueIndex
         val target = when {
             index !in queue.indices -> if (direction > 0) 0 else queue.lastIndex
             autoEnded && st.playMode == PlayMode.SINGLE -> index
@@ -1251,7 +1225,7 @@ object UnifiedMusicController {
                 (index + Random.nextInt(1, queue.size)) % queue.size
             else -> (index + direction + queue.size) % queue.size
         }
-        playFromList(queue, target, background)
+        playFromList(queue, target)
     }
 
     fun cyclePlayMode() {
