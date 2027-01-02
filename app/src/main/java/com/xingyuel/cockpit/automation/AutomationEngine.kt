@@ -610,13 +610,7 @@ object AutomationEngine {
 
     @Suppress("DEPRECATION")
     private fun enableBluetoothSafe() {
-        runCatching {
-            val adapter = BluetoothAdapter.getDefaultAdapter()
-            if (adapter != null && !adapter.isEnabled) {
-                adapter.enable()
-                updateEvent("已自动开启蓝牙")
-            }
-        }
+        appContext?.let { com.xingyuel.cockpit.link.CarPhoneLinkManager.enableBluetooth(it, false) }
     }
 
     private fun applyImmersiveStatusBar(hide: Boolean) {

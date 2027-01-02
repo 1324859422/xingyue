@@ -233,7 +233,7 @@ object CarPhoneLinkManager {
     private const val UDP_DISCOVER_PORT = 8089
     private const val TELEMETRY_TCP_PORT = 8090
     private const val FAST_PUSH_MIN_INTERVAL_MS = 50L       // Wi-Fi 变化即推，最高 20Hz
-    private const val FAST_PUSH_WIFI_IDLE_MS = 100L         // Wi-Fi 稳态 10Hz 刷新
+    private const val FAST_PUSH_WIFI_IDLE_MS = 400L         // Wi-Fi 稳态 2.5Hz
     private const val FAST_PUSH_BT_IDLE_MS = 250L           // 蓝牙稳态 4Hz，避免 SPP 缓冲写爆阻塞
     private const val LOW_FREQ_INTERVAL_MS = 1500L          // 油量/温度/胎压/车门 1.5s 刷一次
     private const val TCP_BACKOFF_MS = 5000L                // :8090 不可达时退避 5s，避免每帧卡 600ms
@@ -259,36 +259,7 @@ object CarPhoneLinkManager {
     private var btServer: BluetoothServerSocket? = null
     @Volatile private var btSocket: BluetoothSocket? = null
     @Volatile private var telemetryClientSocket: Socket? = null
-    @Volatile var onRemoteControlCommand: ((cmd: String, value: String) -> Unit)? = null
-
-    fun sendControlCommand(cmd: String, value: String) {
-        if (cmd.isBlank()) return
-        val payload = JSONObject()
-            .put("ctrlCmd", cmd)
-            .put("ctrlVal", value)
-            .put("ts", System.currentTimeMillis())
-            .toString()
-        Thread({
-            // 优先通过蓝牙直传（低延迟无锁冲突）
-            val sentBt = writeBtLine(payload)
-            // 同时尝试 WiFi HTTP POST /api/control
-            val peerIp = _state.value.targetIp.trim().ifBlank { telemetryClientIp.trim() }
-            if (!sentBt && peerIp.isNotBlank()) {
-                runCatching {
-                    val conn = (URL("http://$peerIp:$HTTP_PORT/api/control").openConnection() as HttpURLConnection).apply {
-                        requestMethod = "POST"
-                        connectTimeout = 2000
-                        readTimeout = 2000
-                        doOutput = true
-                        setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                    }
-                    conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
-                    conn.responseCode
-                    conn.disconnect()
-                }
-            }
-        }, "BinzLink-CtrlCmd").start()
-    }
+    internal fun writeControl(frame: String): Boolean = writeBtLine(frame + "\n")
     @Volatile private var telemetryClientWriter: BufferedOutputStream? = null
     @Volatile private var telemetryClientIp: String = ""
     @Volatile private var tcpBackoffUntilMs: Long = 0L
@@ -427,6 +398,7 @@ object CarPhoneLinkManager {
     }
 
     fun setEnabled(context: Context, enable: Boolean) {
+        if (!enable) CabinRemote.clear()
         appCtx = context.applicationContext
         context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             .edit().putBoolean("enabled", enable).apply()
@@ -448,6 +420,7 @@ object CarPhoneLinkManager {
     }
 
     fun setRole(context: Context, role: LinkRole) {
+        if (role != _state.value.role) CabinRemote.clear()
         context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             .edit().putString("role", role.id).apply()
         _state.update { it.copy(role = role) }
@@ -1054,7 +1027,7 @@ object CarPhoneLinkManager {
         }, "BinzLink-Heartbeat").start()
 
         // 5. 独立高频车况推送线程：
-        //    - Wi-Fi TCP :8090 (tcpNoDelay=true)：变化即推（min 50ms = 20Hz），稳态 100ms (10Hz)
+        //    - Wi-Fi TCP :8090 (tcpNoDelay=true)：变化即推（min 50ms = 20Hz），稳态 400ms (2.5Hz)
         //    - Wi-Fi HTTP 回退 / 蓝牙 SPP：限频 >=250ms (4Hz)，防止短连接/RFCOMM 缓冲写爆导致车机卡死
         //    - 低频数据（油量/温度/胎压/车门/电瓶）每 1500ms 附带一次
         Thread({
@@ -1069,7 +1042,7 @@ object CarPhoneLinkManager {
                     val idleInterval = if (tcpAllowed) FAST_PUSH_WIFI_IDLE_MS else FAST_PUSH_BT_IDLE_MS
                     val nowWait = System.currentTimeMillis()
                     val elapsed = nowWait - lastPushMs
-                    val minWait = if (fastPushDirty && tcpAllowed) FAST_PUSH_MIN_INTERVAL_MS else idleInterval
+                    val minWait = if (fastPushDirty && tcpAllowed) FAST_PUSH_MIN_INTERVAL_MS else if (!fastPushDirty) 400L else idleInterval
                     val remain = (minWait - elapsed).coerceAtLeast(0L)
                     if (remain > 0L) {
                         synchronized(fastPushLock) {
@@ -1089,7 +1062,7 @@ object CarPhoneLinkManager {
                             if (includeLow) lastLowFreqMs = now
 
                             val json = buildTelemetryJson(snap, st.syncFields, includeLowFreq = includeLow).toString()
-                            if (now - lastWebJsonUpdateMs >= 350L) {
+                            if (includeLow || now - lastWebJsonUpdateMs >= 350L) {
                                 lastWebJsonUpdateMs = now
                                 updateMergedWebJson(json)
                             }
@@ -1386,6 +1359,7 @@ object CarPhoneLinkManager {
                         writeBtLine("PONG\n")
                     }
                     line == "PONG" -> Unit
+                    line.startsWith("CTRL:") || line.startsWith("ACK:") -> CabinRemote.bluetooth(line)
                     line.startsWith("DATA:") -> {
                         val jsonStr = line.removePrefix("DATA:").trim()
                         parseAndStoreTelemetry(jsonStr, "蓝牙")
@@ -1543,17 +1517,13 @@ object CarPhoneLinkManager {
                         writeHttpResponse(out, 200, "application/json; charset=utf-8", """{"ok":true}""".toByteArray(Charsets.UTF_8))
                     }
                     method == "POST" && path == "/api/control" -> {
-                        val buf = ByteArrayOutputStream()
-                        copyExactBytes(ins, buf, contentLength.coerceAtMost(16 * 1024L))
-                        val j = runCatching { JSONObject(buf.toString("UTF-8")) }.getOrNull()
-                        val cmd = j?.optString("ctrlCmd").orEmpty()
-                        val value = j?.optString("ctrlVal").orEmpty()
-                        if (cmd.isNotBlank()) {
-                            android.os.Handler(android.os.Looper.getMainLooper()).post {
-                                runCatching { onRemoteControlCommand?.invoke(cmd, value) }
-                            }
-                        }
-                        writeHttpResponse(out, 200, "application/json; charset=utf-8", """{"ok":true}""".toByteArray(Charsets.UTF_8))
+                        val response = if (contentLength in 1L..1024L) {
+                            val bytes = ByteArray(contentLength.toInt())
+                            java.io.DataInputStream(ins).readFully(bytes)
+                            CabinRemote.handle(String(bytes, Charsets.US_ASCII))
+                        } else null
+                        writeHttpResponse(out, if (response != null) 200 else 403,
+                            "application/octet-stream", response.orEmpty().toByteArray())
                     }
                     method == "GET" && path == "/api/files" -> {
                         val ctx = appCtx
@@ -1881,14 +1851,7 @@ object CarPhoneLinkManager {
     private fun parseAndStoreTelemetry(jsonStr: String, channel: String) {
         runCatching {
             val j = JSONObject(jsonStr)
-            val ctrlCmd = j.optString("ctrlCmd")
-            if (ctrlCmd.isNotBlank()) {
-                val ctrlVal = j.optString("ctrlVal")
-                android.os.Handler(android.os.Looper.getMainLooper()).post {
-                    runCatching { onRemoteControlCommand?.invoke(ctrlCmd, ctrlVal) }
-                }
-                return@runCatching
-            }
+            if (j.has("ctrlCmd") || _state.value.role != LinkRole.PHONE_RECEIVER) return@runCatching
             updateMergedWebJson(jsonStr)
             val nowMs = System.currentTimeMillis()
             _state.update { cur ->
@@ -2102,41 +2065,71 @@ object CarPhoneLinkManager {
      * - "hotspot" : 关闭 Wi-Fi，尝试开启热点（支持 ADB/系统反射，失败则提示手动打开）
      * - "off"     : 不自动改动网络
      */
+    private fun viaAdb(app: Context, cmd: String) {
+        if (_state.value.role != LinkRole.CAR_SENDER) return
+        runCatching {
+            kotlinx.coroutines.runBlocking {
+                val client = com.xingyuel.cockpit.adb.LocalAdbClient(app)
+                try { if (client.connect()) client.execShell(cmd) } finally { client.disconnect() }
+            }
+        }
+    }
+
+    fun enableBluetooth(context: Context, interactive: Boolean = true) {
+        val app = context.applicationContext
+        if (!hasBluetoothConnectPermission(app)) {
+            if (interactive) {
+                CockpitBannerBus.show("请先授予附近设备权限")
+                runCatching {
+                    app.startActivity(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        android.net.Uri.parse("package:${app.packageName}")).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+                }
+            }
+            return
+        }
+        Thread({
+            if (!isBluetoothEnabled()) {
+                @Suppress("DEPRECATION")
+                val requested = runCatching { BluetoothAdapter.getDefaultAdapter()?.enable() == true }.getOrDefault(false)
+                if (!requested) viaAdb(app, "svc bluetooth enable")
+                Thread.sleep(2000)
+            }
+            refreshDevices(app)
+            if (interactive) {
+                val ok = isBluetoothEnabled()
+                CockpitBannerBus.show(if (ok) "蓝牙已开启" else "系统未开启蓝牙，请在系统设置中确认")
+                if (!ok) openSettings(app, android.provider.Settings.ACTION_BLUETOOTH_SETTINGS)
+            }
+        }, "BinzLink-EnableBt").start()
+    }
+
+    private fun openSettings(app: Context, action: String) {
+        runCatching { app.startActivity(android.content.Intent(action).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
+    }
+
     fun applyAutoNetMode(context: Context, mode: String, showFeedback: Boolean = false) {
         val app = context.applicationContext
         Thread({
             when (mode) {
                 "wifi" -> {
-                    setHotspotEnabledReflect(app, false)
-                    val ok = runCatching {
-                        val wm = app.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                    val wm = app.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                    if (wm?.isWifiEnabled != true) {
                         @Suppress("DEPRECATION")
-                        wm?.setWifiEnabled(true) == true
-                    }.getOrDefault(false)
-                    if (!ok) {
-                        runCatching {
-                            kotlinx.coroutines.runBlocking {
-                                com.xingyuel.cockpit.adb.LocalAdbClient(app).setWifiEnabled(true)
-                            }
-                        }
+                        val requested = runCatching { wm?.setWifiEnabled(true) == true }.getOrDefault(false)
+                        if (!requested) viaAdb(app, "svc wifi enable")
+                        Thread.sleep(1800)
                     }
                     if (showFeedback) {
-                        CockpitBannerBus.show("已设为上车自动开启 Wi-Fi（互斥关闭热点）")
+                        val ok = wm?.isWifiEnabled == true
+                        CockpitBannerBus.show(if (ok) "Wi-Fi 已开启" else "请在系统设置中开启 Wi-Fi")
+                        if (!ok) openSettings(app, android.provider.Settings.ACTION_WIFI_SETTINGS)
                     }
                 }
                 "hotspot" -> {
-                    runCatching {
-                        val wm = app.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-                        @Suppress("DEPRECATION")
-                        wm?.setWifiEnabled(false)
-                    }
-                    val ok = setHotspotEnabledReflect(app, true)
+                    val requested = setHotspotEnabledReflect(app, true)
                     if (showFeedback) {
-                        CockpitBannerBus.show(
-                            if (ok) "已设为上车自动开启热点（互斥关闭 Wi-Fi）"
-                            else "已尝试开启热点；若系统限制权限请手动开启车机/手机热点，连接后将自动直连",
-                            if (ok) CockpitBannerTone.SUCCESS else CockpitBannerTone.INFO
-                        )
+                        CockpitBannerBus.show(if (requested) "已提交热点请求，请确认系统状态" else "请在网络设置中开启热点")
+                        if (!requested) openSettings(app, android.provider.Settings.ACTION_WIRELESS_SETTINGS)
                     }
                 }
                 else -> {
@@ -2164,26 +2157,8 @@ object CarPhoneLinkManager {
         if (mode == "off" && !autoBt) return
         Thread({
             runCatching { Thread.sleep(5000L) }
-            if (autoBt) {
-                val btOk = runCatching {
-                    val adapter = BluetoothAdapter.getDefaultAdapter()
-                    if (adapter != null && !adapter.isEnabled) {
-                        @Suppress("DEPRECATION")
-                        adapter.enable()
-                    } else true
-                }.getOrDefault(false)
-                val btEnabledNow = runCatching { BluetoothAdapter.getDefaultAdapter()?.isEnabled == true }.getOrDefault(false)
-                if (!btEnabledNow) {
-                    val adbBt = runCatching {
-                        kotlinx.coroutines.runBlocking {
-                            com.xingyuel.cockpit.adb.LocalAdbClient(app).execShell("svc bluetooth enable").ok
-                        }
-                    }.getOrDefault(false)
-                    com.xingyuel.cockpit.storage.ProcessLogStore.log("AUTO_NET", "自启蓝牙: adapter=$btOk adb=$adbBt")
-                } else {
-                    com.xingyuel.cockpit.storage.ProcessLogStore.log("AUTO_NET", "自启蓝牙: 已开启")
-                }
-            }
+            if (autoBt && com.xingyuel.cockpit.automation.AutomationPrefs.current().autoEnableBluetooth) enableBluetooth(app, false)
+            if (prefs.getString("auto_net_mode", mode) != mode) return@Thread
             if (mode != "off") {
                 com.xingyuel.cockpit.storage.ProcessLogStore.log("AUTO_NET", "执行自启网络模式: $mode")
                 applyAutoNetMode(app, mode, showFeedback = false)

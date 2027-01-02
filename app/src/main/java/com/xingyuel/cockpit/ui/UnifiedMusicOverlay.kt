@@ -152,7 +152,7 @@ private fun FullUnifiedPlayerModal(
     onExternalSeekTo: (Long) -> Unit
 ) {
     val accent = remember(state.coverDominantArgb, palette.accent, state.activeSource, state.currentTrack?.sourceType) {
-        if (state.currentTrack?.sourceType == state.activeSource && state.activeSource != SourceType.EXTERNAL && state.activeSource != SourceType.QQ && state.coverDominantArgb != 0) {
+        if (state.currentTrack?.sourceType == state.activeSource && state.activeSource != SourceType.EXTERNAL && state.coverDominantArgb != 0) {
             blendColors(Color(state.coverDominantArgb), palette.accent, 0.42f)
         } else {
             palette.accent
@@ -162,11 +162,7 @@ private fun FullUnifiedPlayerModal(
     val surfaceBg = if ((!palette.isDark)) Color.Black.copy(alpha = 0.045f) else Color.White.copy(alpha = 0.055f)
     val borderColor = palette.border.copy(alpha = 0.72f)
 
-    val qrLoginActive = (state.librarySource == SourceType.QQ && (
-        state.qqQrLoginState.stage == QrLoginStage.LOADING ||
-            state.qqQrLoginState.stage == QrLoginStage.WAITING_SCAN ||
-            state.qqQrLoginState.stage == QrLoginStage.WAITING_CONFIRM
-        )) || (state.librarySource == SourceType.NETEASE && (
+    val qrLoginActive = (state.librarySource == SourceType.NETEASE && (
         state.qrLoginState.stage == QrLoginStage.LOADING ||
             state.qrLoginState.stage == QrLoginStage.WAITING_SCAN ||
             state.qrLoginState.stage == QrLoginStage.WAITING_CONFIRM
@@ -226,21 +222,47 @@ private fun FullUnifiedPlayerModal(
                     }
                 }
 
+                var sessions by remember { mutableStateOf(emptyList<Pair<String,Boolean>>()) }
+                var preview by remember { mutableStateOf("") }
+                LaunchedEffect(ctxOverlay) {
+                    while (true) {
+                        sessions = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            com.xingyuel.cockpit.bridge.MediaNotificationStore.externalSessions(ctxOverlay)
+                        }
+                        kotlinx.coroutines.delay(4000)
+                    }
+                }
+                val activeApps = remember(sessions,state.externalApps) {
+                    sessions.map { (pkg,playing) ->
+                        val app = state.externalApps.firstOrNull { it.packageName == pkg }
+                            ?: com.xingyuel.cockpit.music.ExternalMusicAppInfo(pkg.substringAfterLast('.'),pkg)
+                        app to playing
+                    }
+                }
                 val sourcePillsRow: @Composable (Modifier) -> Unit = { mod ->
                     Row(
                         modifier = mod.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        SourceType.entries.forEach { src ->
-                            val selected = state.librarySource == src
+                        listOf(SourceType.NETEASE, SourceType.LOCAL, SourceType.BILIBILI, SourceType.EXTERNAL).forEach { src ->
+                            val selected = state.librarySource == src && (src != SourceType.EXTERNAL || preview.isEmpty() || sessions.none { it.first == preview })
                             val playingHere = state.controlsBuiltin && state.isPlaying && state.currentTrack?.sourceType == src
                             MusicTab(
                                 label = if (playingHere) "♪ ${src.shortLabel}" else src.shortLabel,
                                 selected = selected, palette = palette
                             ) {
                                 showMusicSettings = false
+                                preview = ""
                                 UnifiedMusicController.selectSource(src)
+                            }
+                            if (src == SourceType.BILIBILI) activeApps.forEach { (app,playing) ->
+                                MusicTab((if (playing) "♪ " else "") + app.label.take(12),
+                                    state.librarySource == SourceType.EXTERNAL && preview == app.packageName, palette) {
+                                    preview = app.packageName
+                                    showMusicSettings = false
+                                    UnifiedMusicController.selectSource(SourceType.EXTERNAL)
+                                }
                             }
                         }
                     }
@@ -364,8 +386,10 @@ private fun FullUnifiedPlayerModal(
                             accent = accent,
                             surfaceBg = surfaceBg,
                             borderColor = borderColor,
-                            state = state,
-                            externalNowPlayingLyric = externalNowPlayingLyric,
+                            state = if (preview.isNotBlank() && sessions.any { it.first == preview })
+                                state.copy(externalApps = activeApps.map { it.first }.filter { it.packageName == preview })
+                            else state.copy(externalApps = (activeApps.map { it.first } + state.externalApps).distinctBy { it.packageName }),
+                            externalNowPlayingLyric = if (preview.isBlank() || preview == state.selectedExternalPkg) externalNowPlayingLyric else "",
                             showSettings = showMusicSettings,
                             onCloseSettings = { showMusicSettings = false },
                             onSelectExternalApp = onSelectExternalApp,
@@ -399,8 +423,10 @@ private fun FullUnifiedPlayerModal(
                             accent = accent,
                             surfaceBg = surfaceBg,
                             borderColor = borderColor,
-                            state = state,
-                            externalNowPlayingLyric = externalNowPlayingLyric,
+                            state = if (preview.isNotBlank() && sessions.any { it.first == preview })
+                                state.copy(externalApps = activeApps.map { it.first }.filter { it.packageName == preview })
+                            else state.copy(externalApps = (activeApps.map { it.first } + state.externalApps).distinctBy { it.packageName }),
+                            externalNowPlayingLyric = if (preview.isBlank() || preview == state.selectedExternalPkg) externalNowPlayingLyric else "",
                             showSettings = showMusicSettings,
                             onCloseSettings = { showMusicSettings = false },
                             onSelectExternalApp = onSelectExternalApp,
@@ -502,7 +528,6 @@ private fun PlayerControlColumn(
     val displayTitle = when {
         isExternalMode -> externalNowPlayingTitle.ifBlank { "等待同步外部音乐" }
         track != null -> track.title
-        state.activeSource == SourceType.QQ -> "QQ 音乐"
         state.activeSource == SourceType.BILIBILI -> "B站音频"
         state.activeSource == SourceType.LOCAL -> "本地音乐"
         else -> "未选择曲目"
@@ -513,7 +538,6 @@ private fun PlayerControlColumn(
             if (externalNowPlayingArtist.isNotBlank()) append(" · $externalNowPlayingArtist")
         }
         track != null -> "${track.artist} · ${track.sourceType.shortLabel}"
-        state.activeSource == SourceType.QQ -> "从右侧登录或搜索播放"
         state.activeSource == SourceType.BILIBILI -> "从右侧选择分类或搜索 B站 音频"
         state.activeSource == SourceType.LOCAL -> "从右侧点击本机音频开始播放"
         else -> "从右侧选择歌单、日推或搜索歌曲"
@@ -792,7 +816,7 @@ private fun PlayerContentColumn(
                 }
             } else {
                 Text(
-                    text = "选择外部播放器",
+                    text = "点击下方播放器切换播放",
                     color = palette.textSecondary,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
@@ -1050,11 +1074,6 @@ private fun PlayerContentColumn(
                     externalLyric = externalNowPlayingLyric,
                     onSelectApp = onSelectExternalApp
                 )
-                state.librarySource == SourceType.QQ &&
-                    !state.qqAccount.isLoggedIn &&
-                    state.rightTab == PlayerRightTab.PLAYLISTS -> {
-                    QqQrLoginCard(palette = palette, accent = accent, state = state)
-                }
                 state.librarySource == SourceType.NETEASE &&
                     !state.neteaseAccount.isLoggedIn &&
                     (state.rightTab == PlayerRightTab.DAILY || state.rightTab == PlayerRightTab.PLAYLISTS) -> {
@@ -1209,110 +1228,6 @@ private fun ExternalAppsInlinePane(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun QqQrLoginCard(
-    palette: CockpitPalette,
-    accent: Color,
-    state: UnifiedPlayerState
-) {
-    val qr = state.qqQrLoginState
-    val qrBitmap = remember(qr.qrPngBytes) {
-        val bytes = qr.qrPngBytes
-        if (bytes != null && bytes.isNotEmpty()) {
-            runCatching { android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()
-        } else null
-    }
-    Column(
-        modifier = Modifier.fillMaxSize(),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
-    ) {
-        Text(
-            text = "选择 QQ 音乐登录方式",
-            color = palette.textPrimary,
-            fontSize = 16.sp,
-            fontWeight = FontWeight.SemiBold
-        )
-        Spacer(Modifier.height(10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            com.xingyuel.cockpit.music.QqLoginMethod.entries.forEach { method ->
-                val selected = qr.method == method
-                Box(
-                    modifier = Modifier
-                        .height(34.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(if (selected) accent.copy(alpha = 0.22f) else palette.bgCard.copy(alpha = 0.65f))
-                        .border(1.dp, if (selected) accent else palette.border.copy(alpha = 0.5f), RoundedCornerShape(999.dp))
-                        .clickable {
-                            UnifiedMusicController.selectQqLoginMethod(method)
-                            UnifiedMusicController.startQqQrLogin(method)
-                        }
-                        .padding(horizontal = 16.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = method.label,
-                        color = if (selected) accent else palette.textPrimary,
-                        fontSize = 12.5.sp,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-                    )
-                }
-            }
-        }
-        Spacer(Modifier.height(8.dp))
-        Text(
-            text = qr.message,
-            color = if (qr.stage == QrLoginStage.ERROR || qr.stage == QrLoginStage.EXPIRED) palette.danger else palette.textSecondary,
-            fontSize = 12.sp,
-            textAlign = TextAlign.Center
-        )
-        Spacer(Modifier.height(12.dp))
-        if (qrBitmap != null && qr.stage != QrLoginStage.EXPIRED) {
-            Box(
-                modifier = Modifier
-                    .size(164.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Color.White)
-                    .padding(10.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Image(
-                    bitmap = qrBitmap.asImageBitmap(),
-                    contentDescription = "QQ音乐登录二维码",
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-            Spacer(Modifier.height(10.dp))
-        }
-        Box(
-            modifier = Modifier
-                .height(36.dp)
-                .clip(RoundedCornerShape(999.dp))
-                .background(accent)
-                .clickable { UnifiedMusicController.startQqQrLogin(qr.method) }
-                .padding(horizontal = 20.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = when (qr.stage) {
-                    QrLoginStage.LOADING -> "获取中…"
-                    QrLoginStage.WAITING_SCAN, QrLoginStage.WAITING_CONFIRM -> "刷新二维码"
-                    else -> "生成${qr.method.label}二维码"
-                },
-                color = if ((!palette.isDark)) Color.White else Color(0xFF0A121C),
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold
-            )
-        }
-        Spacer(Modifier.height(6.dp))
-        Text(
-            text = "也可直接点上方「日推 / 搜索」免登录听榜单与公开歌曲",
-            color = palette.textSecondary.copy(alpha = 0.78f),
-            fontSize = 11.sp
-        )
     }
 }
 
@@ -1571,25 +1486,6 @@ private fun PlaylistsPane(
                     color = palette.textSecondary,
                     fontSize = 11.sp,
                     modifier = Modifier.clickable { UnifiedMusicController.logoutNetease() }.padding(4.dp)
-                )
-            }
-        } else if (state.librarySource == SourceType.QQ && state.qqAccount.isLoggedIn) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "已登录(${state.qqAccount.method.label})：${state.qqAccount.nickname.ifBlank { "QQ音乐用户" }}",
-                    color = accent,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium
-                )
-                Text(
-                    text = "退出登录",
-                    color = palette.textSecondary,
-                    fontSize = 11.sp,
-                    modifier = Modifier.clickable { UnifiedMusicController.logoutQq() }.padding(4.dp)
                 )
             }
         }

@@ -77,13 +77,11 @@ object UnifiedMusicController {
     private var neteaseProvider: NeteaseMusicProvider? = null
     private var bilibiliProvider: BilibiliAudioProvider? = null
     private var localProvider: LocalMusicProvider? = null
-    private var qqProvider: QqMusicProvider? = null
 
     private var player: ExoPlayer? = null
     private var httpFactory: DefaultHttpDataSource.Factory? = null
     private var tickerJob: Job? = null
     private var qrPollJob: Job? = null
-    private var qqQrPollJob: Job? = null
     private var searchJob: Job? = null
     private var playJob: Job? = null
     private var inVoiceCall = false
@@ -131,25 +129,7 @@ object UnifiedMusicController {
         }
         bilibiliProvider = BilibiliAudioProvider(app)
         localProvider = LocalMusicProvider(app)
-        qqProvider = QqMusicProvider(app).also { qp ->
-            qp.onAuthExpired = { reason ->
-                runOnMain {
-                    _state.update {
-                        it.copy(
-                            qqAccount = QqAccount(),
-                            qqQrLoginState = QqQrLoginState(stage = QrLoginStage.EXPIRED, message = reason),
-                            lastError = if (it.activeSource == SourceType.QQ) reason else it.lastError
-                        )
-                    }
-                }
-            }
-        }
-        _state.update {
-            it.copy(
-                neteaseAccount = neteaseProvider?.getCachedAccount() ?: NeteaseAccount(),
-                qqAccount = qqProvider?.getCachedAccount() ?: QqAccount()
-            )
-        }
+        _state.update { it.copy(neteaseAccount = neteaseProvider?.getCachedAccount() ?: NeteaseAccount()) }
         com.xingyuel.cockpit.storage.ProcessLogStore.init(app)
         restoreLastPlaybackState(app)
         ensureServiceStarted(app)
@@ -172,6 +152,7 @@ object UnifiedMusicController {
     }
 
     private fun jsonToTrack(j: org.json.JSONObject): TrackItem? {
+        if (j.optString("source") == "qq") return null
         val id = j.optString("id")
         val title = j.optString("title")
         if (id.isBlank() || title.isBlank()) return null
@@ -208,6 +189,7 @@ object UnifiedMusicController {
     }
 
     private fun jsonToPlaylist(j: org.json.JSONObject): PlaylistItem? {
+        if (j.optString("source") == "qq") return null
         val id = j.optString("id")
         if (id.isBlank()) return null
         return PlaylistItem(
@@ -296,7 +278,7 @@ object UnifiedMusicController {
             val srcMap = mutableMapOf<SourceType, SourceTabState>()
 
             // 1. 先一次性恢复所有音源各自的独立播放记录（含歌单与 200 首窗口队列及精确索引）
-            listOf(SourceType.NETEASE, SourceType.QQ, SourceType.BILIBILI, SourceType.LOCAL).forEach { sType ->
+            listOf(SourceType.NETEASE, SourceType.BILIBILI, SourceType.LOCAL).forEach { sType ->
                 val sId = sType.id
                 val tStr = prefs.getString("src_track_$sId", null) ?: return@forEach
                 val t = jsonToTrack(org.json.JSONObject(tStr)) ?: return@forEach
@@ -325,6 +307,7 @@ object UnifiedMusicController {
             }
 
             // 2. 再恢复全局最后活跃音源（兼容旧版本仅保存全局 last_* 的情况）
+            _state.update { it.copy(sourceStates = srcMap) }
             val trackStr = prefs.getString(KEY_LAST_TRACK, null) ?: return
             val track = jsonToTrack(org.json.JSONObject(trackStr)) ?: return
             val src = SourceType.fromId(prefs.getString(KEY_LAST_SRC, track.sourceType.id))
@@ -793,7 +776,7 @@ object UnifiedMusicController {
         when (_state.value.rightTab) {
             PlayerRightTab.DAILY -> loadRecommendations()
             PlayerRightTab.PLAYLISTS -> loadPlaylists()
-            else -> if ((src == SourceType.LOCAL || src == SourceType.QQ) && _state.value.recommendations.isEmpty()) {
+            else -> if ((src == SourceType.LOCAL) && _state.value.recommendations.isEmpty()) {
                 loadRecommendations()
             }
         }
@@ -803,7 +786,6 @@ object UnifiedMusicController {
         SourceType.NETEASE -> neteaseProvider
         SourceType.BILIBILI -> bilibiliProvider
         SourceType.LOCAL -> localProvider
-        SourceType.QQ -> qqProvider
         SourceType.EXTERNAL -> null
     }
 
@@ -837,10 +819,6 @@ object UnifiedMusicController {
         val reqSource = _state.value.librarySource
         val provider = providerFor(reqSource) ?: return
         if (reqSource == SourceType.NETEASE && !_state.value.neteaseAccount.isLoggedIn) {
-            _state.update { it.copy(playlists = emptyList(), isLoadingList = false) }
-            return
-        }
-        if (reqSource == SourceType.QQ && !_state.value.qqAccount.isLoggedIn) {
             _state.update { it.copy(playlists = emptyList(), isLoadingList = false) }
             return
         }
@@ -1379,235 +1357,12 @@ object UnifiedMusicController {
         }
     }
 
-    // ---------- QQ 音乐扫码登录（支持 QQ 扫码 / 微信扫码） ----------
-
-    fun selectQqLoginMethod(method: QqLoginMethod) {
-        qqQrPollJob?.cancel()
-        _state.update {
-            it.copy(
-                qqQrLoginState = QqQrLoginState(
-                    method = method,
-                    stage = QrLoginStage.IDLE,
-                    message = "点击下方按钮生成${method.label}二维码"
-                )
-            )
-        }
-    }
-
-    fun startQqQrLogin(
-        method: QqLoginMethod = _state.value.qqQrLoginState.method,
-        autoRefreshRemaining: Int = 3
-    ) {
-        val provider = qqProvider ?: return
-        qqQrPollJob?.cancel()
-        _state.update {
-            it.copy(
-                qqQrLoginState = QqQrLoginState(
-                    method = method,
-                    stage = QrLoginStage.LOADING,
-                    message = "正在获取${method.label}二维码…"
-                )
-            )
-        }
-        qqQrPollJob = scope.launch {
-            if (method == QqLoginMethod.QQ_QR) {
-                val res = provider.createQqQrCode()
-                val session = res.getOrNull()
-                if (session == null) {
-                    _state.update {
-                        it.copy(
-                            qqQrLoginState = QqQrLoginState(
-                                method = method,
-                                stage = QrLoginStage.ERROR,
-                                message = res.exceptionOrNull()?.message?.take(48) ?: "获取 QQ 二维码失败"
-                            )
-                        )
-                    }
-                    return@launch
-                }
-                _state.update {
-                    it.copy(
-                        qqQrLoginState = QqQrLoginState(
-                            method = method,
-                            stage = QrLoginStage.WAITING_SCAN,
-                            qrPngBytes = session.pngBytes,
-                            message = "请使用手机 QQ 扫码登录（过期自动刷新）"
-                        )
-                    )
-                }
-                while (isActive) {
-                    delay(2000L)
-                    val pollRes = provider.pollQqQrCode(session)
-                    if (pollRes.isFailure) {
-                        val err = pollRes.exceptionOrNull()?.message?.take(40).orEmpty()
-                        if (err.isNotBlank()) {
-                            _state.update { it.copy(qqQrLoginState = it.qqQrLoginState.copy(message = err)) }
-                        }
-                        continue
-                    }
-                    val (code, msg) = pollRes.getOrThrow()
-                    when (code) {
-                        65 -> {
-                            if (autoRefreshRemaining > 0) {
-                                _state.update {
-                                    it.copy(
-                                        qqQrLoginState = it.qqQrLoginState.copy(
-                                            stage = QrLoginStage.LOADING,
-                                            message = "二维码已过期，正在自动刷新…"
-                                        )
-                                    )
-                                }
-                                delay(600L)
-                                startQqQrLogin(method, autoRefreshRemaining - 1)
-                            } else {
-                                _state.update {
-                                    it.copy(
-                                        qqQrLoginState = QqQrLoginState(
-                                            method = method,
-                                            stage = QrLoginStage.EXPIRED,
-                                            message = "二维码已过期，点击重新生成"
-                                        )
-                                    )
-                                }
-                            }
-                            break
-                        }
-                        67 -> _state.update {
-                            it.copy(qqQrLoginState = it.qqQrLoginState.copy(stage = QrLoginStage.WAITING_CONFIRM, message = "已扫码，请在手机 QQ 上确认"))
-                        }
-                        0 -> {
-                            val acc = provider.getCachedAccount()
-                            _state.update {
-                                it.copy(
-                                    qqAccount = acc,
-                                    qqQrLoginState = QqQrLoginState(
-                                        method = method,
-                                        stage = QrLoginStage.SUCCESS,
-                                        message = "登录成功：${acc.nickname}"
-                                    ),
-                                    rightTab = PlayerRightTab.PLAYLISTS
-                                )
-                            }
-                            loadPlaylists()
-                            loadRecommendations()
-                            break
-                        }
-                        else -> if (msg.isNotBlank() && code != 66) {
-                            _state.update { it.copy(qqQrLoginState = it.qqQrLoginState.copy(message = msg.take(40))) }
-                        }
-                    }
-                }
-            } else {
-                val res = provider.createWechatQrCode()
-                val session = res.getOrNull()
-                if (session == null) {
-                    _state.update {
-                        it.copy(
-                            qqQrLoginState = QqQrLoginState(
-                                method = method,
-                                stage = QrLoginStage.ERROR,
-                                message = res.exceptionOrNull()?.message?.take(48) ?: "获取微信二维码失败"
-                            )
-                        )
-                    }
-                    return@launch
-                }
-                _state.update {
-                    it.copy(
-                        qqQrLoginState = QqQrLoginState(
-                            method = method,
-                            stage = QrLoginStage.WAITING_SCAN,
-                            qrPngBytes = session.pngBytes,
-                            message = "请使用手机微信扫码登录（过期自动刷新）"
-                        )
-                    )
-                }
-                while (isActive) {
-                    val pollRes = provider.pollWechatQrCode(session.uuid)
-                    if (pollRes.isFailure) {
-                        val err = pollRes.exceptionOrNull()?.message?.take(40).orEmpty()
-                        if (err.isNotBlank()) {
-                            _state.update { it.copy(qqQrLoginState = it.qqQrLoginState.copy(message = err)) }
-                        }
-                        delay(1500L)
-                        continue
-                    }
-                    val (code, msg) = pollRes.getOrThrow()
-                    when (code) {
-                        402, 403 -> {
-                            if (autoRefreshRemaining > 0) {
-                                _state.update {
-                                    it.copy(
-                                        qqQrLoginState = it.qqQrLoginState.copy(
-                                            stage = QrLoginStage.LOADING,
-                                            message = "二维码已过期，正在自动刷新…"
-                                        )
-                                    )
-                                }
-                                delay(600L)
-                                startQqQrLogin(method, autoRefreshRemaining - 1)
-                            } else {
-                                _state.update {
-                                    it.copy(
-                                        qqQrLoginState = QqQrLoginState(
-                                            method = method,
-                                            stage = QrLoginStage.EXPIRED,
-                                            message = msg
-                                        )
-                                    )
-                                }
-                            }
-                            break
-                        }
-                        404 -> _state.update {
-                            it.copy(qqQrLoginState = it.qqQrLoginState.copy(stage = QrLoginStage.WAITING_CONFIRM, message = msg))
-                        }
-                        405 -> {
-                            val acc = provider.getCachedAccount()
-                            _state.update {
-                                it.copy(
-                                    qqAccount = acc,
-                                    qqQrLoginState = QqQrLoginState(
-                                        method = method,
-                                        stage = if (acc.isLoggedIn) QrLoginStage.SUCCESS else QrLoginStage.ERROR,
-                                        message = msg
-                                    ),
-                                    rightTab = if (acc.isLoggedIn) PlayerRightTab.PLAYLISTS else it.rightTab
-                                )
-                            }
-                            if (acc.isLoggedIn) {
-                                loadPlaylists()
-                                loadRecommendations()
-                            }
-                            break
-                        }
-                        else -> delay(1200L)
-                    }
-                }
-            }
-        }
-    }
-
-    fun logoutQq() {
-        qqQrPollJob?.cancel()
-        qqProvider?.logout()
-        _state.update {
-            it.copy(
-                qqAccount = QqAccount(),
-                qqQrLoginState = QqQrLoginState(),
-                playlists = emptyList()
-            )
-        }
-    }
-
-    // ---------- 连通性一键自检 ----------
-
     fun testAllSourcesConnectivity() {
         if (_state.value.isCheckingConnectivity) return
         _state.update { it.copy(isCheckingConnectivity = true) }
         scope.launch {
             try {
-                val checks = listOf(neteaseProvider, bilibiliProvider, qqProvider, localProvider)
+                val checks = listOf(neteaseProvider, bilibiliProvider, localProvider)
                     .filterNotNull().map { provider ->
                         async {
                             try {

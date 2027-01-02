@@ -49,8 +49,9 @@ import kotlinx.coroutines.withContext
 enum class CarZonePopup { NONE, SEAT, TRUNK, AUTOMATION }
 
 private enum class StageViewMode(val label: String) {
-    ORBIT_360("360° 外观"),
-    TOP_VIEW("俯视全景")
+    ORBIT_360("外观"),
+    MESH("3D 模型"),
+    TOP_VIEW("俯视")
 }
 
 private data class OrbitFrame(
@@ -194,7 +195,7 @@ fun LiveCar3DStudioStage(
                     .padding(horizontal = 10.dp, vertical = 3.5.dp)
             ) {
                 Text(
-                    text = "${snapshot.gear}挡 · ${speedKmh.toInt()} km/h · ${rpm} RPM",
+                    text = if (isCompact) "${snapshot.gear} · ${speedKmh.toInt()} km/h" else "${snapshot.gear}挡 · ${speedKmh.toInt()} km/h · ${rpm} RPM",
                     color = textPrimary,
                     fontSize = 10.5.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -210,14 +211,14 @@ fun LiveCar3DStudioStage(
                 .height(if (isCompact) 174.dp else 198.dp)
                 .clip(RoundedCornerShape(16.dp))
                 .pointerInput(viewMode) {
-                    if (viewMode == StageViewMode.ORBIT_360) {
+                    if (viewMode != StageViewMode.TOP_VIEW) {
                         detectTapGestures(onDoubleTap = { closeUp = !closeUp })
                     }
                 }
                 .pointerInput(viewMode) {
-                    if (viewMode != StageViewMode.ORBIT_360) return@pointerInput
+                    if (viewMode == StageViewMode.TOP_VIEW) return@pointerInput
                     detectHorizontalDragGestures(onDragEnd = {
-                        orbitAngleDeg = (((orbitAngleDeg + 22.5f) / 45f).toInt() % 8) * 45f
+                        if (viewMode == StageViewMode.ORBIT_360) orbitAngleDeg = (((orbitAngleDeg + 22.5f) / 45f).toInt() % 8) * 45f
                     }) { change, dragAmount ->
                         change.consume()
                         val delta = dragAmount * 360f / size.width.coerceAtLeast(1)
@@ -336,8 +337,9 @@ fun LiveCar3DStudioStage(
                         modifier = Modifier.align(Alignment.BottomStart).padding(bottom = 12.dp, start = 12.dp)
                     )
                 } else {
-                    // 每次只绘制当前视角，快速跨越多帧时不叠加过渡图层。
-                    Image(
+                    if (viewMode == StageViewMode.MESH) {
+                        LowPolySuv(normDeg, closeUp, Modifier.fillMaxSize().padding(bottom = 32.dp))
+                    } else Image(
                         painter = frames[activeFrame.resId] ?: painterResource(activeFrame.resId),
                         contentDescription = "星越L ${activeFrame.label}",
                         contentScale = ContentScale.Fit,
@@ -357,7 +359,7 @@ fun LiveCar3DStudioStage(
                             .padding(horizontal = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(activeFrame.label, color = accent, fontSize = 11.sp,
+                        Text(if (viewMode == StageViewMode.MESH) "${normDeg.toInt()}°" else activeFrame.label, color = accent, fontSize = 11.sp,
                             fontWeight = FontWeight.Bold, modifier = Modifier.width(68.dp), maxLines = 1)
                         ORBIT_FRAMES.forEachIndexed { index, frame ->
                             Box(Modifier.weight(1f).fillMaxHeight().noRippleClickable {

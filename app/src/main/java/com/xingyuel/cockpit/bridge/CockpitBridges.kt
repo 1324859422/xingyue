@@ -730,6 +730,17 @@ object MediaNotificationStore {
     @Volatile
     var preferredPackage: String = ""
 
+    fun externalSessions(context: Context): List<Pair<String,Boolean>> {
+        if (!isNotificationAccessEnabled(context)) return emptyList()
+        return runCatching {
+            val manager = context.getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
+            manager.getActiveSessions(ComponentName(context, CockpitNotificationListener::class.java))
+                .filter { it.packageName != context.packageName && it.playbackState != null }
+                .map { it.packageName to (it.playbackState?.state == PlaybackState.STATE_PLAYING) }
+                .sortedByDescending { it.second }.distinctBy { it.first }.take(6)
+        }.getOrDefault(emptyList())
+    }
+
     private fun findBestMediaController(context: Context, targetPkg: String = preferredPackage): MediaController? {
         if (!isNotificationAccessEnabled(context)) return null
         return runCatching {

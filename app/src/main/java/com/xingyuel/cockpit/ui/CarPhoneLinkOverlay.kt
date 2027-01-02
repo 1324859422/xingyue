@@ -36,6 +36,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.xingyuel.cockpit.link.CarPhoneLinkManager
 import com.xingyuel.cockpit.link.LinkRole
+import com.xingyuel.cockpit.link.CabinRemote
 import java.util.Locale
 
 @Composable
@@ -458,6 +459,7 @@ fun CarPhoneLinkOverlay(
                         }
                     }
                 } else {
+                    CabinPanel(st.role, st.isAnyConnected, bgPanel, bgCard, textPrimary, textSecondary, accent)
                     val wifiCard: @Composable (Modifier) -> Unit = { cardMod ->
                         Box(modifier = cardMod) {
                             // 2. Wi-Fi 局域网通道卡片（支持自动扫描点选 + 手动兜底）
@@ -699,7 +701,7 @@ fun CarPhoneLinkOverlay(
                                             val next = !autoBtOn
                                             com.xingyuel.cockpit.automation.AutomationPrefs.update(context) { it.copy(autoEnableBluetooth = next) }
                                             com.xingyuel.cockpit.automation.AutomationEngine.syncSubServices(context)
-                                            CockpitBannerBus.show(if (next) "已开启：上车自动打开蓝牙" else "已关闭上车自动打开蓝牙")
+                                            if (next) CarPhoneLinkManager.enableBluetooth(context) else CockpitBannerBus.show("已关闭蓝牙自启")
                                         }
                                         .padding(horizontal = 8.dp, vertical = 3.dp)
                                 ) {
@@ -1108,5 +1110,100 @@ fun CarPhoneLinkOverlay(
 
     }
         }
+    }
+}
+
+@Composable
+private fun CabinPanel(role: LinkRole, connected: Boolean, panel: Color, card: Color, primary: Color, secondary: Color, accent: Color) {
+    val key by CabinRemote.code.collectAsState()
+    val note by CabinRemote.feedback.collectAsState()
+    val status by CabinRemote.status.collectAsState()
+    val verified by CabinRemote.verified.collectAsState()
+    val busy by CabinRemote.busy.collectAsState()
+    LaunchedEffect(role, connected, key, verified) {
+        if (role == LinkRole.PHONE_RECEIVER && connected && key.isNotEmpty() && verified) {
+            while (true) {
+                kotlinx.coroutines.delay(5000)
+                CabinRemote.send("status","",silent=true)
+            }
+        }
+    }
+    var entered by remember(role) { mutableStateOf("") }
+    var page by remember { mutableIntStateOf(0) }
+    val car = role == LinkRole.CAR_SENDER
+    val context = LocalContext.current
+    @Composable fun action(title: String, active: Boolean = false, enabled: Boolean = true, click: () -> Unit) {
+        Box(Modifier.clip(RoundedCornerShape(11.dp)).background(if (active) accent.copy(alpha=0.16f) else card)
+            .clickable(enabled = enabled, onClick = click).heightIn(min = 40.dp).padding(horizontal = 13.dp),
+            contentAlignment = Alignment.Center) {
+            Text(title, fontSize = 12.sp, color = if (!enabled) secondary else if (active) accent else primary, fontWeight = FontWeight.Bold)
+        }
+    }
+    @Composable fun choices(label: String, cmd: String, options: List<String>, start: Int = 0) {
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(label, color = secondary, fontSize = 12.sp, modifier = Modifier.width(68.dp))
+            options.forEachIndexed { i, text ->
+                action(text, enabled = connected && !busy) { CabinRemote.send(cmd,(start+i).toString()) }
+            }
+        }
+    }
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(panel).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(9.dp)) {
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text(if (car) "遥控授权" else "座舱遥控", color = primary, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            if (key.isNotEmpty()) action(if (car) "撤销授权" else "断开遥控") { CabinRemote.clear(); entered = "" }
+            action("开启 Wi-Fi") { CarPhoneLinkManager.applyAutoNetMode(context, "wifi", true) }
+            action("开启蓝牙") { CarPhoneLinkManager.enableBluetooth(context) }
+        }
+        if (car) {
+            if (key.isEmpty()) action("生成临时配对码", true) { CabinRemote.pair() }
+            else Text(key.chunked(4).joinToString("  "), color = accent, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Text("仅向可信手机提供 · 授权一小时 · 关闭通道后失效", color = secondary, fontSize = 11.sp)
+        } else if (key.isEmpty()) {
+            Text("连接下方 Wi-Fi 或蓝牙后，输入车机的临时配对码", color = secondary, fontSize = 12.sp)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                BasicTextField(entered, { entered = it.uppercase().filter(Char::isLetterOrDigit).take(16) },
+                    modifier = Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).background(card).padding(12.dp),
+                    singleLine = true, textStyle = TextStyle(color = primary, fontSize = 14.sp), cursorBrush = SolidColor(accent),
+                    decorationBox = { inner -> if (entered.isEmpty()) Text("16 位配对码", color = secondary, fontSize = 12.sp); inner() })
+                action("配对", true, connected && !busy) { CabinRemote.pair(entered); entered = "" }
+            }
+        } else {
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("空调","座椅","音乐").forEachIndexed { i,title -> action(title,i==page) { page=i } }
+                action("查状态", enabled=connected && !busy) { CabinRemote.send("status","") }
+            }
+            if (verified && connected) when (page) {
+                0 -> {
+                    choices("空调电源","power",listOf("关闭","开启"))
+                    choices("A/C","ac",listOf("关闭","开启"))
+                    listOf("主驾" to "tempD","副驾" to "tempP").forEach { (label,cmd) ->
+                        var temp by remember(cmd) { mutableIntStateOf(46) }
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Text("$label 目标", color = secondary, fontSize = 12.sp, modifier = Modifier.width(68.dp))
+                            action("−") { temp=(temp-1).coerceAtLeast(32) }
+                            Text("${temp/2f}°", color = primary, fontSize = 14.sp)
+                            action("＋") { temp=(temp+1).coerceAtMost(60) }
+                            action("发送", true, connected && !busy) { CabinRemote.send(cmd,temp.toString()) }
+                        }
+                    }
+                    choices("风量","fan",(1..9).map { it.toString() },1)
+                }
+                1 -> listOf("主驾加热" to "heatD","主驾通风" to "ventD","副驾加热" to "heatP","副驾通风" to "ventP").forEach { (name,cmd) ->
+                    choices(name,cmd,listOf("关","1","2","3"))
+                }
+                else -> Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("上一首" to "prev","播放 / 暂停" to "toggle","下一首" to "next").forEach { (name,cmd) ->
+                        action(name,cmd=="toggle",connected && !busy) { CabinRemote.send(cmd,"") }
+                    }
+                }
+            }
+            if (connected && status.isNotEmpty()) Text(status, color = primary, fontSize = 12.sp)
+            if (!connected) Text("连接已断开", color = secondary, fontSize = 12.sp)
+        }
+        if (note.isNotEmpty()) Text(note, color = accent, fontSize = 12.sp)
     }
 }

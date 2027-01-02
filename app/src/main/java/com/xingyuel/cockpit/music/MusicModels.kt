@@ -7,7 +7,6 @@ enum class SourceType(val id: String, val label: String, val shortLabel: String)
     NETEASE("netease", "网易云音乐", "网易云"),
     BILIBILI("bilibili", "B站音频", "B站"),
     LOCAL("local", "本地音乐", "本地"),
-    QQ("qq", "QQ音乐 (预留)", "QQ"),
     EXTERNAL("external", "外部 App", "外部");
 
     companion object {
@@ -134,34 +133,6 @@ data class ExternalMusicAppInfo(
     val packageName: String
 )
 
-enum class QqLoginMethod(val label: String) {
-    QQ_QR("QQ 扫码"),
-    WECHAT_QR("微信扫码")
-}
-
-data class QqAccount(
-    val uin: String = "",
-    val nickname: String = "",
-    val cookie: String = "",
-    val method: QqLoginMethod = QqLoginMethod.QQ_QR
-) {
-    val isLoggedIn: Boolean
-        get() = cookie.isNotBlank() && (
-            cookie.contains("qqmusic_key=") ||
-                cookie.contains("qm_keyst=") ||
-                cookie.contains("p_skey=") ||
-                cookie.contains("skey=") ||
-                uin.isNotBlank()
-            )
-}
-
-data class QqQrLoginState(
-    val method: QqLoginMethod = QqLoginMethod.QQ_QR,
-    val stage: QrLoginStage = QrLoginStage.IDLE,
-    val qrPngBytes: ByteArray? = null,
-    val message: String = "请选择 QQ 或微信扫码登录"
-)
-
 data class UnifiedPlayerState(
     val overlayMode: PlayerOverlayMode = PlayerOverlayMode.HIDDEN,
     val externalSelected: Boolean = false,
@@ -188,8 +159,6 @@ data class UnifiedPlayerState(
     val lastError: String = "",
     val neteaseAccount: NeteaseAccount = NeteaseAccount(),
     val qrLoginState: QrLoginState = QrLoginState(),
-    val qqAccount: QqAccount = QqAccount(),
-    val qqQrLoginState: QqQrLoginState = QqQrLoginState(),
     val recommendations: List<TrackItem> = emptyList(),
     val playlists: List<PlaylistItem> = emptyList(),
     val selectedPlaylist: PlaylistItem? = null,
@@ -236,7 +205,6 @@ internal fun UnifiedPlayerState.switchTo(
     val playlist = tab.selectedPlaylist?.takeIf { it.sourceType == source }
     val page = tab.rightTab ?: when (source) {
         SourceType.LOCAL -> PlayerRightTab.DAILY
-        SourceType.QQ -> if (qqAccount.isLoggedIn) PlayerRightTab.LYRICS else PlayerRightTab.PLAYLISTS
         SourceType.NETEASE -> if (neteaseAccount.isLoggedIn) PlayerRightTab.LYRICS else PlayerRightTab.PLAYLISTS
         else -> PlayerRightTab.PLAYLISTS
     }

@@ -523,6 +523,16 @@ class VehicleBridge(private val context: Context) {
         }.getOrDefault(false)
     }
 
+    fun getSeatLevelForRemote(property: Int, area: Int): Int {
+        val raw = glyCar?.getIntProperty(property, area) ?: return -1
+        return when {
+            CarProperties.isUnavailable(raw) -> -1
+            raw in 0..3 -> raw
+            CarProperties.isAutoLevel(property, raw) -> 1
+            else -> CarProperties.decodeSeatLevel(property, raw)
+        }
+    }
+
     fun setSeatLevel(propertyBase: Int, areaId: Int, level: Int): Boolean {
         if (propertyBase == CarProperties.SEAT_HEATING) ApiCallTracker.markCalled("ecarx_seat_heat")
         if (propertyBase == CarProperties.SEAT_VENTILATION) ApiCallTracker.markCalled("ecarx_seat_vent")

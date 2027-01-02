@@ -2113,7 +2113,13 @@ private fun MiniStepper(
  * - 彻底告别 WebView/WebGL 在车机上黑屏/空白/主题不搭的问题
  * - 100% 跟随任意主题色（浅色/深色/粉/绿/蓝等）与 4 轴实时运动
  */
-private data class Vec3(val x: Float, val y: Float, val z: Float)
+private data class Vec3(var x: Float, var y: Float, var z: Float)
+private class SeatFacet {
+    val path = Path()
+    var depth = 0f
+    var fill = Color.Transparent
+    var stroke = Color.Transparent
+}
 private data class Face3D(val v0: Vec3, val v1: Vec3, val v2: Vec3, val v3: Vec3, val baseColor: Color, val strokeAlpha: Float = 0.22f, val emissive: Float = 0f)
 
 @Composable
@@ -2335,7 +2341,9 @@ private fun InteractiveSeat3DCanvas(
         addBox(0.20f, 0.27f, 0.71f, 0.745f, -0.135f, -0.085f, railCap, 0.16f, 0f, backXform)
         addBox(0.215f, 0.255f, 0.74f, 0.87f, 0.095f, 0.125f, metalRail, 0.18f, 0f, backXform)
         addBox(0.215f, 0.255f, 0.74f, 0.87f, -0.125f, -0.095f, metalRail, 0.18f, 0f, backXform)
-        addTaperBox(0.13f, 0.30f, 0.85f, 1.07f, 0.185f, 0.145f, 0.015f, leatherBolster, 0.14f, 0f, backXform)
+        addTaperBox(0.15f, 0.28f, 0.83f, 0.88f, 0.14f, 0.185f, 0f, leatherBolster, 0.08f, 0f, backXform)
+        addTaperBox(0.13f, 0.30f, 0.88f, 1.035f, 0.185f, 0.168f, 0.01f, leatherBolster, 0.08f, 0f, backXform)
+        addTaperBox(0.14f, 0.31f, 1.035f, 1.085f, 0.168f, 0.12f, 0.012f, leatherBolster, 0.08f, 0f, backXform)
         addTaperBox(0.085f, 0.15f, 0.875f, 1.03f, 0.16f, 0.13f, 0.015f, leatherInsert, 0.12f, 0f, backXform)
 
 
@@ -2350,7 +2358,15 @@ private fun InteractiveSeat3DCanvas(
         }
         faces
     }
-    val pathPool = remember { ArrayList<Path>() }
+    // Shared corners are projected once per frame. Camera-space vertices are reused.
+    val vertices = remember(faces) { faces.flatMap { listOf(it.v0,it.v1,it.v2,it.v3) }.distinct() }
+    val indices = remember(faces) {
+        val ids = vertices.withIndex().associate { it.value to it.index }
+        faces.map { intArrayOf(ids.getValue(it.v0),ids.getValue(it.v1),ids.getValue(it.v2),ids.getValue(it.v3)) }
+    }
+    val camera = remember(vertices.size) { Array(vertices.size) { Vec3(0f,0f,0f) } }
+    val facets = remember(faces.size) { Array(faces.size) { SeatFacet() } }
+    val drawList = remember { ArrayList<SeatFacet>() }
     val outline = remember { Stroke(width = 0.65f) }
 
     Canvas(
@@ -2388,12 +2404,13 @@ private fun InteractiveSeat3DCanvas(
         val cosP = cos(pitch)
         val sinP = sin(pitch)
 
-        fun transformCam(p: Vec3): Vec3 {
+        fun transformCam(p: Vec3, out: Vec3 = Vec3(0f,0f,0f)): Vec3 {
             val x1 = p.x * cosY + p.z * sinY
             val z1 = -p.x * sinY + p.z * cosY
             val y2 = p.y * cosP - z1 * sinP
             val z2 = p.y * sinP + z1 * cosP
-            return Vec3(x1, y2, z2)
+            out.x = x1; out.y = y2; out.z = z2
+            return out
         }
 
         fun project(cp: Vec3): Offset {
@@ -2439,13 +2456,15 @@ private fun InteractiveSeat3DCanvas(
         val keyLight = norm(Vec3(-0.42f, 0.76f, 0.65f))
         val rimLight = norm(Vec3(0.68f, 0.38f, -0.52f))
 
-        data class DrawFace(val path: Path, val depth: Float, val fill: Color, val stroke: Color)
-        val drawList = ArrayList<DrawFace>(faces.size)
-        for (f in faces) {
-            val c0 = transformCam(f.v0)
-            val c1 = transformCam(f.v1)
-            val c2 = transformCam(f.v2)
-            val c3 = transformCam(f.v3)
+        drawList.clear()
+        vertices.forEachIndexed { i,v -> transformCam(v,camera[i]) }
+        for (index in faces.indices) {
+            val f = faces[index]
+            val ids = indices[index]
+            val c0 = camera[ids[0]]
+            val c1 = camera[ids[1]]
+            val c2 = camera[ids[2]]
+            val c3 = camera[ids[3]]
 
             val e1x = c1.x - c0.x; val e1y = c1.y - c0.y; val e1z = c1.z - c0.z
             val e2x = c2.x - c0.x; val e2y = c2.y - c0.y; val e2z = c2.z - c0.z
@@ -2454,11 +2473,11 @@ private fun InteractiveSeat3DCanvas(
             val nz = e1x * e2y - e1y * e2x
             if (nz * (camDist - c0.z) - nx * c0.x - ny * c0.y <= 0f) continue
 
-            val n = norm(Vec3(nx, ny, nz))
-            val dKey = (n.x * keyLight.x + n.y * keyLight.y + n.z * keyLight.z).coerceAtLeast(0f)
-            val dRim = (n.x * rimLight.x + n.y * rimLight.y + n.z * rimLight.z).coerceAtLeast(0f)
+            val length = sqrt(nx*nx+ny*ny+nz*nz).coerceAtLeast(1e-5f)
+            val dKey = ((nx * keyLight.x + ny * keyLight.y + nz * keyLight.z) / length).coerceAtLeast(0f)
+            val dRim = ((nx * rimLight.x + ny * rimLight.y + nz * rimLight.z) / length).coerceAtLeast(0f)
             // 柔和皮革镜面高光（低指数近似）
-            val spec = dKey * dKey * dKey * 0.14f + (1f - nz / sqrt(nx * nx + ny * ny + nz * nz).coerceAtLeast(1e-5f)).coerceIn(0f, 1f) * 0.09f
+            val spec = dKey * dKey * dKey * 0.14f + (1f - nz / length).coerceIn(0f, 1f) * 0.09f
             val lit = (0.40f + dKey * 0.56f + dRim * 0.26f + f.emissive).coerceIn(0.28f, 1.30f)
 
             val shaded = Color(
@@ -2472,9 +2491,9 @@ private fun InteractiveSeat3DCanvas(
             val p1 = project(c1)
             val p2 = project(c2)
             val p3 = project(c3)
-            if (pathPool.size <= drawList.size) pathPool.add(Path())
-            val path = pathPool[drawList.size].apply {
-                reset()
+            val facet = facets[index]
+            facet.path.apply {
+                rewind()
                 moveTo(p0.x, p0.y)
                 lineTo(p1.x, p1.y)
                 lineTo(p2.x, p2.y)
@@ -2483,7 +2502,10 @@ private fun InteractiveSeat3DCanvas(
             }
             val depth = (c0.z + c1.z + c2.z + c3.z) * 0.25f
             val strokeCol = if (isDark) Color.White.copy(alpha = f.strokeAlpha * 0.42f) else Color.Black.copy(alpha = f.strokeAlpha * 0.36f)
-            drawList.add(DrawFace(path, depth, shaded, strokeCol))
+            facet.depth = depth
+            facet.fill = shaded
+            facet.stroke = strokeCol
+            drawList.add(facet)
         }
         drawList.sortBy { it.depth }
         for (df in drawList) {
