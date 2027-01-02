@@ -344,7 +344,7 @@ fun DualSeatModelingSection(
                             SeatAxis.RECLINE -> "靠背 ${(98 + reclineLevel * 44).toInt()}°"
                             SeatAxis.CUSHION -> "腿托 ${(cushionLevel * 18).toInt()}°"
                             SeatAxis.SLIDE -> "滑轨 ${((1f - slideProgress) * 100).toInt()}% 前移"
-                            null -> "3D · 拖动旋转"
+                            null -> "360° 旋转 · 双击复位"
                         }
                         Box(
                             modifier = Modifier
@@ -2130,20 +2130,10 @@ private fun InteractiveSeat3DCanvas(
     isAdjusting: Boolean,
     modifier: Modifier = Modifier
 ) {
-    // 默认 3/4 侧前左视角，一眼就能看出立体感；拖动可 3D 旋转，双击平滑复位
+    // 默认 3/4 侧前左视角，一眼就能看出立体感；拖动可 3D 旋转，双击复位
     var targetYaw by remember { mutableFloatStateOf(-0.34f) }
     var targetPitch by remember { mutableFloatStateOf(0.24f) }
 
-    val yaw by animateFloatAsState(
-        targetValue = targetYaw,
-        animationSpec = tween(durationMillis = 120),
-        label = "seat3d_yaw"
-    )
-    val pitch by animateFloatAsState(
-        targetValue = targetPitch,
-        animationSpec = tween(durationMillis = 120),
-        label = "seat3d_pitch"
-    )
     val slide by animateFloatAsState(
         targetValue = slideProgress.coerceIn(0f, 1f),
         animationSpec = tween(durationMillis = 90),
@@ -2186,39 +2176,8 @@ private fun InteractiveSeat3DCanvas(
         else -> 0f
     }
 
-    Canvas(
-        modifier = modifier
-            .pointerInput(Unit) {
-                detectTapGestures(
-                    onDoubleTap = {
-                        targetYaw = -0.34f
-                        targetPitch = 0.24f
-                    }
-                )
-            }
-            .pointerInput(Unit) {
-                detectDragGestures { change, dragAmount ->
-                    change.consume()
-                    // 正向跟手：手指往右拖，座椅顺着手指方向向右转
-                    targetYaw = (targetYaw + dragAmount.x * 0.0085f).coerceIn(-1.28f, 1.28f)
-                    targetPitch = (targetPitch + dragAmount.y * 0.0062f).coerceIn(0.02f, 0.70f)
-                }
-            }
-    ) {
-        val w = size.width
-        val h = size.height
-        if (w < 10f || h < 10f) return@Canvas
-
-        val scaleBase = minOf(w * 0.43f, h * 0.47f)
-        val cx = w * 0.50f
-        val cy = h * 0.58f
-        val camDist = 3.55f
-
-        val cosY = cos(yaw)
-        val sinY = sin(yaw)
-        val cosP = cos(pitch)
-        val sinP = sin(pitch)
-
+    // 几何只在座椅姿态或材质变化时重建，拖动只改变相机。
+    val faces = remember(slide, height, recline, cushion, isAdjusting, thermalColor, thermalStrength, accent, isDark) {
         fun rotZ(p: Vec3, pivot: Vec3, angle: Float): Vec3 {
             val dx = p.x - pivot.x
             val dy = p.y - pivot.y
@@ -2229,19 +2188,6 @@ private fun InteractiveSeat3DCanvas(
                 pivot.y + dx * sa + dy * ca,
                 p.z
             )
-        }
-
-        fun transformCam(p: Vec3): Vec3 {
-            val x1 = p.x * cosY + p.z * sinY
-            val z1 = -p.x * sinY + p.z * cosY
-            val y2 = p.y * cosP - z1 * sinP
-            val z2 = p.y * sinP + z1 * cosP
-            return Vec3(x1, y2, z2)
-        }
-
-        fun project(cp: Vec3): Offset {
-            val persp = camDist / (camDist - cp.z).coerceAtLeast(0.8f)
-            return Offset(cx + cp.x * scaleBase * persp, cy - cp.y * scaleBase * persp)
         }
 
         val faces = ArrayList<Face3D>(160)
@@ -2312,30 +2258,9 @@ private fun InteractiveSeat3DCanvas(
 
         // 地面柔和投影（修正前后方向：slide=0 为前/左，slide=1 为后/右，与真实车机按键及刻度尺完全一致）
         val slideX = (slide - 0.5f) * 0.46f
-        val shadowCenter = project(transformCam(Vec3(slideX, -0.585f, 0f)))
-        drawOval(
-            color = if (isDark) Color.Black.copy(alpha = 0.40f) else textSecondary.copy(alpha = 0.18f),
-            topLeft = Offset(shadowCenter.x - scaleBase * 0.78f, shadowCenter.y - scaleBase * 0.17f),
-            size = Size(scaleBase * 1.56f, scaleBase * 0.34f)
-        )
-
         // 2. 座椅整体随滑轨 X 与高度 Y 移动
         val liftY = (height - 0.42f) * 0.18f
         val baseXform: (Vec3) -> Vec3 = { p -> Vec3(p.x + slideX, p.y + liftY, p.z) }
-
-        // 调节时绘制水平参考基准线（类小米尾翼/悬挂水平标，直观感知升降与前后位移）
-        if (isAdjusting) {
-            val refLeft = project(transformCam(Vec3(-0.96f, -0.26f + liftY, 0.39f)))
-            val refRight = project(transformCam(Vec3(0.96f, -0.26f + liftY, 0.39f)))
-            drawLine(
-                color = accent.copy(alpha = 0.58f),
-                start = refLeft,
-                end = refRight,
-                strokeWidth = 1.6.dp.toPx()
-            )
-            val tickCenter = project(transformCam(Vec3(slideX, -0.26f + liftY, 0.39f)))
-            drawCircle(color = accent, radius = 3.5.dp.toPx(), center = tickCenter)
-        }
 
         // 底部电动滑台支架与横梁
         addBox(-0.36f, 0.36f, -0.495f, -0.43f, -0.31f, 0.31f, railCap, 0.18f, 0f, baseXform)
@@ -2413,6 +2338,99 @@ private fun InteractiveSeat3DCanvas(
         addTaperBox(0.13f, 0.30f, 0.85f, 1.07f, 0.185f, 0.145f, 0.015f, leatherBolster, 0.14f, 0f, backXform)
         addTaperBox(0.085f, 0.15f, 0.875f, 1.03f, 0.16f, 0.13f, 0.015f, leatherInsert, 0.12f, 0f, backXform)
 
+
+        // 后背分层硬壳、内嵌储物袋与双侧滚边，跟随靠背角度转动。
+        addTaperBox(0.342f, 0.375f, -0.14f, 0.48f, 0.234f, 0.20f, 0f, leatherBolster, xform = backXform)
+        addTaperBox(0.375f, 0.401f, -0.10f, 0.18f, 0.175f, 0.198f, 0f, leatherMain, xform = backXform)
+        addBox(0.398f, 0.408f, 0.17f, 0.188f, -0.195f, 0.195f, metalRail, xform = backXform)
+        for (side in listOf(-1f, 1f)) {
+            val z = side * 0.178f
+            addBox(0.112f, 0.123f, 0.015f, 0.55f, z - 0.006f, z + 0.006f, accent, 0f, 0.30f, backXform)
+            addBox(-0.46f, 0.12f, -0.138f, -0.13f, z - 0.005f, z + 0.005f, accent, 0f, 0.25f, cushionXform)
+        }
+        faces
+    }
+    val pathPool = remember { ArrayList<Path>() }
+    val outline = remember { Stroke(width = 0.65f) }
+
+    Canvas(
+        modifier = modifier
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onDoubleTap = {
+                        targetYaw = -0.34f
+                        targetPitch = 0.24f
+                    }
+                )
+            }
+            .pointerInput(Unit) {
+                detectDragGestures { change, dragAmount ->
+                    change.consume()
+                    // 正向跟手：手指往右拖，座椅顺着手指方向向右转
+                    targetYaw = (targetYaw + dragAmount.x * 6.283185f / size.width.coerceAtLeast(1)) % 6.283185f
+                    targetPitch = (targetPitch + dragAmount.y * 1.35f / size.height.coerceAtLeast(1)).coerceIn(0.02f, 0.70f)
+                }
+            }
+    ) {
+        val w = size.width
+        val h = size.height
+        if (w < 10f || h < 10f) return@Canvas
+
+        val scaleBase = minOf(w * 0.43f, h * 0.47f)
+        val cx = w * 0.50f
+        val cy = h * 0.58f
+        val camDist = 3.55f
+
+        val yaw = targetYaw
+        val pitch = targetPitch
+        val cosY = cos(yaw)
+        val sinY = sin(yaw)
+        val cosP = cos(pitch)
+        val sinP = sin(pitch)
+
+        fun transformCam(p: Vec3): Vec3 {
+            val x1 = p.x * cosY + p.z * sinY
+            val z1 = -p.x * sinY + p.z * cosY
+            val y2 = p.y * cosP - z1 * sinP
+            val z2 = p.y * sinP + z1 * cosP
+            return Vec3(x1, y2, z2)
+        }
+
+        fun project(cp: Vec3): Offset {
+            val persp = camDist / (camDist - cp.z).coerceAtLeast(0.8f)
+            return Offset(cx + cp.x * scaleBase * persp, cy - cp.y * scaleBase * persp)
+        }
+
+        val slideX = (slide - 0.5f) * 0.46f
+        val liftY = (height - 0.42f) * 0.18f
+        val halo = if (thermalStrength > 0f) thermalColor else accent
+        drawOval(
+            color = halo.copy(alpha = 0.30f),
+            topLeft = Offset(cx - scaleBase, cy + scaleBase * 0.32f),
+            size = Size(scaleBase * 2f, scaleBase * 0.51f),
+            style = Stroke(1.dp.toPx())
+        )
+        val shadowCenter = project(transformCam(Vec3(slideX, -0.585f, 0f)))
+        drawOval(
+            color = if (isDark) Color.Black.copy(alpha = 0.40f) else textSecondary.copy(alpha = 0.18f),
+            topLeft = Offset(shadowCenter.x - scaleBase * 0.78f, shadowCenter.y - scaleBase * 0.17f),
+            size = Size(scaleBase * 1.56f, scaleBase * 0.34f)
+        )
+
+        // 调节时绘制水平参考基准线（类小米尾翼/悬挂水平标，直观感知升降与前后位移）
+        if (isAdjusting) {
+            val refLeft = project(transformCam(Vec3(-0.96f, -0.26f + liftY, 0.39f)))
+            val refRight = project(transformCam(Vec3(0.96f, -0.26f + liftY, 0.39f)))
+            drawLine(
+                color = accent.copy(alpha = 0.58f),
+                start = refLeft,
+                end = refRight,
+                strokeWidth = 1.6.dp.toPx()
+            )
+            val tickCenter = project(transformCam(Vec3(slideX, -0.26f + liftY, 0.39f)))
+            drawCircle(color = accent, radius = 3.5.dp.toPx(), center = tickCenter)
+        }
+
         // 双光源（主光 + 冷轮廓光）+ 柔和皮革高光
         fun norm(v: Vec3): Vec3 {
             val l = sqrt(v.x * v.x + v.y * v.y + v.z * v.z).coerceAtLeast(1e-5f)
@@ -2434,13 +2452,13 @@ private fun InteractiveSeat3DCanvas(
             val nx = e1y * e2z - e1z * e2y
             val ny = e1z * e2x - e1x * e2z
             val nz = e1x * e2y - e1y * e2x
-            if (nz <= 0f) continue
+            if (nz * (camDist - c0.z) - nx * c0.x - ny * c0.y <= 0f) continue
 
             val n = norm(Vec3(nx, ny, nz))
             val dKey = (n.x * keyLight.x + n.y * keyLight.y + n.z * keyLight.z).coerceAtLeast(0f)
             val dRim = (n.x * rimLight.x + n.y * rimLight.y + n.z * rimLight.z).coerceAtLeast(0f)
             // 柔和皮革镜面高光（低指数近似）
-            val spec = dKey * dKey * dKey * 0.22f
+            val spec = dKey * dKey * dKey * 0.14f + (1f - nz / sqrt(nx * nx + ny * ny + nz * nz).coerceAtLeast(1e-5f)).coerceIn(0f, 1f) * 0.09f
             val lit = (0.40f + dKey * 0.56f + dRim * 0.26f + f.emissive).coerceIn(0.28f, 1.30f)
 
             val shaded = Color(
@@ -2454,7 +2472,9 @@ private fun InteractiveSeat3DCanvas(
             val p1 = project(c1)
             val p2 = project(c2)
             val p3 = project(c3)
-            val path = Path().apply {
+            if (pathPool.size <= drawList.size) pathPool.add(Path())
+            val path = pathPool[drawList.size].apply {
+                reset()
                 moveTo(p0.x, p0.y)
                 lineTo(p1.x, p1.y)
                 lineTo(p2.x, p2.y)
@@ -2468,7 +2488,7 @@ private fun InteractiveSeat3DCanvas(
         drawList.sortBy { it.depth }
         for (df in drawList) {
             drawPath(df.path, df.fill)
-            drawPath(df.path, df.stroke, style = Stroke(width = 0.65f))
+            drawPath(df.path, df.stroke, style = outline)
         }
     }
 }

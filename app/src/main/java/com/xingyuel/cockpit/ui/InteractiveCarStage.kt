@@ -1,17 +1,12 @@
 package com.xingyuel.cockpit.ui
 
-import androidx.compose.animation.AnimatedContent
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -31,7 +26,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -40,7 +34,11 @@ import com.xingyuel.cockpit.R
 import com.xingyuel.cockpit.automation.AdvancedVhalSnapshot
 import com.xingyuel.cockpit.car.VehicleSnapshot
 import java.util.Locale
-import kotlin.math.abs
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.painter.BitmapPainter
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * V15.8.0 实车级 360° 影棚转盘 + 棕白双拼三联屏全景内饰舞台（2021 款极光白星越L）：
@@ -90,7 +88,17 @@ fun LiveCar3DStudioStage(
     onOpenTrunkPanel: () -> Unit
 ) {
     val isCompact = LocalCompactLayout.current
-    val density = LocalDensity.current.density.coerceAtLeast(1f)
+    val resources = LocalContext.current.resources
+    // 镜像视角复用同一张位图，离开展示页后随组合释放。
+    val frames = remember(resources) { mutableStateMapOf<Int, BitmapPainter>() }
+    LaunchedEffect(resources) {
+        for (id in ORBIT_FRAMES.map { it.resId }.distinct()) {
+            val bitmap = withContext(Dispatchers.IO) {
+                android.graphics.BitmapFactory.decodeResource(resources, id)?.apply { prepareToDraw() }
+            } ?: continue
+            frames[id] = BitmapPainter(bitmap.asImageBitmap())
+        }
+    }
 
     var viewMode by remember { mutableStateOf(StageViewMode.ORBIT_360) }
     // 360° 连续角度状态（初始 45° 左前经典展厅视角）
@@ -101,14 +109,14 @@ fun LiveCar3DStudioStage(
     val activeFrame = ORBIT_FRAMES[frameIdx]
     // 帧内微倾角（让手指拖动时产生丝滑 3D 透视过渡）
     val subOffsetDeg = ((normDeg - frameIdx * 45f + 540f) % 360f) - 180f
-    val animSubTiltY by animateFloatAsState(
-        targetValue = (subOffsetDeg * 0.42f).coerceIn(-12f, 12f),
-        animationSpec = spring(dampingRatio = 0.85f, stiffness = 360f),
-        label = "orbit_sub_tilt"
-    )
+    val animSubTiltY = subOffsetDeg * 0.38f
+    var closeUp by remember { mutableStateOf(false) }
+    val speedKmh = (snapshot.speedKmh ?: 0).toFloat()
+    val rpm = vhal.vhalRpm ?: snapshot.rpm ?: 0
+    val turnLeft = vhal.turnLeftOn == true
+    val turnRight = vhal.turnRightOn == true
 
-    val infinite = rememberInfiniteTransition(label = "studio_fx_v158")
-    val pulse by infinite.animateFloat(
+    val pulse = if (turnLeft || turnRight) rememberInfiniteTransition(label = "lamp").animateFloat(
         initialValue = 0.35f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
@@ -116,8 +124,8 @@ fun LiveCar3DStudioStage(
             repeatMode = RepeatMode.Reverse
         ),
         label = "studio_pulse"
-    )
-    val speedFlow by infinite.animateFloat(
+    ) else null
+    val speedFlow = if (speedKmh > 3f) rememberInfiniteTransition(label = "flow").animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
@@ -125,12 +133,8 @@ fun LiveCar3DStudioStage(
             repeatMode = RepeatMode.Restart
         ),
         label = "speed_flow"
-    )
+    ) else null
 
-    val speedKmh = (snapshot.speedKmh ?: 0).toFloat()
-    val rpm = vhal.vhalRpm ?: snapshot.rpm ?: 0
-    val turnLeft = vhal.turnLeftOn == true
-    val turnRight = vhal.turnRightOn == true
     val brakeOn = vhal.brakePedalOn == true || (snapshot.brakePercent ?: 0f) > 5f
 
     // 背景完全跟随当前系统主题自适应变化，不再锁死深色方框
@@ -206,12 +210,18 @@ fun LiveCar3DStudioStage(
                 .height(if (isCompact) 174.dp else 198.dp)
                 .clip(RoundedCornerShape(16.dp))
                 .pointerInput(viewMode) {
-                    detectHorizontalDragGestures { change, dragAmount ->
+                    if (viewMode == StageViewMode.ORBIT_360) {
+                        detectTapGestures(onDoubleTap = { closeUp = !closeUp })
+                    }
+                }
+                .pointerInput(viewMode) {
+                    if (viewMode != StageViewMode.ORBIT_360) return@pointerInput
+                    detectHorizontalDragGestures(onDragEnd = {
+                        orbitAngleDeg = (((orbitAngleDeg + 22.5f) / 45f).toInt() % 8) * 45f
+                    }) { change, dragAmount ->
                         change.consume()
-                        val deltaDp = dragAmount / density
-                        if (viewMode == StageViewMode.ORBIT_360) {
-                            orbitAngleDeg = (orbitAngleDeg + deltaDp * 0.85f + 360f) % 360f
-                        }
+                        val delta = dragAmount * 360f / size.width.coerceAtLeast(1)
+                        orbitAngleDeg = (orbitAngleDeg + delta + 360f) % 360f
                     }
                 },
             contentAlignment = Alignment.Center
@@ -244,7 +254,7 @@ fun LiveCar3DStudioStage(
                         val lineAlpha = (speedKmh / 100f).coerceIn(0.18f, 0.55f)
                         for (i in 0..3) {
                             val y = size.height * (0.35f + i * 0.15f)
-                            val offset = ((speedFlow + i * 0.25f) % 1f) * size.width
+                            val offset = (((speedFlow?.value ?: 0f) + i * 0.25f) % 1f) * size.width
                             drawLine(
                                 color = Color(0xFF38BDF8).copy(alpha = lineAlpha),
                                 start = Offset(offset - 60f, y),
@@ -256,7 +266,7 @@ fun LiveCar3DStudioStage(
                     if (turnLeft) {
                         drawCircle(
                             brush = Brush.radialGradient(
-                                listOf(Color(0xFFF59E0B).copy(alpha = 0.45f * pulse), Color.Transparent),
+                                listOf(Color(0xFFF59E0B).copy(alpha = 0.45f * (pulse?.value ?: 0f)), Color.Transparent),
                                 center = Offset(size.width * 0.16f, size.height * 0.50f),
                                 radius = size.height * 0.42f
                             ),
@@ -267,7 +277,7 @@ fun LiveCar3DStudioStage(
                     if (turnRight) {
                         drawCircle(
                             brush = Brush.radialGradient(
-                                listOf(Color(0xFFF59E0B).copy(alpha = 0.45f * pulse), Color.Transparent),
+                                listOf(Color(0xFFF59E0B).copy(alpha = 0.45f * (pulse?.value ?: 0f)), Color.Transparent),
                                 center = Offset(size.width * 0.84f, size.height * 0.50f),
                                 radius = size.height * 0.42f
                             ),
@@ -326,41 +336,42 @@ fun LiveCar3DStudioStage(
                         modifier = Modifier.align(Alignment.BottomStart).padding(bottom = 12.dp, start = 12.dp)
                     )
                 } else {
-                    // 8 方位 360° 影棚连续转盘（V15.9.0 放大 14% + 柔和地面阴影与丝滑过渡）
-                    AnimatedContent(
-                        targetState = activeFrame,
-                        transitionSpec = {
-                            fadeIn(tween(140)) togetherWith fadeOut(tween(110))
-                        },
-                        label = "orbit_360_frame"
-                    ) { frame ->
-                        Image(
-                            painter = painterResource(id = frame.resId),
-                            contentDescription = "2021款极光白星越L ${frame.label}",
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier
-                                .fillMaxWidth(0.96f)
-                                .fillMaxHeight(0.97f)
-                                .graphicsLayer {
-                                    val baseScale = 1.08f - abs(animSubTiltY) * 0.003f
-                                    scaleX = if (frame.mirrorX) -baseScale else baseScale
-                                    scaleY = baseScale
-                                    rotationY = animSubTiltY
-                                    cameraDistance = 15f * density
-                                    translationY = -4f * density
-                                }
-                        )
-                    }
-                    // 左下角 360° 角度标尺（下移至阴影外侧，绝不压车轮）
-                    Text(
-                        text = "360° 展厅 · ${activeFrame.label} (${normDeg.toInt()}°) · 左右拖动旋转",
-                        color = textSecondary.copy(alpha = 0.80f),
-                        fontSize = 10.sp,
-                        maxLines = 1,
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .padding(start = 10.dp, bottom = 4.dp)
+                    // 每次只绘制当前视角，快速跨越多帧时不叠加过渡图层。
+                    Image(
+                        painter = frames[activeFrame.resId] ?: painterResource(activeFrame.resId),
+                        contentDescription = "星越L ${activeFrame.label}",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxWidth(0.96f).fillMaxHeight(0.94f)
+                            .graphicsLayer {
+                                val zoom = if (closeUp) 1.42f else 1.03f
+                                scaleX = if (activeFrame.mirrorX) -zoom else zoom
+                                scaleY = zoom
+                                rotationY = animSubTiltY
+                                cameraDistance = 15f * density
+                                translationY = -10f * density
+                            }
                     )
+                    Row(
+                        modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                            .background(bgCard.copy(alpha = 0.90f)).height(32.dp)
+                            .padding(horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(activeFrame.label, color = accent, fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold, modifier = Modifier.width(68.dp), maxLines = 1)
+                        ORBIT_FRAMES.forEachIndexed { index, frame ->
+                            Box(Modifier.weight(1f).fillMaxHeight().noRippleClickable {
+                                orbitAngleDeg = frame.deg.toFloat()
+                            }, contentAlignment = Alignment.Center) {
+                                Box(Modifier.fillMaxWidth(if (index == frameIdx) 0.85f else 0.50f)
+                                    .height(if (index == frameIdx) 5.dp else 3.dp)
+                                    .clip(CircleShape)
+                                    .background(if (index == frameIdx) accent else textSecondary.copy(alpha = 0.30f)))
+                            }
+                        }
+                        Text(if (closeUp) "双击还原" else "双击放大", fontSize = 10.sp,
+                            color = textSecondary, modifier = Modifier.noRippleClickable { closeUp = !closeUp }.padding(5.dp))
+                    }
                 }
 
                 val anyDoorOpen = snapshot.doorFlOpen || snapshot.doorFrOpen || snapshot.doorRlOpen || snapshot.doorRrOpen || snapshot.trunkOpen
