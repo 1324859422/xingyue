@@ -11133,16 +11133,17 @@ private fun AutoUpdateOverlay(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.56f))
-            .noRippleClickable { onCollapse() },
-        contentAlignment = Alignment.Center
+            .background(Color.Black.copy(alpha = 0.28f))
+            .noRippleClickable { onCollapse() }
+            .padding(top = 56.dp, start = 16.dp, end = 16.dp),
+        contentAlignment = Alignment.TopCenter
     ) {
         Column(
             modifier = Modifier
-                .widthIn(max = 500.dp)
-                .fillMaxWidth(0.94f)
+                .widthIn(max = 420.dp)
+                .fillMaxWidth(0.92f)
                 .noRippleClickable {}
-                .clip(RoundedCornerShape(26.dp))
+                .clip(RoundedCornerShape(24.dp))
                 .background(palette.modalBg)
                 .border(
                     width = 1.6.dp,
@@ -11702,6 +11703,45 @@ private fun ServiceStatusCenterOverlay(
                             .padding(horizontal = 12.dp, vertical = 5.dp)
                     ) {
                         Text("刷新", color = palette.modalTextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(palette.accent.copy(alpha = 0.16f))
+                            .border(1.dp, palette.accent.copy(alpha = 0.45f), RoundedCornerShape(50))
+                            .bubbleClickable {
+                                runCatching {
+                                    context.stopService(Intent(context, com.xingyuel.cockpit.boot.AutoWakeService::class.java))
+                                    context.stopService(Intent(context, com.xingyuel.cockpit.boot.CockpitKeepAliveService::class.java))
+                                    context.stopService(Intent(context, com.xingyuel.cockpit.music.UnifiedMusicService::class.java))
+                                }
+                                val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)?.apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                                }
+                                if (launch != null) context.startActivity(launch)
+                                (context as? Activity)?.finishAndRemoveTask()
+                                android.os.Process.killProcess(android.os.Process.myPid())
+                            }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Text("重启", color = palette.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(Color(0xFF991B1B))
+                            .bubbleClickable {
+                                runCatching {
+                                    context.stopService(Intent(context, com.xingyuel.cockpit.boot.AutoWakeService::class.java))
+                                    context.stopService(Intent(context, com.xingyuel.cockpit.boot.CockpitKeepAliveService::class.java))
+                                    context.stopService(Intent(context, com.xingyuel.cockpit.music.UnifiedMusicService::class.java))
+                                }
+                                (context as? Activity)?.finishAndRemoveTask()
+                                android.os.Process.killProcess(android.os.Process.myPid())
+                            }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                    ) {
+                        Text("彻底退出", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                     Box(
                         modifier = Modifier
