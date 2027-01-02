@@ -169,7 +169,12 @@ fun GlobalFloatingCapsuleOverlay(
         if (m is FloatingCapsuleMenu.TrunkControlCapsuleMenu && (m.phase == "OPENING" || m.phase == "OPEN")) {
             return@LaunchedEffect
         }
-        delay(m.autoDismissMs)
+        val waitMs = when {
+            m is FloatingCapsuleMenu.TrunkControlCapsuleMenu && m.phase == "CLOSED" -> 1200L
+            m is FloatingCapsuleMenu.WiperServiceCapsuleMenu && !m.active -> 1200L
+            else -> m.autoDismissMs
+        }
+        delay(waitMs)
         FloatingCapsuleBus.dismiss()
     }
 
